@@ -11511,16 +11511,19 @@ final class OfflineStore: ObservableObject {
         persist()
     }
 
-    func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int) {
-        try? FileManager.default.createDirectory(at: folder(novel.id), withIntermediateDirectories: true)
-        try? raw.write(to: chapterFile(novel.id, chapter.id), options: .atomic)
+    func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int) throws {
+        try FileManager.default.createDirectory(at: folder(novel.id), withIntermediateDirectories: true)
+        try raw.write(to: chapterFile(novel.id, chapter.id), options: .atomic)
         var e = entries[novel.id] ?? OfflineEntry(novel: novel, chapters: [], files: [:], updated: Date())
         e.novel = novel
         if !chapters.isEmpty { e.chapters = chapters.map { $0.saved } }
         e.files[chapter.id] = raw.count + extraBytes
         e.updated = Date()
-        entries[novel.id] = e
-        persist()
+        var updatedEntries = entries
+        updatedEntries[novel.id] = e
+        let manifest = try JSONEncoder().encode(updatedEntries)
+        try manifest.write(to: root.appendingPathComponent("manifest.json"), options: .atomic)
+        entries = updatedEntries
     }
 
     func remove(novel: Int, chapter: Int) {
@@ -11812,7 +11815,7 @@ final class DownloadManager: ObservableObject {
         if let cover = job.novel.imageURL, store.coverURL(nid) == nil {
             _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid))
         }
-        store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes)
+        try store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes)
     }
 
     /// Манга: все страницы главы кладём в файлы 〈глава〉_〈номер〉.img. Глава сохраняется, только если скачались все.
@@ -11850,7 +11853,7 @@ final class DownloadManager: ObservableObject {
         if let cover = job.novel.imageURL, store.coverURL(nid) == nil {
             _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid))
         }
-        store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes)
+        try store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes)
     }
 
     actor PageCounter {
@@ -11872,8 +11875,10 @@ final class DownloadManager: ObservableObject {
                    let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code),
                    !data.isEmpty,
                    let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) > 0 {
-                    try? data.write(to: file, options: .atomic)
-                    return data.count
+                    do {
+                        try data.write(to: file, options: .atomic)
+                        return data.count
+                    } catch { return 0 }
                 }
             }
             if round == 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
@@ -11890,8 +11895,10 @@ final class DownloadManager: ObservableObject {
             if let (data, resp) = try? await DownloadManager.session.data(for: req),
                (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                !data.isEmpty, UIImage(data: data) != nil {
-                try? data.write(to: file, options: .atomic)
-                return data.count
+                do {
+                    try data.write(to: file, options: .atomic)
+                    return data.count
+                } catch { return 0 }
             }
             try? await Task.sleep(nanoseconds: UInt64(600_000_000 * (attempt + 1)))
         }
