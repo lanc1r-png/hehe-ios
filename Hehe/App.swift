@@ -3863,8 +3863,7 @@ struct SettingsView: View {
         ("anime", "Аниме", "AnimeLib", true),
         ("ranobe", "Ранобэ", "RanobeLib", true),
         ("manga", "Манга", "MangaLib", true),
-        ("hentai", "Хентай", "HentaiLib", true),
-        ("kino", "Кино", "Kinomig", true)
+        ("hentai", "Хентай", "HentaiLib", true)
     ]
 
     private func platformIcon(_ id: String) -> String {
@@ -5780,6 +5779,14 @@ struct RootView: View {
     @State private var showDone = false
     @State private var foundText = ""
 
+    private func migrateRemovedPlatform() {
+        guard platform == "kino" else { return }
+        let hex = UserDefaults.standard.string(forKey: "accent.hex.anime") ?? PlatformSwitcher.defaultHex("anime")
+        PlatformSwitcher.applyAccent(hex, platform: "anime")
+        platform = "anime"
+        router.tab = 0
+    }
+
     private func applyFound() {
         let r = BackupManager.readAppFolderCopy()
         if let d = r.0, BackupManager.restore(d) != nil {
@@ -5799,21 +5806,6 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $router.tab) {
-            if platform == "kino" {
-                // Кино (kinomig.tv): свои экраны, без профиля — у сайта нет аккаунта
-                KinoHomeView()
-                    .tabItem { Label("Главная", systemImage: "house.fill") }
-                    .tag(0)
-                KinoCatalogView()
-                    .tabItem { Label("Каталог", systemImage: "square.grid.2x2") }
-                    .tag(1)
-                KinoFavoritesView()
-                    .tabItem { Label("Избранное", systemImage: "heart") }
-                    .tag(2)
-                SettingsView()
-                    .tabItem { Label("Настройки", systemImage: "gearshape") }
-                    .tag(4)
-            } else {
                 HomeView()
                     .tabItem { Label("Главная", systemImage: "house.fill") }
                     .tag(0)
@@ -5830,9 +5822,10 @@ struct RootView: View {
                 SettingsView()
                     .tabItem { Label("Настройки", systemImage: "gearshape") }
                     .tag(4)
-            }
         }
-        .id(platform == "kino" ? accentHex + platform : platform)
+        .id(platform)
+        .onAppear { migrateRemovedPlatform() }
+        .onChange(of: platform) { _ in migrateRemovedPlatform() }
         .modifier(TabBarMinimize(platform: platform))
         .modifier(ReadableTabBar(platform: platform))
         .overlay(alignment: .top) { RateLimitBanner() }
