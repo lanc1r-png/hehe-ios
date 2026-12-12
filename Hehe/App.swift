@@ -14378,34 +14378,38 @@ struct MangaReaderView: View {
                     .frame(width: 46, height: 46)
                     .liquidGlass(Circle())
             }
-            VStack(alignment: .leading, spacing: 1) {
+            .accessibilityLabel("Закрыть читалку")
+            VStack(alignment: .leading, spacing: 3) {
                 Text(novel.displayTitle).font(.footnote.bold()).lineLimit(1)
                 if let c = chapter {
                     Text("Том \(c.volume) · Глава \(c.number)").font(.caption2).opacity(0.7)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .liquidGlass(Capsule())
+            .background(Color.black.opacity(0.72), in: Capsule())
             HStack(spacing: 0) {
                 Button { showSettings = true } label: {
                     Image(systemName: "slider.horizontal.3")
-                        .frame(width: 42, height: 46)
+                        .frame(width: 44, height: 46)
                 }
+                .accessibilityLabel("Настройки чтения")
                 Button { showChapters = true } label: {
-                    Image(systemName: "list.bullet").frame(width: 42, height: 46)
+                    Image(systemName: "list.bullet").frame(width: 44, height: 46)
                 }
+                .accessibilityLabel("Список глав")
                 Button { showComments = true } label: {
-                    Image(systemName: "bubble.left.and.bubble.right").frame(width: 42, height: 46)
+                    Image(systemName: "bubble.left.and.bubble.right").frame(width: 44, height: 46)
                 }
+                .accessibilityLabel("Комментарии к главе")
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 2)
             .liquidGlass(Capsule())
         }
         }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 8)
         .padding(.top, 6)
         .padding(.bottom, 8)
     }
@@ -14426,10 +14430,11 @@ struct MangaReaderView: View {
             if vertical {
                 HStack(spacing: 10) {
                     Button { setAuto(!autoOn) } label: {
-                        Image(systemName: autoOn ? "pause.circle.fill" : "play.circle.fill").font(.title2)
+                        Image(systemName: autoOn ? "pause.circle.fill" : "play.circle.fill").font(.title2).frame(width: 44, height: 44)
                     }
+                    .accessibilityLabel(autoOn ? "Остановить автопрокрутку" : "Запустить автопрокрутку")
                     Image(systemName: "tortoise.fill").font(.caption)
-                    Slider(value: bind(\.speed, $autoSpeed), in: 15...240, step: 5).tint(Theme.accent)
+                    Slider(value: bind(\.speed, $autoSpeed), in: 15...240, step: 5).tint(Theme.accent).accessibilityLabel("Скорость автопрокрутки")
                     Image(systemName: "hare.fill").font(.caption)
                     Text("\(Int(effSpeed))").font(.caption2.monospacedDigit()).frame(width: 28)
                 }
@@ -14444,6 +14449,8 @@ struct MangaReaderView: View {
                     if !editing { seek(Int(sliderValue)) }
                 }
                 .tint(Theme.accent)
+                .accessibilityLabel("Позиция чтения")
+                .accessibilityValue("Страница \(Int(sliderValue) + 1) из \(pages.count)")
                 .padding(.horizontal, 16)
                 .onChange(of: shown) { v in
                     if !sliding { sliderValue = Double(min(v, pages.count - 1)) }
@@ -14456,13 +14463,15 @@ struct MangaReaderView: View {
                 }
             }
             HStack {
-                Button { go(-1) } label: { Image(systemName: "backward.end").frame(width: 48, height: 40) }
+                Button { go(-1) } label: { Image(systemName: "backward.end").frame(width: 48, height: 44) }
+                    .accessibilityLabel("Предыдущая глава")
                     .disabled(index == 0)
                 Spacer()
                 Text(pages.isEmpty ? "…" : "\(sliding ? Int(sliderValue) + 1 : min(shown + 1, pages.count)) / \(pages.count)")
                     .font(.footnote.monospacedDigit())
                 Spacer()
-                Button { go(1) } label: { Image(systemName: "forward.end").frame(width: 48, height: 40) }
+                Button { go(1) } label: { Image(systemName: "forward.end").frame(width: 48, height: 44) }
+                    .accessibilityLabel("Следующая глава")
                     .disabled(index + 1 >= chapters.count)
             }
         }
@@ -14471,7 +14480,8 @@ struct MangaReaderView: View {
         .padding(.horizontal, 6)
         .padding(.top, 12)
         .padding(.bottom, 4)
-        .liquidGlass(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius).stroke(Color.white.opacity(0.15), lineWidth: 0.5))
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
     }
