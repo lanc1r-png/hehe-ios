@@ -2816,19 +2816,21 @@ struct FavCard: View {
                             .overlay(Circle().stroke(Color.white.opacity(muted ? 0.2 : 0.35), lineWidth: 0.6))
                             .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
                     }
+                    .accessibilityLabel("Статус произведения")
                     .position(x: 22, y: 22)
 
                     if canContinue {
                     Button(action: onContinue) {
-                        Image(systemName: "play.fill")
+                        Image(systemName: book ? "book.fill" : "play.fill")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.onAccent)
                             .frame(width: 30, height: 30)
-                            .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
+                            .background(Theme.accent, in: Circle())
                             .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 0.6))
                             .shadow(color: Theme.accent.opacity(0.45), radius: 4, y: 1)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(book ? "Продолжить чтение" : "Продолжить просмотр")
                     .position(x: geo.size.width - 22, y: geo.size.width * 1.5 - 22)
                     }
                 }
@@ -2838,7 +2840,7 @@ struct FavCard: View {
             if newCount > 0 {
                 Text("+\(newCount)")
                     .font(.system(size: 11, weight: .heavy))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.onAccent)
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(Theme.accent, in: Capsule())
                     .overlay(Capsule().stroke(Color.white.opacity(0.5), lineWidth: 0.8))
@@ -2912,17 +2914,18 @@ struct FavoritesView: View {
             HStack(spacing: 6) {
                 // цветная точка статуса
                 if let dot {
-                    Circle().fill(on ? Color.white : dot).frame(width: 8, height: 8)
+                    Circle().fill(on ? Theme.onAccent : dot).frame(width: 8, height: 8)
                 }
                 Text("\(title) \(count)")
             }
             .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.horizontal, Theme.Layout.screen)
+            .frame(minHeight: Theme.Layout.touch)
             .background(on ? Theme.accent : Theme.chip, in: Capsule())
-            .foregroundStyle(on ? Color.white : Color.primary)
+            .foregroundStyle(on ? Theme.onAccent : Color.primary)
         }
         .buttonStyle(.pressable)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private var chips: some View {
@@ -2958,7 +2961,7 @@ struct FavoritesView: View {
                     }
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, Theme.Layout.screen)
         }
     }
 
@@ -2981,6 +2984,7 @@ struct FavoritesView: View {
 
     /// Где остановился: последняя открытая глава/серия, иначе сколько всего вышло
     private func cardSubtitle(_ a: Anime) -> String? {
+        if meta.status(a) == .done { return ListStatus.done.defaultTitle(book: book) }
         if let h = history.items.first(where: { $0.anime.id == a.id }), !h.episodeTitle.isEmpty { return h.episodeTitle }
         if let n = meta.items[FavMetaStore.key(a)]?.count, n > 0 { return book ? "\(n) гл." : "\(n) эп." }
         return nil
@@ -3010,6 +3014,7 @@ struct FavoritesView: View {
                 headerButton(meta.totalNew(favorites.items) > 0 ? "bell.badge.fill" : "bell")
             }
             .buttonStyle(.pressable)
+            .accessibilityLabel("Новые главы и серии")
             Menu {
                 Picker("Сортировка", selection: $sortRaw) {
                     ForEach(FavSort.allCases, id: \.rawValue) { o in
@@ -3017,8 +3022,9 @@ struct FavoritesView: View {
                     }
                 }
             } label: { headerButton("arrow.up.arrow.down") }
+            .accessibilityLabel("Сортировка")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Theme.Layout.screen)
         .padding(.top, 4)
     }
 
@@ -3041,12 +3047,13 @@ struct FavoritesView: View {
                         .frame(width: 60, height: 90)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(anime.displayTitle).font(.subheadline.weight(.semibold))
+                        Text(anime.displayTitle).font(Theme.Typography.title)
                             .foregroundStyle(.primary).lineLimit(3)
-                        Text(cardSubtitle(anime) ?? "Не начато")
+                        Text(cardSubtitle(anime) ?? "Нет локального прогресса")
                             .font(.caption).foregroundStyle(.secondary)
                         if let progress = cardProgress(anime) {
                             ProgressView(value: progress).tint(Theme.accent)
+                                .accessibilityLabel("Локальный прогресс")
                         }
                         if meta.newCount(anime) > 0 {
                             Text("+\(meta.newCount(anime)) новых").font(.caption).foregroundStyle(Theme.accent)
@@ -3084,7 +3091,7 @@ struct FavoritesView: View {
                 VStack(spacing: 12) {
                     header
                     if !favorites.items.isEmpty {
-                        SearchBar(text: $query) {}.padding(.horizontal, 14)
+                        SearchBar(text: $query) {}.padding(.horizontal, Theme.Layout.screen)
                     }
                     if !favorites.items.isEmpty {
                         chips
@@ -3095,7 +3102,7 @@ struct FavoritesView: View {
                                 headerButton(listMode ? "square.grid.2x2" : "list.bullet")
                             }
                             .accessibilityLabel(listMode ? "Показать сетку" : "Показать список")
-                        }.padding(.horizontal, 14)
+                        }.padding(.horizontal, Theme.Layout.screen)
                     }
                     if let e = SiteListSync.lastError[LibSite.current.key], !refreshing {
                         Label("Списки с сайта не подтянулись: \(e). Потяни вниз, чтобы повторить.", systemImage: "exclamationmark.arrow.triangle.2.circlepath")
@@ -3108,7 +3115,7 @@ struct FavoritesView: View {
                         Text(refreshing ? "Проверяю обновления…"
                              : "Сайт не сообщил даты выхода: порядок по обновлению появится, когда приложение заметит новые серии или главы.")
                             .font(.caption2).foregroundStyle(.secondary)
-                            .padding(.horizontal, 14)
+                            .padding(.horizontal, Theme.Layout.screen)
                     }
                     if favorites.items.isEmpty {
                         VStack(spacing: 10) {
@@ -3129,12 +3136,12 @@ struct FavoritesView: View {
                             ForEach(visible) { anime in
                                 favoriteRow(anime)
                             }
-                        }.padding(.horizontal, 14)
+                        }.padding(.horizontal, Theme.Layout.screen)
                     } else {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(visible) { anime in
                             FavCard(anime: anime, status: meta.status(anime), book: book, newCount: meta.newCount(anime),
-                                    subtitle: cardSubtitle(anime) ?? "Не начато", progress: cardProgress(anime),
+                                    subtitle: cardSubtitle(anime) ?? "Нет локального прогресса", progress: cardProgress(anime),
                                     muted: filter != nil && filter == meta.status(anime),
                                     canContinue: history.items.contains { $0.anime.id == anime.id },
                                     onStatus: { st in
@@ -3148,7 +3155,7 @@ struct FavoritesView: View {
                                     })
                         }
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, Theme.Layout.screen)
                     }
                     Color.clear.frame(height: Theme.Layout.tabEndSpacing).accessibilityHidden(true)
                 }
