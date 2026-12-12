@@ -4768,14 +4768,14 @@ struct SectionHeader: View {
                 }
                 .buttonStyle(.pressable)
             } else {
-                Text(title).font(.title3.bold())
+                Text(title).font(Theme.Typography.section).accessibilityAddTraits(.isHeader)
             }
             Spacer()
             if let action, let t = actionTitle {
                 Button(t, action: action).font(.footnote).foregroundStyle(Theme.accent)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Theme.Layout.screen)
     }
 }
 
@@ -4992,22 +4992,22 @@ struct PopularHero: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            BlurredCover(url: anime.posterURL, radius: 28, scale: 1.4)
+            BlurredCover(url: anime.posterURL ?? anime.imageURL, radius: 28, scale: 1.4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // окрашиваем цветом обложки, как «Выбор дня», а не серым затемнением
-                .overlay(LinearGradient(colors: [(tint ?? Theme.accent).opacity(0.5), .black.opacity(0.62)],
+                .overlay(LinearGradient(colors: [(tint ?? Theme.accent).opacity(0.22), .black.opacity(0.78)],
                                         startPoint: .topLeading, endPoint: .bottomTrailing))
             HStack(alignment: .bottom, spacing: 16) {
-                RemoteImage(url: anime.posterURL, maxPixel: 720)
+                RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 720)
                     .frame(width: 112, height: 168)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius, style: .continuous))
                     .shadow(color: .black.opacity(0.5), radius: 12, y: 6)
                 VStack(alignment: .leading, spacing: 8) {
                     Label("№1 сейчас", systemImage: "flame.fill")
                         .font(.caption.bold())
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .glassCapsule()
+                        .background(Color.black.opacity(0.55), in: Capsule())
                     Text(anime.cardTitle)
                         .font(.title3.bold())
                         .foregroundStyle(.white)
@@ -5026,8 +5026,8 @@ struct PopularHero: View {
             .padding(16)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 200)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .frame(minHeight: 200)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
         .task(id: anime.id) { tint = await CoverTint.color(anime.posterURL ?? anime.imageURL) }
     }
 }
