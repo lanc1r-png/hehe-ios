@@ -6685,7 +6685,7 @@ struct DetailView: View {
             }
             .padding(16)
         }
-        .scrollClipDisabled()
+        .yumeCompatibleScrollClipDisabled()
         .background(Theme.base.ignoresSafeArea())
         .navigationTitle(vm.anime.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -12707,7 +12707,7 @@ struct NovelDetailView: View {
             }
             .padding(16)
         }
-        .scrollClipDisabled()
+        .yumeCompatibleScrollClipDisabled()
         }
         .background(Theme.base.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
@@ -16760,6 +16760,17 @@ struct HeheApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func yumeCompatibleScrollClipDisabled() -> some View {
+        if #available(iOS 17.0, *) {
+            self.scrollClipDisabled()
+        } else {
+            self
         }
     }
 }
