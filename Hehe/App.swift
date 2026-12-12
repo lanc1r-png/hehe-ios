@@ -3733,6 +3733,7 @@ enum SettingsTint {
 
 struct SettingsView: View {
     @State private var imageCacheBytes = 0
+    @State private var showDeveloper = false
     @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
     @AppStorage("set.autoNative") private var autoNative = true
     @AppStorage("set.resume") private var resume = true
@@ -3938,9 +3939,9 @@ struct SettingsView: View {
     /// Короткое название в одну строку и, если нужно, серая подпись под ним
     private func rowText(_ title: String, _ subtitle: String?, tint: Color = .primary) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.body).foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.85)
+            Text(title).font(.body).foregroundStyle(tint).lineLimit(platform == "kino" ? 1 : nil).fixedSize(horizontal: false, vertical: platform != "kino")
             if let subtitle {
-                Text(subtitle.noHyphens).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                Text(subtitle.noHyphens).font(.footnote).foregroundStyle(.secondary).lineLimit(platform == "kino" ? 2 : nil)
             }
         }
     }
@@ -3950,7 +3951,7 @@ struct SettingsView: View {
             iconBadge(icon)
             rowText(title, subtitle)
             Spacer(minLength: 8)
-            Toggle("", isOn: on).labelsHidden().tint(Theme.accent)
+            Toggle(title, isOn: on).labelsHidden().tint(Theme.accent)
         }
         .padding(.vertical, subtitle == nil ? 9 : 8)
     }
@@ -4049,6 +4050,7 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             .padding(5)
@@ -4214,9 +4216,15 @@ struct SettingsView: View {
         section("Данные", tint: SettingsTint.data, footer: info) {
             HStack(spacing: 12) {
                 iconBadge("photo.stack.fill")
-                rowText("Кэш картинок", "обложки и просмотренные страницы")
+                if platform == "kino" {
+                    rowText("Кэш картинок", "обложки и просмотренные страницы")
+                } else {
+                    rowText("Кэш картинок", fmtBytes(imageCacheBytes) + " · обложки и страницы")
+                }
                 Spacer(minLength: 8)
-                Text(fmtBytes(imageCacheBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                if platform == "kino" {
+                    Text(fmtBytes(imageCacheBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
                 Button("Очистить") {
                     Haptics.tap()
                     ImageLoader.clearAllCaches()
@@ -4227,6 +4235,7 @@ struct SettingsView: View {
                 .foregroundStyle(Theme.accent)
                 .buttonStyle(.pressable)
                 .disabled(imageCacheBytes == 0)
+                .accessibilityLabel("Очистить кэш картинок")
             }
             .padding(.vertical, 9)
             .onAppear { imageCacheBytes = ImageLoader.cachesBytes }
@@ -4388,23 +4397,36 @@ struct SettingsView: View {
                         .padding(.bottom, -10)
                     backupWarning
                     hero
+                    if platform != "kino" { groupTitle("Платформа и оформление") }
                     platformSwitch
                     appearanceBlock
+                    if platform != "kino" { groupTitle("Чтение и просмотр") }
                     feelBlock
                     if platform == "ranobe" { ranobeBlock }
                     if platform == "manga" || platform == "hentai" { mangaBlock }
                     // каждый раздел — только там, где он работает
                     if platform == "anime" || platform == "kino" { playbackBlock } else { downloadsBlock }
+                    if platform != "kino" { groupTitle("Память и данные") }
                     dataBlock
-                    profileLookBlock
                     backupBlock
-                    devBlock
+                    if platform != "kino" { groupTitle("Личный профиль") }
+                    profileLookBlock
+                    if platform == "kino" {
+                        devBlock
+                    } else {
+                        DisclosureGroup("Для разработчика", isExpanded: $showDeveloper) {
+                            devBlock
+                        }
+                        .padding(16)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
+                        groupTitle("Управление аккаунтом и сброс")
+                    }
                     resetBlock
                     accountBlock
                     versionFooter
                 }
                 .padding(14)
-                .padding(.bottom, 90)
+                .padding(.bottom, platform == "kino" ? 90 : 24)
             }
             .statusBarBlur()
             .background(AppBackground())
