@@ -14450,6 +14450,7 @@ enum NovelPaginator {
         let body = font(fontSize, serif: serif)
         add(title + "\n", font(fontSize + 6, serif: serif, bold: true), style(spacing: fontSize))
         for b in blocks {
+            if Task.isCancelled { return [] }
             switch b {
             case .paragraph(_, let t):
                 add(t + "\n", body, style(spacing: fontSize * 0.6, align: bodyAlign, first: firstIndent))
@@ -15324,6 +15325,7 @@ struct NovelReaderView: View {
     private func paginate(_ full: CGSize) async {
         guard !loading, !blocks.isEmpty, chapters.indices.contains(index), full.width > 100 else {
             pages = []
+            paginating = false
             return
         }
         paginating = true
@@ -15335,11 +15337,16 @@ struct NovelReaderView: View {
         let al: NSTextAlignment = justify ? .justified : .natural
         let ind: CGFloat = indentOn ? CGFloat(fontSize) * 1.4 : 0
         let fam = family, ab = boldOn
-        let result = await Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .userInitiated) {
             NovelPaginator.paginate(blocks: list, title: title, size: size, fontSize: fs,
                                     serif: sf, lineGap: lg, color: col, bodyAlign: al, firstIndent: ind,
                                     family: fam, allBold: ab)
-        }.value
+        }
+        let result = await withTaskCancellationHandler(operation: {
+            await worker.value
+        }, onCancel: {
+            worker.cancel()
+        })
         if Task.isCancelled { return }
         let old = pages.count
         pages = result
