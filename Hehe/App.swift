@@ -14,6 +14,22 @@ import PhotosUI
 // MARK: - Тема и общие элементы дизайна
 
 enum Theme {
+    enum Layout {
+        static let screen: CGFloat = 16
+        static let inset: CGFloat = 12
+        static let section: CGFloat = 24
+        static let gap: CGFloat = 8
+        static let coverRadius: CGFloat = 14
+        static let cardRadius: CGFloat = 22
+        static let controlRadius: CGFloat = 16
+        static let touch: CGFloat = 44
+    }
+    enum Typography {
+        static let screen = Font.largeTitle.bold()
+        static let section = Font.title2.weight(.semibold)
+        static let title = Font.body.weight(.semibold)
+        static let secondary = Font.subheadline
+    }
     static let defaultAccentHex = "A87AFF"
     /// Акцентный цвет берётся из настроек и меняется на лету.
     private static var cachedHex = ""
@@ -71,8 +87,8 @@ enum Theme {
         cachedCard = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.08) : lightCard })
         let lightChip = acc.withAlphaComponent(0.11)
         cachedChip = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.10) : lightChip })
-        let lightMuted = mix(UIColor(white: 0.45, alpha: 1), acc, 0.25)
-        mutedUI = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.55) : lightMuted }
+        let lightMuted = mix(UIColor(white: 0.34, alpha: 1), acc, 0.12)
+        mutedUI = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.68) : lightMuted }
     }
 
     static var accent2: Color { refresh(); return cachedSecondary }
@@ -168,13 +184,13 @@ struct AppBackground: View {
             // светлая: белый с 5% акцента; тёмная: почти чёрный с оттенком акцента (не чистый чёрный)
             Theme.base
             // мягкое пятно акцента слева сверху
-            RadialGradient(colors: [Theme.accent.opacity(dark ? 0.32 : 0.16), .clear],
+            RadialGradient(colors: [Theme.accent.opacity(dark ? 0.20 : 0.10), .clear],
                            center: UnitPoint(x: 0.05, y: 0.0), startRadius: 10, endRadius: 380)
             // соседний оттенок справа
-            RadialGradient(colors: [Theme.accent2.opacity(dark ? 0.22 : 0.13), .clear],
+            RadialGradient(colors: [Theme.accent2.opacity(dark ? 0.12 : 0.07), .clear],
                            center: UnitPoint(x: 1.0, y: 0.18), startRadius: 10, endRadius: 340)
             // слабое свечение у таб-бара, чтобы стеклу было что преломлять
-            RadialGradient(colors: [Theme.accent.opacity(dark ? 0.16 : 0.07), .clear],
+            RadialGradient(colors: [Theme.accent.opacity(dark ? 0.09 : 0.04), .clear],
                            center: UnitPoint(x: 0.5, y: 1.02), startRadius: 10, endRadius: 300)
             // зерно 2–3%: убирает полосы на плавных переходах
             Image(uiImage: Grain.tile)
@@ -217,10 +233,10 @@ struct Chip: View {
         Button { Haptics.select(); action() } label: {
             Text(title)
                 .font(.subheadline)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, Theme.Layout.inset)
                 .padding(.vertical, 7)
                 .foregroundStyle(selected ? Theme.onAccent : Color.primary)
-                .frame(minHeight: 44)
+                .frame(minHeight: Theme.Layout.touch)
                 .background(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.chip), in: Capsule())
         }
         .buttonStyle(.pressable)
@@ -302,13 +318,11 @@ struct PrimaryActionButton: View {
                 Image(systemName: icon).font(.headline)
                 Text(title).font(.headline).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
+            .foregroundStyle(Theme.onAccent)
+            .padding(.horizontal, Theme.Layout.screen)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 54)
-            .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing),
-                        in: Capsule())
-            .shadow(color: Theme.accent.opacity(0.15), radius: 6, y: 3)
+            .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous))
         }
         .buttonStyle(.pressable)
     }
@@ -4857,8 +4871,8 @@ struct PosterCard: View {
         VStack(alignment: .leading, spacing: 6) {
             RemoteImage(url: width > 140 ? anime.posterURL : anime.imageURL, maxPixel: width > 140 ? 720 : 480)
                 .frame(width: width, height: width * 1.5)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.chip, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius).stroke(Theme.chip, lineWidth: 1))
                 .overlay(alignment: .topTrailing) {
                     if let mark { UpdateMark(text: mark) }
                 }
@@ -4866,13 +4880,13 @@ struct PosterCard: View {
                     if let r = anime.rateAvg { RatingBadge(text: r, compact: true).padding(6) }
                 }
             Text(anime.cardTitle)
-                .font(width > 140 ? .subheadline.weight(.medium) : .footnote.weight(.semibold))
+                .font(Theme.Typography.title)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
                 .frame(width: width, alignment: .leading)
             if !subtitle.isEmpty {
                 Text(subtitle)
-                    .font(.caption2)
+                    .font(Theme.Typography.secondary)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(width: width, alignment: .leading)
@@ -5926,7 +5940,7 @@ struct SearchBar: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.Layout.gap) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Поиск по названию", text: $text)
                 .focused($focused)
@@ -5944,9 +5958,11 @@ struct SearchBar: View {
                 .buttonStyle(.pressable)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .glassShape(Capsule())
+        .padding(.horizontal, Theme.Layout.screen)
+        .padding(.vertical, Theme.Layout.inset)
+        .frame(minHeight: Theme.Layout.touch)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous).strokeBorder(Theme.chip, lineWidth: 1))
         .onChange(of: focused) { onFocusChange?($0) }
     }
 }
