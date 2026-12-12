@@ -8132,34 +8132,39 @@ struct CommentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
-                RemoteImage(url: c.avatar)
+                RemoteImage(url: c.avatar, maxPixel: 96)
                     .frame(width: 38, height: 38)
                     .clipShape(Circle())
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(c.username).font(.subheadline.bold())
                         Text(c.date).font(.caption).foregroundStyle(.secondary)
                     }
                     Text(c.text)
-                        .font(.subheadline)
+                        .font(.body)
+                        .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 16) {
+                    FlowLayout(spacing: 10) {
                         Button {
                             Task {
                                 if let e = await vm.like(c.id) { note = e } else { liked = true; note = nil; Haptics.tap() }
                             }
                         } label: {
                             Label("\(c.up + (liked ? 1 : 0))", systemImage: liked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                                .frame(minHeight: Theme.Layout.touch)
                                 .font(.caption)
                                 .foregroundStyle(liked ? Theme.accent : Color.secondary)
                         }
                         .buttonStyle(.pressable)
+                        .accessibilityLabel("Нравится")
+                        .accessibilityValue("\(c.up + (liked ? 1 : 0))")
                         if c.down > 0 {
                             Label("\(c.down)", systemImage: "hand.thumbsdown").font(.caption)
                         }
                         if AuthStore.shared.token != nil {
                             Button { vm.replyTarget = c } label: {
-                                Text("Ответить").font(.caption.bold()).foregroundStyle(Theme.accent)
+                                Text("Ответить").font(.caption.bold()).foregroundStyle(Theme.accent).frame(minHeight: Theme.Layout.touch)
                             }
                             .buttonStyle(.pressable)
                         }
@@ -8171,6 +8176,7 @@ struct CommentRow: View {
                                 Text(expanded ? "Скрыть ответы" : "Ответы (\(c.replyCount))")
                                     .font(.caption.bold())
                                     .foregroundStyle(Theme.accent)
+                                    .frame(minHeight: Theme.Layout.touch)
                             }
                             .buttonStyle(.pressable)
                         }
@@ -8191,8 +8197,9 @@ struct CommentRow: View {
                 .padding(.leading, depth < 2 ? 18 : 0)
             }
         }
-        .padding(12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.vertical, Theme.Layout.gap)
+        .padding(.horizontal, Theme.Layout.inset)
+        .overlay(alignment: .bottom) { Divider().padding(.leading, depth == 0 ? 48 : 0) }
     }
 }
 
@@ -8209,16 +8216,17 @@ struct ComposeSheet: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 10) {
                 TextEditor(text: $text)
+                    .accessibilityLabel("Текст комментария")
                     .scrollContentBackground(.hidden)
                     .padding(10)
                     .frame(minHeight: 180)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.controlRadius))
                 if let e = error {
                     Text(e).font(.footnote).foregroundStyle(.orange)
                 }
                 Spacer()
             }
-            .padding(14)
+            .padding(Theme.Layout.screen)
             .background(AppBackground())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -8251,7 +8259,10 @@ struct CommentSortMenu: View {
         } label: {
             Label(vm.sort.rawValue, systemImage: "arrow.up.arrow.down")
                 .font(.subheadline)
+                .frame(minHeight: Theme.Layout.touch)
         }
+        .accessibilityLabel("Сортировка комментариев")
+        .accessibilityValue(vm.sort.rawValue)
     }
 }
 
@@ -8260,7 +8271,7 @@ struct CommentsList: View {
     var filter: ((CommentItem) -> Bool)? = nil
 
     var body: some View {
-        LazyVStack(spacing: 10) {
+        LazyVStack(spacing: 4) {
             ForEach(filter.map { vm.sorted.filter($0) } ?? vm.sorted) { c in
                 CommentRow(c: c, vm: vm)
                     .onAppear {
@@ -8269,7 +8280,11 @@ struct CommentsList: View {
             }
             if vm.isLoading { ProgressView().padding() }
             if let e = vm.error {
-                Text(e).font(.footnote).foregroundStyle(.red).padding(.top, 30)
+                VStack(spacing: 8) {
+                    Text(e).font(.footnote).foregroundStyle(.red)
+                    Button("Повторить") { Task { await vm.reload() } }
+                        .frame(minHeight: Theme.Layout.touch)
+                }.padding(.top, 24)
             }
             if vm.items.isEmpty && !vm.isLoading {
                 if vm.error == nil {
@@ -8320,6 +8335,7 @@ struct CommentsSection: View {
                 Spacer()
                 CommentSortMenu(vm: vm)
                 Button { showCompose = true } label: { Image(systemName: "square.and.pencil") }
+                    .accessibilityLabel("Написать комментарий")
                     .padding(.leading, 8)
             }
             CommentsList(vm: vm)
@@ -8344,9 +8360,9 @@ struct CommentsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                CommentsList(vm: vm).padding(14)
+                CommentsList(vm: vm).padding(Theme.Layout.screen)
             }
-            .background(AppBackground())
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Комментарии")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -8355,6 +8371,7 @@ struct CommentsView: View {
                     HStack(spacing: 12) {
                         CommentSortMenu(vm: vm)
                         Button { showCompose = true } label: { Image(systemName: "square.and.pencil") }
+                    .accessibilityLabel("Написать комментарий")
                     }
                 }
             }
@@ -13306,25 +13323,28 @@ struct ChapterCommentsView: View {
 
     private var pageBar: some View {
         VStack(spacing: 8) {
-            Picker("", selection: $wholeChapter) {
+            Picker("Область обсуждения", selection: $wholeChapter) {
                 Text("Эта страница").tag(false)
                 Text("Вся глава").tag(true)
             }
             .pickerStyle(.segmented)
             if !wholeChapter && hasPages {
                 HStack {
-                    Button { page = max(1, page - 1) } label: { Image(systemName: "chevron.left") }
+                    Button { page = max(1, page - 1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                        .accessibilityLabel("Предыдущая страница")
                         .disabled(page <= 1)
                     Spacer()
                     Text("Страница \(page)" + (pageCount > 0 ? " из \(pageCount)" : "") + " · комментариев: \(onPage.count)")
                         .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
                     Spacer()
-                    Button { page = pageCount > 0 ? min(pageCount, page + 1) : page + 1 } label: { Image(systemName: "chevron.right") }
+                    Button { page = pageCount > 0 ? min(pageCount, page + 1) : page + 1 } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
+                        .accessibilityLabel("Следующая страница")
                         .disabled(pageCount > 0 && page >= pageCount)
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Theme.Layout.screen)
         .padding(.vertical, 8)
     }
 
@@ -13352,10 +13372,10 @@ struct ChapterCommentsView: View {
                             }
                         }
                     }
-                    .padding(14)
+                    .padding(Theme.Layout.screen)
                 }
             }
-            .background(AppBackground())
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Глава \(chapter.number)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -13364,6 +13384,7 @@ struct ChapterCommentsView: View {
                     HStack(spacing: 12) {
                         CommentSortMenu(vm: vm)
                         Button { syncPostPage(); showCompose = true } label: { Image(systemName: "square.and.pencil") }
+                        .accessibilityLabel("Написать комментарий")
                     }
                 }
             }
