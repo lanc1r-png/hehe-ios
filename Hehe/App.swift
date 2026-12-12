@@ -12634,7 +12634,10 @@ struct MangaPageView: View {
             }
         }
         .background(autoBG ? (bg ?? Color.clear) : Color.clear)
-        .task(id: "\(page.id)-\(attempt)") { await load() }
+        .task(id: "\(page.url.absoluteString)-\(page.id)-\(attempt)") { await load() }
+        .task(id: autoBG) {
+            if autoBG, let image { await updateBackground(for: image) }
+        }
     }
 
     /// Режим ленты: страницы идут одна под другой, высота по картинке.
@@ -12704,15 +12707,29 @@ struct MangaPageView: View {
     }
 
     private func load() async {
+        guard !Task.isCancelled else { return }
+        image = nil
+        bg = nil
+        failed = false
+        note = ""
         if let img = await MangaImageStore.shared.image(for: page) {
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.15)) { image = img }
             // Цвет полей считается в фоне: для длинной страницы это заметная работа.
-            bg = await Task.detached(priority: .utility) { MangaPageView.edgeColor(img) }.value
+            if autoBG { await updateBackground(for: img) }
             return
         }
         if Task.isCancelled { return }
-        note = await MangaImageStore.shared.lastNote
+        let message = await MangaImageStore.shared.lastNote
+        guard !Task.isCancelled else { return }
+        note = message
         failed = true
+    }
+
+    private func updateBackground(for img: UIImage) async {
+        let color = await Task.detached(priority: .utility) { MangaPageView.edgeColor(img) }.value
+        guard !Task.isCancelled, image === img else { return }
+        bg = color
     }
 }
 
