@@ -2813,6 +2813,9 @@ struct FavoritesView: View {
     @ObservedObject private var history: HistoryStore = HistoryStore.current
     @ObservedObject private var readStore = ReadStore.shared
     @AppStorage("fav.sort") private var sortRaw = FavSort.added.rawValue
+    @AppStorage("set.favorites.list") private var listMode = false
+    @State private var query = ""
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var filter: ListStatus?
     /// Своя папка сайта («Любимые»…) — вместо статуса
     @State private var folderFilter: Int?
@@ -2827,7 +2830,9 @@ struct FavoritesView: View {
     @State private var renameText = ""
     @State private var namesTick = 0
     private let book = LibSite.current.isBook
-    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 14, alignment: .top)]
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 160 : 110), spacing: 14, alignment: .top)]
+    }
 
     private var sort: FavSort { FavSort(rawValue: sortRaw) ?? .added }
 
@@ -2842,6 +2847,8 @@ struct FavoritesView: View {
             let ids = Set(folder.ids)
             list = list.filter { ids.contains($0.id) }
         }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty { list = list.filter { $0.displayTitle.localizedStandardContains(term) } }
         switch sort {
         case .added:
             break
@@ -2940,7 +2947,7 @@ struct FavoritesView: View {
     private func cardProgress(_ a: Anime) -> Double? {
         guard book, let total = meta.items[FavMetaStore.key(a)]?.count, total > 0 else { return nil }
         let done = readStore.read[String(a.readKey)]?.count ?? 0
-        return done > 0 ? Double(done) / Double(total) : nil
+        return done > 0 ? min(1, Double(done) / Double(total)) : nil
     }
 
     private func headerButton(_ icon: String) -> some View {
@@ -2983,12 +2990,70 @@ struct FavoritesView: View {
         }
     }
 
+    private func favoriteRow(_ anime: Anime) -> some View {
+        HStack(spacing: 12) {
+            TitleLink(anime: anime) {
+                HStack(spacing: 12) {
+                    RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 240)
+                        .frame(width: 60, height: 90)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(anime.displayTitle).font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary).lineLimit(3)
+                        Text(cardSubtitle(anime) ?? "Не начато")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let progress = cardProgress(anime) {
+                            ProgressView(value: progress).tint(Theme.accent)
+                        }
+                        if meta.newCount(anime) > 0 {
+                            Text("+\(meta.newCount(anime)) новых").font(.caption).foregroundStyle(Theme.accent)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }.buttonStyle(.plain)
+            VStack(spacing: 4) {
+                Menu {
+                    ForEach(ListStatus.allCases, id: \.self) { st in
+                        Button { meta.setStatus(anime, st); Haptics.select() } label: {
+                            Label(st.title(book: book), systemImage: st.icon(book: book))
+                        }
+                    }
+                    Button("Без статуса") { meta.setStatus(anime, nil) }
+                } label: {
+                    headerButton(meta.status(anime)?.badgeIcon(book: book) ?? "tag")
+                }.accessibilityLabel("Статус произведения")
+                if history.items.contains(where: { $0.anime.id == anime.id }) {
+                    Button {
+                        continueAnime = anime
+                        pushContinue = true
+                        Haptics.tap()
+                    } label: { headerButton(book ? "book.fill" : "play.fill") }
+                    .accessibilityLabel(book ? "Продолжить чтение" : "Продолжить просмотр")
+                }
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
                     header
-                    if !favorites.items.isEmpty { chips }
+                    if !favorites.items.isEmpty {
+                        SearchBar(text: $query) {}.padding(.horizontal, 14)
+                    }
+                    if !favorites.items.isEmpty {
+                        chips
+                        HStack {
+                            Text("\(visible.count) · " + sort.title).font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button { listMode.toggle(); Haptics.select() } label: {
+                                headerButton(listMode ? "square.grid.2x2" : "list.bullet")
+                            }
+                            .accessibilityLabel(listMode ? "Показать сетку" : "Показать список")
+                        }.padding(.horizontal, 14)
+                    }
                     if let e = SiteListSync.lastError[LibSite.current.key], !refreshing {
                         Label("Списки с сайта не подтянулись: \(e). Потяни вниз, чтобы повторить.", systemImage: "exclamationmark.arrow.triangle.2.circlepath")
                             .font(.caption).foregroundStyle(.secondary)
@@ -3011,11 +3076,18 @@ struct FavoritesView: View {
                         }
                         .padding(.top, 100)
                     } else if visible.isEmpty {
-                        Text("В этом списке пока пусто.\nНажми значок ярлыка на обложке, чтобы задать статус.")
+                        Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "В этом списке пока пусто.\nНажми значок ярлыка на обложке, чтобы задать статус." : "Ничего не найдено")
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.top, 60)
                     }
+                    if listMode {
+                        LazyVStack(spacing: 12) {
+                            ForEach(visible) { anime in
+                                favoriteRow(anime)
+                            }
+                        }.padding(.horizontal, 14)
+                    } else {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(visible) { anime in
                             FavCard(anime: anime, status: meta.status(anime), book: book, newCount: meta.newCount(anime),
@@ -3034,6 +3106,7 @@ struct FavoritesView: View {
                         }
                     }
                     .padding(.horizontal, 14)
+                    }
                     Color.clear.frame(height: 24)
                 }
                 .padding(.top, 6)
