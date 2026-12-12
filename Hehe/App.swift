@@ -13504,6 +13504,8 @@ struct MangaReaderSettings: View {
     @Binding var gray: Bool
     let detected: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // MARK: кирпичики
     private func header(_ icon: String, _ t: String, _ color: Color) -> some View {
@@ -13530,32 +13532,33 @@ struct MangaReaderSettings: View {
             .padding(.vertical, 12)
     }
 
-    /// Плитки с иконкой: выбранная заливается акцентным градиентом.
+    /// Плитки с иконкой: выбранная использует контрастный акцент.
     private func tiles(_ options: [(String, String, String)], _ sel: Binding<String>) -> some View {
-        HStack(spacing: 10) {
+        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
             ForEach(options, id: \.0) { o in
                 let on = sel.wrappedValue == o.0
                 Button {
                     Haptics.select()
-                    withAnimation(.easeOut(duration: 0.18)) { sel.wrappedValue = o.0 }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { sel.wrappedValue = o.0 }
                 } label: {
                     VStack(spacing: 8) {
                         Image(systemName: o.2).font(.system(size: 22, weight: .semibold))
-                        Text(o.1).font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                        Text(o.1).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     }
-                    .foregroundStyle(on ? Color.white : Color.primary.opacity(0.85))
-                    .frame(maxWidth: .infinity, minHeight: 76)
+                    .foregroundStyle(on ? Theme.onAccent : Color.primary.opacity(0.85))
+                    .frame(maxWidth: .infinity, minHeight: 64)
                     .background {
                         if on {
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .shadow(color: Theme.accent.opacity(0.45), radius: 10, y: 4)
+                            RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous)
+                                .fill(Theme.accent)
                         } else {
-                            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.primary.opacity(0.08))
+                            RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous).fill(Color.primary.opacity(0.08))
                         }
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
         .padding(.vertical, 14)
@@ -13566,18 +13569,18 @@ struct MangaReaderSettings: View {
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: 30, height: 30)
-            .background(color.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(color.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func slider(_ icon: String, _ color: Color, _ title: String, _ v: Binding<Double>, _ range: ClosedRange<Double>, _ fmt: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 iconBox(icon, color)
-                Text(title).font(.system(size: 17))
+                Text(title).font(.body)
                 Spacer()
                 Text(fmt).font(.system(size: 15, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
             }
-            Slider(value: v, in: range).tint(Theme.accent)
+            Slider(value: v, in: range).tint(Theme.accent).accessibilityLabel(title).accessibilityValue(fmt)
         }
         .padding(.vertical, 12)
     }
@@ -13586,7 +13589,7 @@ struct MangaReaderSettings: View {
         Toggle(isOn: on) {
             HStack(spacing: 12) {
                 iconBox(icon, color)
-                Text(title).font(.system(size: 17))
+                Text(title).font(.body)
             }
         }
         .tint(Theme.accent)
@@ -13610,7 +13613,7 @@ struct MangaReaderSettings: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                Text("Настройки читалки").font(.headline)
+                Text("Настройки читалки").font(.headline).accessibilityAddTraits(.isHeader)
                 HStack {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
@@ -13620,13 +13623,14 @@ struct MangaReaderSettings: View {
                             .glassShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Закрыть настройки")
                     Spacer()
                 }
             }
-            .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
+            .padding(.horizontal, Theme.Layout.screen).padding(.top, 16).padding(.bottom, 8)
 
             ScrollView {
-                VStack(spacing: 18) {
+                VStack(spacing: 12) {
                     // для кого настройки
                     VStack(spacing: 8) {
                         HStack(spacing: 4) {
@@ -13634,19 +13638,20 @@ struct MangaReaderSettings: View {
                                 let on = str($own).wrappedValue == o.0
                                 Button {
                                     Haptics.select()
-                                    withAnimation(.easeOut(duration: 0.2)) { str($own).wrappedValue = o.0 }
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { str($own).wrappedValue = o.0 }
                                 } label: {
                                     Text(o.1)
                                         .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(on ? Color.white : Color.primary.opacity(0.8))
-                                        .frame(maxWidth: .infinity, minHeight: 42)
+                                        .foregroundStyle(on ? Theme.onAccent : Color.primary.opacity(0.8))
+                                        .frame(maxWidth: .infinity, minHeight: Theme.Layout.touch)
                                         .background {
                                             if on {
-                                                Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing))
+                                                Capsule().fill(Theme.accent)
                                             }
                                         }
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(on ? .isSelected : [])
                             }
                         }
                         .padding(4)
@@ -13678,7 +13683,7 @@ struct MangaReaderSettings: View {
                         Divider()
                         toggle("forward.end.fill", .blue, "Сама переходить к следующей главе", $autoNext)
                         Divider()
-                        note("Кнопка ▶ внизу в режиме «Лента». Касание ставит прокрутку на паузу.")
+                        note("В режиме «Лента»: ▶ запускает прокрутку, касание ставит её на паузу.")
                     }
 
                     header("sun.max", "Экран", .yellow)
@@ -13691,10 +13696,10 @@ struct MangaReaderSettings: View {
                         Divider()
                         toggle("rectangle.inset.filled", .teal, "Фон под страницу", $autoBG)
                         Divider()
-                        note("Фон под страницу делает поля вокруг белыми или чёрными, чтобы не было тёмных полос у светлых страниц.")
+                        note("Подбирает цвет полей под страницу.")
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, Theme.Layout.screen)
                 .padding(.bottom, 28)
             }
         }
