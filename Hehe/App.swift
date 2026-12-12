@@ -84,6 +84,15 @@ enum Theme {
     static var muted: Color { refresh(); return Color(uiColor: mutedUI) }
 
     static var accent: Color { refresh(); return cachedColor }
+
+    // Preserve the chosen accent while choosing readable text on solid fills.
+    static var onAccent: Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(accent).getRed(&r, green: &g, blue: &b, alpha: &a) else { return .primary }
+        func linear(_ x: CGFloat) -> CGFloat { x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
+        let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        return luminance > 0.179 ? .black : .white
+    }
 }
 
 /// Сайт сети Lib, с которым сейчас работает приложение (аниме или ранобэ).
@@ -175,6 +184,8 @@ struct AppBackground: View {
                 .allowsHitTesting(false)
         }
         .ignoresSafeArea()
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 }
 
@@ -208,10 +219,12 @@ struct Chip: View {
                 .font(.subheadline)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .foregroundStyle(selected ? Color.white : Color.primary)
+                .foregroundStyle(selected ? Theme.onAccent : Color.primary)
+                .frame(minHeight: 44)
                 .background(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.chip), in: Capsule())
         }
         .buttonStyle(.pressable)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -253,9 +266,11 @@ struct TitleHero: View {
                 .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.7))
                 .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
+                .accessibilityHidden(true)
             VStack(spacing: 5) {
                 Text(title)
                     .font(.title2.weight(.bold))
+                    .accessibilityAddTraits(.isHeader)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 if let subtitle, !subtitle.isEmpty {
@@ -342,15 +357,16 @@ struct GenreStrip: View {
 }
 
 struct SummaryCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
     @Binding var expanded: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Описание").font(.headline)
+            Text("Описание").font(.headline).accessibilityAddTraits(.isHeader)
             Text(text).font(.callout).lineSpacing(3).lineLimit(expanded ? nil : 5)
             if text.count > 220 {
                 Button(expanded ? "Свернуть" : "Читать полностью") {
-                    withAnimation(.easeInOut(duration: 0.25)) { expanded.toggle() }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { expanded.toggle() }
                 }
                 .font(.footnote.weight(.bold))
                 .foregroundStyle(Theme.accent)
