@@ -264,9 +264,9 @@ struct GlassPill: View {
     var body: some View {
         Label(text, systemImage: icon)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(tint ?? Color.primary)
+            .foregroundStyle(tint == .yellow ? Color.primary : (tint ?? Color.primary))
             .padding(.horizontal, 11).padding(.vertical, 6)
-            .glassCapsule()
+            .background(Theme.chip, in: Capsule())
     }
 }
 
@@ -276,11 +276,11 @@ struct TitleHero: View {
     let subtitle: String?
     let pills: [(String, String)]
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: Theme.Layout.inset) {
             RemoteImage(url: cover, maxPixel: 700)
                 .frame(width: 156, height: 234)
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.7))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.7))
                 .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
                 .accessibilityHidden(true)
             VStack(spacing: 5) {
@@ -375,8 +375,8 @@ struct SummaryCard: View {
     let text: String
     @Binding var expanded: Bool
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Описание").font(.headline).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: Theme.Layout.gap) {
+            Text("Описание").font(Theme.Typography.section).accessibilityAddTraits(.isHeader)
             Text(text).font(.callout).lineSpacing(3).lineLimit(expanded ? nil : 5)
             if text.count > 220 {
                 Button(expanded ? "Свернуть" : "Читать полностью") {
@@ -386,10 +386,10 @@ struct SummaryCard: View {
                 .foregroundStyle(Theme.accent)
             }
         }
-        .padding(16)
+        .padding(Theme.Layout.screen)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous).stroke(Theme.chip, lineWidth: 0.5))
     }
 }
 
@@ -5036,13 +5036,13 @@ struct ContinueCard: View {
 
     var body: some View {
         let p = LibSite.current.isBook ? nil : progress.get(item.episodeID)
-        HStack(spacing: 12) {
+        HStack(spacing: Theme.Layout.inset) {
             RemoteImage(url: item.anime.imageURL)
                 .frame(width: 44, height: 66)
                 .clipShape(RoundedRectangle(cornerRadius: 9))
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.anime.displayTitle)
-                    .font(.subheadline.weight(.semibold))
+                    .font(Theme.Typography.title)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 Text(item.episodeTitle)
@@ -5056,24 +5056,26 @@ struct ContinueCard: View {
                     if p.duration > 0 {
                         ProgressView(value: min(p.position / p.duration, 1))
                             .tint(Theme.accent)
+                            .accessibilityLabel("Прогресс")
                     }
                 }
                 if LibSite.current.isBook, let rp = ReadPosStore.shared.get(item.anime.readKey),
                    rp.c == item.episodeID, rp.pct > 0 {
                     Text("Прочитано \(rp.pct)%").font(.caption2).foregroundStyle(Theme.accent)
                     ProgressView(value: Double(rp.pct) / 100).tint(Theme.accent)
+                            .accessibilityLabel("Прогресс")
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(8)
+        .padding(Theme.Layout.inset)
         .frame(width: 240)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
         .background {
-            CoverTintLayer(url: item.anime.imageURL, strength: 0.4, horizontal: true)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            CoverTintLayer(url: item.anime.imageURL, strength: 0.22, horizontal: true)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
         }
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous).stroke(Theme.chip, lineWidth: 0.5))
     }
 }
 
@@ -5359,13 +5361,13 @@ struct WideCard: View {
         return parts.joined(separator: " · ")
     }
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Theme.Layout.inset) {
             RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 420)
                 .frame(width: 92, height: 138)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius, style: .continuous))
             VStack(alignment: .leading, spacing: 6) {
                 Text(anime.cardTitle)
-                    .font(.subheadline.weight(.bold))
+                    .font(Theme.Typography.title)
                     .lineLimit(3)
                     .multilineTextAlignment(.leading)
                 if let t = anime.type?.title {
@@ -5383,21 +5385,21 @@ struct WideCard: View {
                             .lineLimit(1)
                             .fixedSize()
                             .padding(.horizontal, 8).padding(.vertical, 5)
-                            .foregroundStyle(.white)
-                            .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing), in: Capsule())
+                            .foregroundStyle(Theme.onAccent)
+                            .background(Theme.accent, in: Capsule())
                     }
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
+        .padding(Theme.Layout.inset)
         .frame(width: 290, height: 162)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
         .background {
-            CoverTintLayer(url: anime.imageURL, strength: 0.35, horizontal: true)
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            CoverTintLayer(url: anime.imageURL, strength: 0.22, horizontal: true)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
         }
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous).stroke(Theme.chip, lineWidth: 0.5))
         .task(id: anime.id) { await fresh.load(anime) }
     }
 }
