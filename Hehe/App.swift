@@ -286,7 +286,7 @@ struct TitleHero: View {
                 .accessibilityHidden(true)
             VStack(spacing: 5) {
                 Text(title)
-                    .font(.title2.weight(.bold))
+                    .font(.title.weight(.bold))
                     .accessibilityAddTraits(.isHeader)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -296,16 +296,19 @@ struct TitleHero: View {
             }
             .padding(.horizontal, 8)
             if !pills.isEmpty {
-                FlowLayout(spacing: 6) {
+                FlowLayout(spacing: 12) {
                     ForEach(Array(pills.enumerated()), id: \.offset) { _, p in
-                        GlassPill(icon: p.0, text: p.1, tint: p.0 == "star.fill" ? .yellow : nil)
+                        Label(p.1, systemImage: p.0)
+                            .font(.subheadline.weight(p.0 == "star.fill" ? .semibold : .regular))
+                            .foregroundStyle(p.0 == "star.fill" ? Color.primary : Color.secondary)
+                            .padding(.vertical, 3)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 4)
+        .padding(.vertical, Theme.Layout.gap)
     }
 }
 
@@ -317,7 +320,18 @@ struct PrimaryActionButton: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon).font(.headline)
-                Text(title).font(.headline).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    if title.hasPrefix("Продолжить: ") {
+                        Text("Продолжить").font(.headline)
+                        Text(String(title.dropFirst("Продолжить: ".count))).font(.subheadline)
+                    } else {
+                        Text(title).font(.headline)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).accessibilityHidden(true)
             }
             .foregroundStyle(Theme.onAccent)
             .padding(.horizontal, Theme.Layout.screen)
@@ -344,9 +358,9 @@ struct GenreStrip: View {
                         Text(g.title)
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(.primary)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(Theme.accent.opacity(0.2), in: Capsule())
-                            .overlay(Capsule().stroke(Theme.accent.opacity(0.35), lineWidth: 0.6))
+                            .padding(.horizontal, Theme.Layout.inset).frame(minHeight: Theme.Layout.touch)
+                            .background(Theme.chip, in: Capsule())
+                            .overlay(Capsule().stroke(Theme.accent.opacity(0.18), lineWidth: 0.6))
                     }
                     .buttonStyle(.pressable)
                 }
@@ -359,7 +373,7 @@ struct GenreStrip: View {
                         Text("#" + t.title)
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .padding(.horizontal, Theme.Layout.inset).frame(minHeight: Theme.Layout.touch)
                             .background(Theme.chip, in: Capsule())
                     }
                     .buttonStyle(.pressable)
@@ -378,13 +392,14 @@ struct SummaryCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Layout.gap) {
             Text("Описание").font(Theme.Typography.section).accessibilityAddTraits(.isHeader)
-            Text(text).font(.callout).lineSpacing(3).lineLimit(expanded ? nil : 5)
-            if text.count > 220 {
+            Text(text).font(.body).lineSpacing(4).lineLimit(expanded ? nil : 5)
+            if !text.isEmpty {
                 Button(expanded ? "Свернуть" : "Читать полностью") {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { expanded.toggle() }
                 }
                 .font(.footnote.weight(.bold))
                 .foregroundStyle(Theme.accent)
+                .frame(minHeight: Theme.Layout.touch, alignment: .leading)
             }
         }
         .padding(Theme.Layout.screen)
@@ -6573,8 +6588,8 @@ struct DetailView: View {
         ZStack {
             Theme.base
             BlurredCover(url: vm.anime.imageURL, radius: 16)
-                .opacity(0.55)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.4)
+                .opacity(0.36)
+            CoverTintLayer(url: vm.anime.imageURL, strength: 0.22)
             LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
@@ -12364,8 +12379,8 @@ struct NovelDetailView: View {
     private var backdrop: some View {
         ZStack {
             Theme.base
-            BlurredCover(url: vm.anime.imageURL, radius: 16).opacity(0.55)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.4)
+            BlurredCover(url: vm.anime.imageURL, radius: 16).opacity(0.36)
+            CoverTintLayer(url: vm.anime.imageURL, strength: 0.22)
             LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
@@ -16389,8 +16404,8 @@ struct TitleActionsRow: View {
             }
         }
         .font(.subheadline.weight(.medium))
-        .foregroundStyle(Theme.accent)
-        .padding(.horizontal, 12).padding(.vertical, 7)
+        .foregroundStyle(Color.primary)
+        .padding(.horizontal, Theme.Layout.inset).frame(minHeight: Theme.Layout.touch)
         .background(Theme.chip, in: Capsule())
     }
 
@@ -16409,15 +16424,15 @@ struct TitleActionsRow: View {
                             Text(a.title)
                         }
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Theme.accent)
-                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .foregroundStyle(Color.primary)
+                        .padding(.horizontal, Theme.Layout.inset).frame(minHeight: Theme.Layout.touch)
                         .background(Theme.chip, in: Capsule())
                     }
                     .buttonStyle(.pressable)
                 } else {
                     Text(a.title)
                         .font(.subheadline)
-                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .padding(.horizontal, Theme.Layout.inset).frame(minHeight: Theme.Layout.touch)
                         .background(Theme.chip, in: Capsule())
                 }
             }
