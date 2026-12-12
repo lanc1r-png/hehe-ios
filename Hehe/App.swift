@@ -15193,7 +15193,7 @@ struct NovelReaderSettings: View {
             .foregroundStyle(Color(p.fg))
             .frame(maxWidth: .infinity, minHeight: 112)
             .background(Color(p.bg), in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .overlay(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous)
                 .stroke(Color.primary, lineWidth: on ? 3.5 : 0))
         }
         .buttonStyle(.plain)
