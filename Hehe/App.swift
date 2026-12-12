@@ -1691,7 +1691,7 @@ struct PressableStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let reduced = reduceMotion && platform != "kino"
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
+            .scaleEffect(configuration.isPressed && !reduced ? (platform == "kino" ? 0.97 : 0.98) : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(reduced ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
@@ -14153,6 +14153,7 @@ final class AutoScroller {
 }
 
 struct MangaReaderView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let novel: Anime
     let chapters: [NovelChapter]
     @State private var index: Int
@@ -14265,7 +14266,7 @@ struct MangaReaderView: View {
         let n = current + delta
         if n < 0 { return }
         if n > pages.count { return }
-        withAnimation(.easeOut(duration: 0.2)) { current = n }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { current = n }
     }
 
     private func pagesReady() -> Bool {
@@ -14300,7 +14301,7 @@ struct MangaReaderView: View {
             }
             scroller.onBlocked = { b in autoNote = b ? "Жду загрузки страниц…" : "" }
             autoNote = ""
-            withAnimation(.easeInOut(duration: 0.2)) { chromeHidden = true }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden = true }
             scroller.start()
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -14315,16 +14316,16 @@ struct MangaReaderView: View {
     private func handleTap(_ x: CGFloat) {
         if vertical && autoOn {
             setAuto(false)
-            withAnimation(.easeInOut(duration: 0.2)) { chromeHidden = false }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden = false }
             return
         }
         if vertical || !Settings.bool("manga.tapzones", true) {
-            withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden.toggle() }
             return
         }
         if x < 0.3 { turn(-1) }
         else if x > 0.7 { turn(1) }
-        else { withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
+        else { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
     }
 
     /// Фоновая подгрузка. Декодируются (занимают память) только страницы рядом с текущей:
@@ -14397,7 +14398,7 @@ struct MangaReaderView: View {
                     endCard.id(current).transition(.opacity)
                 }
             }
-            .animation(.easeInOut(duration: 0.25), value: current)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: current)
             .gesture(
                 DragGesture(minimumDistance: 30).onEnded { v in
                     let dx = v.translation.width
@@ -14492,7 +14493,7 @@ struct MangaReaderView: View {
             scrollPage = n
             jumpTick += 1
         } else {
-            withAnimation(.easeOut(duration: 0.2)) { current = n }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { current = n }
         }
     }
 
@@ -15506,6 +15507,7 @@ final class BlockTracker {
 }
 
 struct NovelReaderView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let novel: Anime
     let chapters: [NovelChapter]
     @State private var index: Int
@@ -15612,7 +15614,7 @@ struct NovelReaderView: View {
     private func turn(_ delta: Int) {
         let n = pageIndex + delta
         guard n >= 0, n <= pages.count else { return }
-        withAnimation(.easeOut(duration: 0.2)) { pageIndex = n }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { pageIndex = n }
     }
 
     private func handleTap(_ x: CGFloat) {
@@ -15620,7 +15622,7 @@ struct NovelReaderView: View {
         if Date().timeIntervalSince(lastLongPress) < 0.8 { return }
         if x < 0.3 { turn(-1) }
         else if x > 0.7 { turn(1) }
-        else { withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
+        else { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
     }
 
     private var chapterID: Int { chapters.indices.contains(index) ? chapters[index].id : 0 }
@@ -15824,7 +15826,7 @@ struct NovelReaderView: View {
                                 .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 1.03)),
                                                         removal: .opacity))
                         }
-                        .animation(.easeInOut(duration: 0.25), value: pageIndex)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: pageIndex)
                         .gesture(
                             DragGesture(minimumDistance: 30).onEnded { v in
                                 let dx = v.translation.width
@@ -15920,7 +15922,7 @@ struct NovelReaderView: View {
                     .padding(.top, 8)
                     .foregroundStyle(fg)
                     .contentShape(Rectangle())
-                    .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
+                    .onTapGesture { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
                 }
                 .background(bg.ignoresSafeArea())
                 .onChange(of: index) { _ in proxy.scrollTo("top", anchor: .top) }
