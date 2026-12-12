@@ -117,3 +117,5 @@ PR #39, ветка redesign/16-final, Swift-коммит bfde7147a434ba43efb7859
 - QA №6: 18909fa492e8e40777dfe8e9957f352b1337143b — в избранном (сетка и список) убрана техническая надпись «Нет локального прогресса»; существующий прогресс, статусы и данные сохранены. Проверка сборки и визуальная приёмка ожидаются.
 
 - QA follow-up 8762d58dd233bcd3973298e06d6c6b768a18bb3d: separate episode navigation from source/quality controls, use anime title in toolbar and episode title in navigation row, add cover tint to player, tighten shared comments while preserving touch targets, replace clipped genre rail with vertical legend, shorten explanation and add subtle weekly chart guides. No playback/data changes intended. Build and device verification pending; do not mark QA complete.
+
+- Static review: removed extra closing brace in genre legend (1a0115f07f5109c61fa5aa314d01fb765f836985); CI still required.
