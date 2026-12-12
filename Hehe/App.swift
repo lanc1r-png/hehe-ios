@@ -1476,7 +1476,6 @@ final class PlatformSwitcher: ObservableObject {
         case "ranobe": return "5BD16A"
         case "manga": return "4F9DFF"
         case "hentai": return "FF6FA8"
-        case "kino": return "FF9F43"
         default: return Theme.defaultAccentHex
         }
     }
@@ -1500,8 +1499,8 @@ final class PlatformSwitcher: ObservableObject {
         let newHex = ud.string(forKey: "accent.hex.\(id)") ?? Self.defaultHex(id)
         Haptics.soft(0.5)
 
-        // Respect system Reduce Motion without changing the cinema transition.
-        if old != "kino", id != "kino", UIAccessibility.isReduceMotionEnabled {
+        // Respect system Reduce Motion.
+        if UIAccessibility.isReduceMotionEnabled {
             Self.applyAccent(newHex, platform: id)
             ud.set(id, forKey: "set.platform")
             busy = false
@@ -1657,13 +1656,6 @@ struct LivePlatformIcon: View {
                 .rotationEffect(.degrees(flicker ? 6 : -4), anchor: .bottom)
                 .scaleEffect(play ? 1 : 0.3, anchor: .bottom)
                 .animation(.spring(response: 0.3, dampingFraction: 0.45), value: play)
-        case "kino":
-            // плёнка въезжает с поворотом
-            Image(systemName: icon).font(.system(size: 40, weight: .semibold)).foregroundStyle(.white)
-                .rotationEffect(.degrees(play ? 0 : -90))
-                .offset(x: play ? 0 : -40)
-                .opacity(play ? 1 : 0)
-                .animation(.spring(response: 0.36, dampingFraction: 0.62), value: play)
         default:
             // ▶ «нажимается»
             Image(systemName: icon).font(.system(size: 42, weight: .semibold)).foregroundStyle(.white)
@@ -1687,12 +1679,10 @@ func titleURL(_ a: Anime) -> URL? {
 
 struct PressableStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("set.platform") private var platform = "anime"
-
     func makeBody(configuration: Configuration) -> some View {
-        let reduced = reduceMotion && platform != "kino"
+        let reduced = reduceMotion
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduced ? (platform == "kino" ? 0.97 : 0.98) : 1)
+            .scaleEffect(configuration.isPressed && !reduced ? 0.98 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(reduced ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
@@ -3670,7 +3660,7 @@ struct SiteLogView: View {
 
 /// Журнал запросов для любого сайта: адресная строка, назад/вперёд, все запросы, iframe-ы плееров и видео
 struct AnySiteLogView: View {
-    @AppStorage("sitelog.lastURL") private var lastURL = "https://kinomig.tv/"
+    @AppStorage("sitelog.lastURL") private var lastURL = "https://animelib.org/"
     @StateObject private var log = SiteLog()
     @StateObject private var box = WebBox()
     @State private var address = ""
@@ -3871,7 +3861,6 @@ struct SettingsView: View {
         case "ranobe": return "text.book.closed.fill"
         case "manga": return "books.vertical.fill"
         case "hentai": return "flame.fill"
-        case "kino": return "film.stack.fill"
         default: return "play.rectangle.fill"
         }
     }
@@ -3881,7 +3870,6 @@ struct SettingsView: View {
         case "ranobe": return "Читалка с темами и шрифтами, главы без сети"
         case "manga": return "Страницы или лента, комментарии к главам"
         case "hentai": return "18+, отдельные избранное и история"
-        case "kino": return "Фильмы и сериалы с kinomig.tv, родной плеер"
         default: return "Плеер с озвучкой и субтитрами, автопереход"
         }
     }
@@ -4006,9 +3994,9 @@ struct SettingsView: View {
     /// Короткое название в одну строку и, если нужно, серая подпись под ним
     private func rowText(_ title: String, _ subtitle: String?, tint: Color = .primary) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.body).foregroundStyle(tint).lineLimit(platform == "kino" ? 1 : nil).fixedSize(horizontal: false, vertical: platform != "kino")
+            Text(title).font(.body).foregroundStyle(tint).fixedSize(horizontal: false, vertical: true)
             if let subtitle {
-                Text(subtitle.noHyphens).font(.footnote).foregroundStyle(.secondary).lineLimit(platform == "kino" ? 2 : nil)
+                Text(subtitle.noHyphens).font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -4103,7 +4091,7 @@ struct SettingsView: View {
 
     private var platformSwitch: some View {
         VStack(spacing: 8) {
-            let layout = dynamicTypeSize.isAccessibilitySize && platform != "kino" ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
             layout {
                 ForEach(platforms, id: \.0) { pl in
                     let on = platform == pl.0
@@ -4129,7 +4117,7 @@ struct SettingsView: View {
             .overlay(RoundedRectangle(cornerRadius: 27, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
             Text(platformHint.noHyphens)
                 .font(.caption).foregroundStyle(.secondary)
-                .lineLimit(platform == "kino" ? 1 : nil)
+                
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 18)
         }
@@ -4157,7 +4145,7 @@ struct SettingsView: View {
             }
             .padding(.vertical, 14)
             rowDivider
-            if platform != "kino" {
+            Group {
                 HStack {
                     Text("Цвет раздела: " + LibSite.current.title).font(.subheadline.weight(.semibold))
                     Spacer()
@@ -4183,22 +4171,19 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                         .onTapGesture {
                             Haptics.select()
-                            if platform == "kino" { accentHex = p.1 }
-                            else { PlatformSwitcher.applyAccent(p.1, platform: platform) }
+                            PlatformSwitcher.applyAccent(p.1, platform: platform)
                         }
                         .accessibilityLabel(p.0)
                         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
                         .accessibilityAction {
-                            if platform == "kino" { accentHex = p.1 }
-                            else { PlatformSwitcher.applyAccent(p.1, platform: platform) }
+                            PlatformSwitcher.applyAccent(p.1, platform: platform)
                         }
                 }
                 ColorPicker("Свой цвет", selection: $custom, supportsOpacity: false)
                     .labelsHidden()
                     .frame(maxWidth: .infinity)
                     .onChange(of: custom) { c in
-                        if platform == "kino" { accentHex = c.hexString }
-                        else { PlatformSwitcher.applyAccent(c.hexString, platform: platform) }
+                        PlatformSwitcher.applyAccent(c.hexString, platform: platform)
                     }
             }
             .padding(.vertical, 14)
@@ -4294,15 +4279,8 @@ struct SettingsView: View {
         section("Данные", tint: SettingsTint.data, footer: info) {
             HStack(spacing: 12) {
                 iconBadge("photo.stack.fill")
-                if platform == "kino" {
-                    rowText("Кэш картинок", "обложки и просмотренные страницы")
-                } else {
-                    rowText("Кэш картинок", fmtBytes(imageCacheBytes) + " · обложки и страницы")
-                }
+                rowText("Кэш картинок", fmtBytes(imageCacheBytes) + " · обложки и страницы")
                 Spacer(minLength: 8)
-                if platform == "kino" {
-                    Text(fmtBytes(imageCacheBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                }
                 Button("Очистить") {
                     Haptics.tap()
                     ImageLoader.clearAllCaches()
@@ -4451,7 +4429,7 @@ struct SettingsView: View {
 
     private var versionFooter: some View {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
-        let host = platform == "kino" ? "kinomig.tv" : (URL(string: LibSite.current.origin)?.host ?? "animelib.org")
+        let host = URL(string: LibSite.current.origin)?.host ?? "animelib.org"
         return VStack(spacing: 2) {
             Text("Yume \(v)").font(.footnote.weight(.semibold))
             Text("Данные: \(host) · неофициальное приложение")
@@ -4474,36 +4452,6 @@ struct SettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, -4)
                         .padding(.bottom, -10)
-                    if platform == "kino" {
-                        backupWarning
-                        hero
-                        if platform != "kino" { groupTitle("Платформа и оформление") }
-                        platformSwitch
-                        appearanceBlock
-                        if platform != "kino" { groupTitle("Чтение и просмотр") }
-                        feelBlock
-                        if platform == "ranobe" { ranobeBlock }
-                        if platform == "manga" || platform == "hentai" { mangaBlock }
-                        // каждый раздел — только там, где он работает
-                        if platform == "anime" || platform == "kino" { playbackBlock } else { downloadsBlock }
-                        if platform != "kino" { groupTitle("Память и данные") }
-                        dataBlock
-                        backupBlock
-                        if platform != "kino" { groupTitle("Личный профиль") }
-                        profileLookBlock
-                        if platform == "kino" {
-                            devBlock
-                        } else {
-                            DisclosureGroup("Для разработчика", isExpanded: $showDeveloper) {
-                                devBlock
-                            }
-                            .padding(16)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
-                            groupTitle("Управление аккаунтом и сброс")
-                        }
-                        resetBlock
-                        accountBlock
-                        } else {
                         hero
                         groupTitle("Платформа и оформление")
                         platformSwitch
@@ -4528,11 +4476,10 @@ struct SettingsView: View {
                         }
                         .padding(Theme.Layout.screen)
                         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius))
-                    }
                     versionFooter
                 }
                 .padding(14)
-                .padding(.bottom, platform == "kino" ? 90 : Theme.Layout.tabEndSpacing)
+                .padding(.bottom, Theme.Layout.tabEndSpacing)
             }
             .statusBarBlur()
             .background(AppBackground())
@@ -5739,13 +5686,13 @@ struct HomeView: View {
     }
 }
 
-/// В основных разделах панель остаётся доступной; кино сохраняет прежнее поведение.
+/// Панель остаётся доступной во всех разделах.
 struct TabBarMinimize: ViewModifier {
     let platform: String
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.tabBarMinimizeBehavior(platform == "kino" ? .onScrollDown : .never)
+            content.tabBarMinimizeBehavior(.never)
         } else {
             content
         }
@@ -5758,13 +5705,9 @@ struct ReadableTabBar: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if platform == "kino" {
-            content
-        } else {
-            content
-                .toolbarBackground(.regularMaterial, for: .tabBar)
-                .toolbarBackground(.visible, for: .tabBar)
-        }
+        content
+            .toolbarBackground(.regularMaterial, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
     }
 }
 
