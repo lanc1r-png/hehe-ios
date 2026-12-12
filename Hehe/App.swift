@@ -11911,7 +11911,9 @@ final class OfflineStore: ObservableObject {
     func refresh(novel: Anime, chapters: [NovelChapter]) {
         guard var e = entries[novel.id] else { return }
         e.novel = novel
-        e.chapters = chapters.map { $0.saved }
+        let incoming = chapters.map { $0.saved }
+        let ids = Set(incoming.map { $0.id })
+        e.chapters = incoming + e.chapters.filter { e.files[$0.id] != nil && !ids.contains($0.id) }
         entries[novel.id] = e
         persist()
     }
@@ -12833,7 +12835,10 @@ struct NovelDetailView: View {
                         .font(.footnote).foregroundStyle(Color.orange)
                 }
                 if vm.isLoading { ProgressView() }
-                if let e = vm.error { Text(e).foregroundStyle(.red).font(.footnote) }
+                if let e = vm.error {
+                    Text(e).foregroundStyle(.red).font(.footnote)
+                    Button("Повторить загрузку глав") { Task { await vm.load() } }
+                }
                 if !vm.isLoading && vm.chapters.isEmpty && vm.error == nil {
                     Text("Глав пока нет").foregroundStyle(.secondary)
                 }
