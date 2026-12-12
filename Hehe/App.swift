@@ -33,9 +33,9 @@ enum Theme {
 
     private static func refresh() {
         _ = observer
-        guard dirty else { return }
-        dirty = false
         let hex = UserDefaults.standard.string(forKey: "accent.hex") ?? defaultAccentHex
+        guard dirty || hex != cachedHex else { return }
+        dirty = false
         if hex != cachedHex {
             cachedHex = hex
             cachedColor = Color(hex: hex)
@@ -1434,6 +1434,12 @@ final class PlatformSwitcher: ObservableObject {
         }
     }
 
+    static func applyAccent(_ hex: String, platform: String) {
+        let ud = UserDefaults.standard
+        ud.set(hex, forKey: "accent.hex.\(platform)")
+        ud.set(hex, forKey: "accent.hex")
+    }
+
     private func wait(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
 
     func switchTo(_ id: String, title: String, site: String, icon: String) {
@@ -1457,7 +1463,7 @@ final class PlatformSwitcher: ObservableObject {
             snap = v
         }
         // 2. приложение перестраивается сразу, под снимком — пока ничего не анимируется, рывков нет
-        ud.set(newHex, forKey: "accent.hex")
+        Self.applyAccent(newHex, platform: id)
         ud.set(id, forKey: "set.platform")
 
         // 3. карточка — отдельным слоем поверх снимка
@@ -4004,6 +4010,19 @@ struct SettingsView: View {
             }
             .padding(.vertical, 14)
             rowDivider
+            if platform != "kino" {
+                HStack {
+                    Text("Цвет раздела: " + LibSite.current.title).font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button("Сбросить") {
+                        Haptics.select()
+                        PlatformSwitcher.applyAccent(PlatformSwitcher.defaultHex(platform), platform: platform)
+                    }.font(.footnote)
+                }
+                Text("Цвет сохраняется отдельно для каждой платформы.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack(spacing: 0) {
                 ForEach(presets, id: \.1) { p in
                     let on = accentHex.uppercased() == p.1
@@ -4015,12 +4034,19 @@ struct SettingsView: View {
                         .overlay(Circle().stroke(Color(hex: p.1), lineWidth: on ? 2 : 0))
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
-                        .onTapGesture { Haptics.select(); accentHex = p.1 }
+                        .onTapGesture {
+                            Haptics.select()
+                            if platform == "kino" { accentHex = p.1 }
+                            else { PlatformSwitcher.applyAccent(p.1, platform: platform) }
+                        }
                 }
                 ColorPicker("Свой цвет", selection: $custom, supportsOpacity: false)
                     .labelsHidden()
                     .frame(maxWidth: .infinity)
-                    .onChange(of: custom) { c in accentHex = c.hexString }
+                    .onChange(of: custom) { c in
+                        if platform == "kino" { accentHex = c.hexString }
+                        else { PlatformSwitcher.applyAccent(c.hexString, platform: platform) }
+                    }
             }
             .padding(.vertical, 14)
         }
@@ -16167,7 +16193,13 @@ struct TitleActionsRow: View {
                 showSheet = false
                 if isAdapt {
                     // экранизация живёт на сайте аниме: переключаем платформу и ищем её в каталоге
-                    UserDefaults.standard.set("anime", forKey: "set.platform")
+                    let ud = UserDefaults.standard
+                    let old = ud.string(forKey: "set.platform") ?? "anime"
+                    if old != "anime" {
+                        ud.set(ud.string(forKey: "accent.hex") ?? PlatformSwitcher.defaultHex(old), forKey: "accent.hex.\(old)")
+                        PlatformSwitcher.applyAccent(ud.string(forKey: "accent.hex.anime") ?? PlatformSwitcher.defaultHex("anime"), platform: "anime")
+                        ud.set("anime", forKey: "set.platform")
+                    }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         AppRouter.shared.openCatalog(query: a.displayTitle)
                         AppRouter.shared.toast = "Платформа: Аниме"
