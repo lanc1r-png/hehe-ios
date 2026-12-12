@@ -5569,7 +5569,7 @@ struct RootView: View {
                     .tag(4)
             }
         }
-        .id(accentHex + platform)
+        .id(platform == "kino" ? accentHex + platform : platform)
         .modifier(TabBarMinimize())
         .overlay(alignment: .top) { RateLimitBanner() }
         .transition(.opacity)
