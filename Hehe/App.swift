@@ -14516,13 +14516,25 @@ struct MangaReaderView: View {
                 }
             }
             if pages.count > 1 {
-                Slider(value: $sliderValue, in: 0...Double(pages.count - 1), step: 1) { editing in
-                    sliding = editing
-                    if !editing { seek(Int(sliderValue)) }
+                Slider(value: Binding(
+                    get: { sliding ? min(max(sliderValue, 0), Double(pages.count - 1)) : Double(min(max(shown, 0), pages.count - 1)) },
+                    set: { value in
+                        sliderValue = value
+                        if !sliding { seek(Int(value)) }
+                    }
+                ), in: 0...Double(pages.count - 1), step: 1) { editing in
+                    if editing {
+                        sliderValue = Double(min(max(shown, 0), pages.count - 1))
+                        sliding = true
+                    } else if sliding {
+                        sliding = false
+                        seek(Int(sliderValue))
+                    }
                 }
+                .id(index)
                 .tint(Theme.accent)
                 .accessibilityLabel("Позиция чтения")
-                .accessibilityValue("Страница \(Int(sliderValue) + 1) из \(pages.count)")
+                .accessibilityValue("Страница \(sliding ? Int(sliderValue) + 1 : min(shown + 1, pages.count)) из \(pages.count)")
                 .padding(.horizontal, 16)
                 .onChange(of: shown) { v in
                     if !sliding { sliderValue = Double(min(v, pages.count - 1)) }
@@ -14726,6 +14738,8 @@ struct MangaReaderView: View {
         preloadTask?.cancel()
         loading = true
         error = nil
+        sliding = false
+        sliderValue = 0
         pages = []
         current = 0
         scrollPage = 0
