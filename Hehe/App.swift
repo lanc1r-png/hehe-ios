@@ -8421,7 +8421,7 @@ struct CommentsView: View {
 }
 
 // MARK: - Вход через сайт и профиль
-struct ProfileUser {
+struct ProfileUser: Codable {
     let id: Int
     let username: String
     let avatar: URL?
@@ -8439,13 +8439,30 @@ final class AuthStore: ObservableObject {
     @Published var user: ProfileUser?
     @Published var error: String?
     @Published var coverDebug = ""
+    @Published private(set) var showingSavedProfile = false
+    private let snapshotKey = "profile.user.snapshot.v1"
+
+    private func saveSnapshot() {
+        guard let user, let data = try? JSONEncoder().encode(user) else { return }
+        UserDefaults.standard.set(data, forKey: snapshotKey)
+    }
 
     init() {
         token = Keychain.get("lib.token")
-        if token != nil { Task { await refreshUser() } }
+        if token != nil {
+            if let data = UserDefaults.standard.data(forKey: snapshotKey),
+               let saved = try? JSONDecoder().decode(ProfileUser.self, from: data) {
+                user = saved
+                showingSavedProfile = true
+            }
+            Task { await refreshUser() }
+        }
     }
 
     func signIn(access: String, refresh: String?) async {
+        user = nil
+        showingSavedProfile = false
+        UserDefaults.standard.removeObject(forKey: snapshotKey)
         token = access
         Keychain.set(access, key: "lib.token")
         if let r = refresh { Keychain.set(r, key: "lib.refresh") }
@@ -8455,6 +8472,8 @@ final class AuthStore: ObservableObject {
     func signOut() {
         token = nil
         user = nil
+        showingSavedProfile = false
+        UserDefaults.standard.removeObject(forKey: snapshotKey)
         Keychain.delete("lib.token")
         Keychain.delete("lib.refresh")
         WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
@@ -8488,7 +8507,7 @@ final class AuthStore: ObservableObject {
                 let data = try await AnimelibAPI.shared.rawData("/user/\(id)", query: q, token: token)
                 guard let root = J.obj(data) as? [String: Any] else { log.append("\(label): не JSON"); continue }
                 let d = (root["data"] as? [String: Any]) ?? root
-                if let u = AuthStore.coverURL(d) { user?.cover = u; coverDebug = ""; return }
+                if let u = AuthStore.coverURL(d), self.token == token, user?.id == id { user?.cover = u; saveSnapshot(); coverDebug = ""; return }
                 log.append("\(label): ключи " + d.keys.sorted().joined(separator: ","))
             } catch APIError.http(let code, _) {
                 log.append("\(label): HTTP \(code)")
@@ -8507,6 +8526,8 @@ final class AuthStore: ObservableObject {
             let d = (root["data"] as? [String: Any]) ?? root
             guard let id = J.int(d["id"]) else { throw APIError.badURL }
             let st = d["login_streak"] as? [String: Any]
+            guard token == t else { return }
+            let previousCover = user?.id == id ? user?.cover : nil
             user = ProfileUser(id: id,
                                username: J.str(d["username"]) ?? J.str(d["name"]) ?? "Профиль",
                                avatar: J.url(d["avatar"]),
@@ -8514,15 +8535,19 @@ final class AuthStore: ObservableObject {
                                maxStreak: J.int(st?["max_login_streak"]),
                                level: J.int(d["level"]) ?? J.int((d["user_level"] as? [String: Any])?["level"]),
                                premium: ((d["premium"] as? [String: Any])?["enabled"] as? Bool) ?? false,
-                               cover: AuthStore.coverURL(d))
+                               cover: AuthStore.coverURL(d) ?? previousCover)
             error = nil
+            showingSavedProfile = false
+            saveSnapshot()
             if user?.cover == nil { await loadCover(id: id, token: t) }
         } catch {
+            guard token == t else { return }
             if case APIError.http(let code, _) = error, code == 401 || code == 403 {
                 signOut()
                 self.error = "Сессия закончилась, войдите снова"
             } else {
-                self.error = error.localizedDescription
+                showingSavedProfile = user != nil
+                self.error = user == nil ? "Нет соединения. Подключитесь к интернету для первой загрузки профиля." : nil
             }
         }
     }
@@ -11195,9 +11220,13 @@ struct ProfileView: View {
                             .padding(.horizontal, -Theme.Layout.screen)
                             .padding(.top, -14)
 
+                        if auth.showingSavedProfile {
+                            Label("Сохранённые данные профиля", systemImage: "wifi.slash")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         friendsTile(userID: u.id)
 
-                        if u.cover == nil && !auth.coverDebug.isEmpty {
+                        if !auth.showingSavedProfile && u.cover == nil && !auth.coverDebug.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Баннер профиля не найден. Пришли этот текст разработчику:")
                                     .font(.caption2).foregroundStyle(.secondary)
@@ -11211,7 +11240,7 @@ struct ProfileView: View {
 
                         if !vm.folders.isEmpty { libraryCard }
 
-                        if let e = vm.error {
+                        if !auth.showingSavedProfile, let e = vm.error {
                             Text(e).font(.footnote).foregroundStyle(.red)
                         }
                         showcase(u)
@@ -11219,11 +11248,11 @@ struct ProfileView: View {
                     .padding(14)
                 } else if auth.token != nil {
                     VStack(spacing: 12) {
-                        ProgressView()
                         if let e = auth.error {
                             Text(e).font(.footnote).foregroundStyle(.red)
                             Button("Повторить") { Task { await auth.refreshUser() } }
-                            Button("Выйти") { auth.signOut() }.foregroundStyle(.red)
+                        } else {
+                            ProgressView()
                         }
                     }
                     .padding(.top, 80)
@@ -11253,6 +11282,8 @@ struct ProfileView: View {
                     .padding(.top, 40)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .refreshable { await auth.refreshUser(); await vm.loadFolders() }
             .scrollIndicators(.hidden)
             .coordinateSpace(name: "profileScroll")
             .ignoresSafeArea(edges: auth.user != nil ? .top : [])
@@ -11293,6 +11324,7 @@ struct ProfileView: View {
                     if !friendsVM.loaded { Task { await friendsVM.load(userID: u.id, token: t) } }
                     vm.configure(userID: u.id, token: t)
                     vm.loadItems = false
+                    vm.restoreCachedFolders()
                     await vm.loadFolders()
                     await SiteListSync.syncIfDue()
                     await genreStats.load(userID: u.id, token: t)
