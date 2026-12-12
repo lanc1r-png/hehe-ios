@@ -131,3 +131,8 @@ PR #39, ветка redesign/16-final, Swift-коммит bfde7147a434ba43efb7859
 - QA 15:23: 46630d500a806f035893e31c27a62eab54c7ba2f: устранение резкой верхней границы шапки — фон TitleHero расширен вверх на 180 pt без изменения размера контента, scroll clipping отключён на двух экранах тайтла, navigation bar background automatic. Нижнее затухание и Theme.base для описания/глав сохранены. 180 pt — выбранный запас для верхней safe area; проверить на устройстве, при прокрутке и в разных ориентациях. CI не подтверждён.
 
 - QA reader fd31417d36eca6566c902d2c2e4531861ac682d8: slider uses actual shown page when not dragging, resets drag state on chapter load, recreates slider by chapter index; accessibility value follows actual page. Saved position restoration unchanged. Verify same-length chapters, hidden chrome, vertical/paged modes and resume on device; CI pending.
+
+
+### Build compatibility fix (2026-12-12)
+- Fixed iOS 17-only scrollClipDisabled calls in DetailView and NovelDetailView using an availability-guarded View helper; retained iOS 16 deployment target.
+- Commit: 0a59fb4. Local Xcode rebuild and visual verification pending.
