@@ -11045,7 +11045,6 @@ struct ProfileView: View {
                         .buttonStyle(.pressable)
                         .disabled(g.2 == nil)
                     }
-                }
             }
             if let d = genreStats.debug[LibSite.current.key], genreStats.genres().isEmpty {
                 Text("Сайт отдал статистику в незнакомом виде, жанры посчитаны по твоим тайтлам. Пришли этот текст разработчику:")
