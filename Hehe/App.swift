@@ -5705,6 +5705,22 @@ struct TabBarMinimize: ViewModifier {
     }
 }
 
+/// Keep the system tab bar, but request a visible background for legibility.
+struct ReadableTabBar: ViewModifier {
+    let platform: String
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if platform == "kino" {
+            content
+        } else {
+            content
+                .toolbarBackground(.regularMaterial, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
+        }
+    }
+}
+
 struct RootView: View {
     @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
     @AppStorage("set.platform") private var platform = "anime"
@@ -5770,6 +5786,7 @@ struct RootView: View {
         }
         .id(platform == "kino" ? accentHex + platform : platform)
         .modifier(TabBarMinimize(platform: platform))
+        .modifier(ReadableTabBar(platform: platform))
         .overlay(alignment: .top) { RateLimitBanner() }
         .transition(.opacity)
         .tint(Color(hex: accentHex))
