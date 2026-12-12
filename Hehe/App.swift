@@ -3003,7 +3003,7 @@ struct FavoritesView: View {
     /// Шапка как в «Каталоге»: заголовок слева, кнопки на той же строке
     private var header: some View {
         HStack(spacing: 10) {
-            Text("Избранное").font(.largeTitle.bold())
+            Text("Избранное").font(Theme.Typography.screen).accessibilityAddTraits(.isHeader)
             Spacer()
             Button { showNew = true } label: {
                 headerButton(meta.totalNew(favorites.items) > 0 ? "bell.badge.fill" : "bell")
@@ -4433,7 +4433,8 @@ struct SettingsView: View {
                 VStack(spacing: 24) {
                     // заголовок как на остальных вкладках: на той же высоте, без пустой полосы сверху
                     Text("Настройки")
-                        .font(.largeTitle.bold())
+                        .font(Theme.Typography.screen)
+                        .accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, -4)
                         .padding(.bottom, -10)
@@ -4760,7 +4761,7 @@ struct SectionHeader: View {
             if let action, actionTitle == nil {
                 Button(action: action) {
                     HStack(spacing: 4) {
-                        Text(title).font(.title3.bold())
+                        Text(title).font(Theme.Typography.section).accessibilityAddTraits(.isHeader)
                         Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(Theme.accent)
                     }
                 }
@@ -5519,7 +5520,7 @@ struct HomeView: View {
                                 }
                             } label: {
                                 HStack(spacing: 8) {
-                                    Text(LibSite.current.title).font(.largeTitle.bold()).foregroundStyle(Color.primary)
+                                    Text(LibSite.current.title).font(Theme.Typography.screen).foregroundStyle(Color.primary)
                                     Image(systemName: "chevron.down").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
                                 }
                             }
@@ -6222,7 +6223,8 @@ struct CatalogView: View {
                 VStack(spacing: 10) {
                     HStack {
                         Text(LibSite.current.title)
-                            .font(.largeTitle.bold())
+                            .font(Theme.Typography.screen)
+                            .accessibilityAddTraits(.isHeader)
                         Spacer()
                         randomButton
                     }
@@ -13474,7 +13476,7 @@ struct MangaReaderSettings: View {
     private func header(_ icon: String, _ t: String, _ color: Color) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon).font(.system(size: 13, weight: .bold)).foregroundStyle(color)
-            Text(t.uppercased()).font(.footnote.weight(.bold)).tracking(0.6).foregroundStyle(.secondary)
+            Text(t.uppercased()).font(.footnote.weight(.bold)).accessibilityAddTraits(.isHeader).tracking(0.6).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 6)
@@ -13482,10 +13484,10 @@ struct MangaReaderSettings: View {
 
     private func card<C: View>(@ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 0) { content() }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Theme.Layout.screen)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 0.5))
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous).stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
     }
 
     private func note(_ t: String) -> some View {
