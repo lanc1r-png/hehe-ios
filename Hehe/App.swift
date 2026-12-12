@@ -5060,7 +5060,7 @@ struct TodayHero: View {
             HStack(spacing: 16) {
                 // обложка целиком, без обрезки
                 RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 600)
-                    .frame(width: 128, height: 192)
+                    .frame(width: 108, height: 162)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 0.6))
                     .shadow(color: .black.opacity(0.5), radius: 12, y: 6)
@@ -5096,26 +5096,26 @@ struct TodayHero: View {
                     Spacer(minLength: 0)
                     HStack(spacing: 8) {
                         // ▶ и для чтения: книга — это значок статуса «Читаю»
-                        Image(systemName: "play.fill")
+                        Image(systemName: LibSite.current.isBook ? "book.fill" : "play.fill")
                         Text(LibSite.current.isBook ? "Читать" : "Смотреть")
                     }
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 18).padding(.vertical, 9)
                     .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing), in: Capsule())
-                    .shadow(color: Theme.accent.opacity(0.5), radius: 8, y: 3)
+                    
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 192)
+                .frame(height: 162)
             }
             .padding(14)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 220)
+        .frame(height: 190)
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.6))
-        .shadow(color: c.opacity(dark ? 0.35 : 0.18), radius: 16, y: 8)
+        .shadow(color: c.opacity(dark ? 0.15 : 0.08), radius: 8, y: 4)
         .padding(.horizontal, 14)
         .task(id: anime.id) {
             async let t = CoverTint.color(anime.posterURL ?? anime.imageURL)
@@ -5149,7 +5149,7 @@ struct ContinueHero: View {
         }()
         HStack(spacing: 14) {
             RemoteImage(url: item.anime.posterURL ?? item.anime.imageURL, maxPixel: 480)
-                .frame(width: 76, height: 114)
+                .frame(width: 68, height: 102)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
             VStack(alignment: .leading, spacing: 8) {
@@ -5159,9 +5159,7 @@ struct ContinueHero: View {
                     .multilineTextAlignment(.leading)
                 Text(item.episodeTitle)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(Theme.accent, in: Capsule())
+                    .foregroundStyle(Theme.accent)
                     .lineLimit(1)
                 if let frac {
                     VStack(alignment: .leading, spacing: 4) {
@@ -5190,7 +5188,7 @@ struct ContinueHero: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 138)
+        .frame(minHeight: 126)
         .background {
             // за стеклом — размытая обложка тайтла
             ZStack {
@@ -5369,7 +5367,24 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         // заголовок и поиск как в «Каталоге»: крупно слева
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(LibSite.current.title).font(.largeTitle.bold())
+                            Menu {
+                                ForEach(["anime", "manga", "ranobe", "hentai"], id: \.self) { id in
+                                    let title = id == "anime" ? "Аниме" : id == "manga" ? "Манга" : id == "ranobe" ? "Ранобэ" : "Хентай"
+                                    let site = id == "anime" ? "AnimeLib" : id == "manga" ? "MangaLib" : id == "ranobe" ? "RanobeLib" : "HentaiLib"
+                                    let icon = id == "anime" ? "play.rectangle.fill" : id == "manga" ? "books.vertical.fill" : id == "ranobe" ? "text.book.closed.fill" : "flame.fill"
+                                    Button {
+                                        PlatformSwitcher.shared.switchTo(id, title: title, site: site, icon: icon)
+                                    } label: {
+                                        Label(title, systemImage: icon)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text(LibSite.current.title).font(.largeTitle.bold()).foregroundStyle(Color.primary)
+                                    Image(systemName: "chevron.down").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
+                                }
+                            }
+                            .accessibilityLabel("Выбрать раздел: " + LibSite.current.title)
                             SearchBar(text: $query) {
                                 let q = query.trimmingCharacters(in: .whitespaces)
                                 guard !q.isEmpty else { return }
@@ -5388,11 +5403,6 @@ struct HomeView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.top, 40)
-                        }
-
-                        if let pick = todayPick {
-                            TitleLink(anime: pick) { TodayHero(anime: pick) }
-                                .buttonStyle(.pressable)
                         }
 
                         if !history.items.isEmpty {
@@ -5443,6 +5453,11 @@ struct HomeView: View {
                             }
                         }
 
+                        if let pick = todayPick {
+                            TitleLink(anime: pick) { TodayHero(anime: pick) }
+                                .buttonStyle(.pressable)
+                        }
+
                         if !vm.fresh.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 SectionHeader(title: ranobe ? "Свежие главы" : "Свежие серии") { router.openCatalog(sort: .lastEpisode) }
@@ -5459,8 +5474,8 @@ struct HomeView: View {
                                             .buttonStyle(.pressable)
                                             .padding(.bottom, 8)
                                     }
-                                    // на главной — только первая десятка, весь список открывается в Каталоге
-                                    ForEach(Array(vm.popular.prefix(10).enumerated()).dropFirst(), id: \.element.id) { i, a in
+                                    // на главной — только первая пятёрка, весь список открывается в Каталоге
+                                    ForEach(Array(vm.popular.prefix(5).enumerated()).dropFirst(), id: \.element.id) { i, a in
                                         TitleLink(anime: a) { AnimeRow(anime: a, rank: i + 1, light: true, status: favStatus(a)) }
                                             .buttonStyle(.pressable)
                                     }
@@ -5514,7 +5529,7 @@ struct HomeView: View {
                 ZStack(alignment: .top) {
                     AppBackground()
                     if let pick = todayPick {
-                        CoverTintLayer(url: pick.posterURL ?? pick.imageURL, strength: 0.5)
+                        CoverTintLayer(url: pick.posterURL ?? pick.imageURL, strength: 0.3)
                             .frame(height: 560)
                             .ignoresSafeArea()
                     }
