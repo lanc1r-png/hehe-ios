@@ -6610,9 +6610,13 @@ struct DetailView: View {
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
                           pills: animePills)
                     .background {
-                        backdrop
-                            .padding(.horizontal, -16)
-                            .padding(.top, -16)
+                        GeometryReader { geometry in
+                            let topExtension: CGFloat = 180
+                            backdrop
+                                .frame(width: geometry.size.width + 32,
+                                       height: geometry.size.height + topExtension)
+                                .offset(x: -16, y: -topExtension)
+                        }
                     }
 
                 if !vm.episodes.isEmpty {
@@ -6681,11 +6685,12 @@ struct DetailView: View {
             }
             .padding(16)
         }
+        .scrollClipDisabled()
         .background(Theme.base.ignoresSafeArea())
         .navigationTitle(vm.anime.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.automatic, for: .navigationBar)
         .navigationDestination(for: AuthorRef.self) { AuthorView(author: $0) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -12602,9 +12607,13 @@ struct NovelDetailView: View {
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
                           pills: novelPills)
                     .background {
-                        backdrop
-                            .padding(.horizontal, -16)
-                            .padding(.top, -16)
+                        GeometryReader { geometry in
+                            let topExtension: CGFloat = 180
+                            backdrop
+                                .frame(width: geometry.size.width + 32,
+                                       height: geometry.size.height + topExtension)
+                                .offset(x: -16, y: -topExtension)
+                        }
                     }
 
                 if !vm.chapters.isEmpty {
@@ -12698,6 +12707,7 @@ struct NovelDetailView: View {
             }
             .padding(16)
         }
+        .scrollClipDisabled()
         }
         .background(Theme.base.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
@@ -12706,7 +12716,7 @@ struct NovelDetailView: View {
         .navigationTitle(vm.anime.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.automatic, for: .navigationBar)
         .navigationDestination(for: AuthorRef.self) { AuthorView(author: $0) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
