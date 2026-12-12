@@ -5798,14 +5798,17 @@ final class CatalogViewModel: ObservableObject {
 
 struct SearchBar: View {
     @Binding var text: String
+    var onFocusChange: ((Bool) -> Void)? = nil
     var onSubmit: () -> Void
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Поиск по названию", text: $text)
+                .focused($focused)
                 .submitLabel(.search)
-                .onSubmit(onSubmit)
+                .onSubmit { onSubmit(); focused = false }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             if !text.isEmpty {
@@ -5821,6 +5824,7 @@ struct SearchBar: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .glassShape(Capsule())
+        .onChange(of: focused) { onFocusChange?($0) }
     }
 }
 
@@ -5917,7 +5921,11 @@ struct CatalogView: View {
     @State private var randomTarget: Anime?
     @State private var showRandom = false
     @State private var rolling = false
-    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 14, alignment: .top)]
+    @State private var searchFocused = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 160 : 110), spacing: 14, alignment: .top)]
+    }
 
     private func roll() {
         guard !rolling else { return }
@@ -5959,6 +5967,7 @@ struct CatalogView: View {
             .glassShape(Circle())
         }
         .buttonStyle(.pressable)
+        .accessibilityLabel("Случайный тайтл")
     }
 
     private var filterButton: some View {
@@ -5986,6 +5995,7 @@ struct CatalogView: View {
                 }
         }
         .buttonStyle(.pressable)
+        .accessibilityLabel("Фильтры: \(vm.filter.activeCount)")
     }
 
     private struct ActiveItem: Identifiable {
@@ -6050,7 +6060,7 @@ struct CatalogView: View {
                     }
                     .buttonStyle(.pressable)
                 }
-                if activeItems.count > 1 {
+                if !activeItems.isEmpty {
                     Button("Сбросить") {
                         Haptics.select()
                         vm.resetFilters()
@@ -6074,13 +6084,12 @@ struct CatalogView: View {
                             .font(.largeTitle.bold())
                         Spacer()
                         randomButton
-                        filterButton
                     }
-                    SearchBar(text: $vm.filter.query) {
+                    SearchBar(text: $vm.filter.query, onFocusChange: { searchFocused = $0 }) {
                         searches.add(vm.filter.query)
                         Task { await vm.reload() }
                     }
-                    if vm.filter.query.isEmpty && !searches.items.isEmpty {
+                    if searchFocused && vm.filter.query.isEmpty && !searches.items.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
@@ -6089,6 +6098,8 @@ struct CatalogView: View {
                                         vm.filter.query = q
                                         Task { await vm.reload() }
                                     }
+                                    .lineLimit(1)
+                                    .frame(maxWidth: 220)
                                 }
                                 Button { searches.clear() } label: {
                                     Image(systemName: "xmark.circle").foregroundStyle(.secondary)
@@ -6097,7 +6108,10 @@ struct CatalogView: View {
                             }
                         }
                     }
-                    activeRow
+                    HStack(spacing: 10) {
+                        activeRow
+                        filterButton
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, geo.safeAreaInsets.top + 4)
@@ -6182,8 +6196,8 @@ struct AnimeCard: View {
         VStack(alignment: .leading, spacing: 8) {
             RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 520)
                 .aspectRatio(2/3, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
                 .overlay(alignment: .topTrailing) {
                     if let mark { UpdateMark(text: mark) }
                 }
