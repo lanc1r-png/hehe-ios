@@ -7543,7 +7543,7 @@ struct PlayerScreen: View {
             Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(.secondary)
         }
         .foregroundStyle(.primary)
-        .padding(.horizontal, Theme.Layout.inset).frame(minHeight: Theme.Layout.touch)
+        .padding(.horizontal, Theme.Layout.inset).padding(.vertical, 5).frame(minHeight: Theme.Layout.touch)
         .background(.regularMaterial, in: Capsule())
     }
 
@@ -7570,9 +7570,8 @@ struct PlayerScreen: View {
     }
 
     private var controls: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 8) {
         HStack(spacing: 8) {
-            arrow("chevron.left", prevEpisode)
             Menu {
                 ForEach(sourceNames, id: \.self) { n in
                     Section(n) {
@@ -7612,6 +7611,13 @@ struct PlayerScreen: View {
                 .accessibilityLabel("Качество видео")
                 .accessibilityValue(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Авто")
             }
+        }
+        HStack {
+            arrow("chevron.left", prevEpisode)
+            Spacer(minLength: 8)
+            Text(current.title).font(.footnote.weight(.semibold))
+                .multilineTextAlignment(.center).lineLimit(2)
+            Spacer(minLength: 8)
             arrow("chevron.right", nextEpisode)
         }
         if !vm.sourceNote.isEmpty {
@@ -7685,8 +7691,13 @@ struct PlayerScreen: View {
                     .padding(.bottom, 20)
                 }
             }
-            .background(AppBackground())
-            .navigationTitle(current.title)
+            .background {
+                ZStack {
+                    AppBackground()
+                    CoverTintLayer(url: anime?.posterURL ?? anime?.imageURL, strength: 0.28)
+                }.ignoresSafeArea()
+            }
+            .navigationTitle(animeTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -8194,7 +8205,7 @@ struct CommentRow: View {
                     }
                     Text(c.text)
                         .font(.body)
-                        .lineSpacing(3)
+                        .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                     FlowLayout(spacing: 10) {
                         Button {
@@ -8248,7 +8259,7 @@ struct CommentRow: View {
                 .padding(.leading, depth < 2 ? 18 : 0)
             }
         }
-        .padding(.vertical, Theme.Layout.gap)
+        .padding(.vertical, 8)
         .padding(.horizontal, Theme.Layout.inset)
         .overlay(alignment: .bottom) { Divider().padding(.leading, depth == 0 ? 48 : 0) }
     }
@@ -11010,22 +11021,20 @@ struct ProfileView: View {
         if rest > 0 { parts.append((Color.gray.opacity(0.5), rest)) }
         return cardBox {
             shareBar(parts)
-            Text(genreStats.genres().isEmpty ? "Жанры сохранённых и недавно открытых тайтлов. Один тайтл может иметь несколько жанров." : "Доли рассчитаны от суммы показателей жанров, полученных с сайта.")
+            Text(genreStats.genres().isEmpty ? "Жанры сохранённых и недавно открытых тайтлов. Один тайтл может иметь несколько жанров." : "Доли по жанрам с сайта.")
                 .font(.caption).foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(shown.enumerated()), id: \.offset) { i, g in
                         Button {
                             if let id = g.2 { AppRouter.shared.openCatalog(genre: id) }
                         } label: {
-                            VStack(spacing: 6) {
+                            HStack(spacing: 8) {
+                                Circle().fill(Self.genrePalette[i % Self.genrePalette.count]).frame(width: 9, height: 9)
                                 Text(g.0)
                                     .font(.subheadline.weight(.bold))
                                     .foregroundStyle(Color.primary)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 12).padding(.vertical, 7)
-                                    .background(Self.genrePalette[i % Self.genrePalette.count].opacity(0.18),
-                                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
                                 HStack(spacing: 4) {
                                     Text("\(g.1)").font(.subheadline.weight(.semibold).monospacedDigit())
                                     Text("· \(Int((Double(g.1) / Double(total) * 100).rounded()))%")
@@ -11037,9 +11046,7 @@ struct ProfileView: View {
                         .disabled(g.2 == nil)
                     }
                 }
-                .padding(.horizontal, 16)
             }
-            .padding(.horizontal, -16)
             if let d = genreStats.debug[LibSite.current.key], genreStats.genres().isEmpty {
                 Text("Сайт отдал статистику в незнакомом виде, жанры посчитаны по твоим тайтлам. Пришли этот текст разработчику:")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -11080,6 +11087,15 @@ struct ProfileView: View {
                 }
             }
             .frame(height: 118, alignment: .bottom)
+            .background(alignment: .bottom) {
+                VStack(spacing: 26) {
+                    ForEach(0..<4) { _ in
+                        Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 1)
+                    }
+                }
+                .padding(.bottom, 23)
+                .accessibilityHidden(true)
+            }
         }
     }
 
