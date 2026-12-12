@@ -460,24 +460,20 @@ struct TitleBackdrop: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .top) {
-                Theme.base
-                ZStack {
-                    BlurredCover(url: url, radius: 32)
-                    CoverTintLayer(url: url, strength: 0.45)
-                    LinearGradient(stops: [
-                        .init(color: Theme.base.opacity(scheme == .dark ? 0.22 : 0.55), location: 0),
-                        .init(color: Theme.base.opacity(scheme == .dark ? 0.42 : 0.72), location: 0.48),
-                        .init(color: Theme.base, location: 1)
-                    ], startPoint: .top, endPoint: .bottom)
-                }
-                .frame(width: geo.size.width, height: geo.size.height * 0.92)
-                .clipped()
-            }
+        ZStack {
+            Theme.base
+            BlurredCover(url: url, radius: 32)
+            CoverTintLayer(url: url, strength: 0.38)
+            LinearGradient(stops: [
+                .init(color: Theme.base.opacity(scheme == .dark ? 0.30 : 0.65), location: 0),
+                .init(color: Theme.base.opacity(scheme == .dark ? 0.48 : 0.78), location: 0.40),
+                .init(color: Theme.base, location: 0.94),
+                .init(color: Theme.base, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
         }
-        .ignoresSafeArea()
+        .clipped()
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -6613,6 +6609,11 @@ struct DetailView: View {
                 TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
                           pills: animePills)
+                    .background {
+                        backdrop
+                            .padding(.horizontal, -16)
+                            .padding(.top, -16)
+                    }
 
                 if !vm.episodes.isEmpty {
                     PrimaryActionButton(icon: "play.fill", title: continueTitle) { openContinue() }
@@ -6680,7 +6681,7 @@ struct DetailView: View {
             }
             .padding(16)
         }
-        .background(backdrop)
+        .background(Theme.base.ignoresSafeArea())
         .navigationTitle(vm.anime.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -12600,6 +12601,11 @@ struct NovelDetailView: View {
                 TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
                           pills: novelPills)
+                    .background {
+                        backdrop
+                            .padding(.horizontal, -16)
+                            .padding(.top, -16)
+                    }
 
                 if !vm.chapters.isEmpty {
                     PrimaryActionButton(icon: "book.fill",
@@ -12693,7 +12699,7 @@ struct NovelDetailView: View {
             .padding(16)
         }
         }
-        .background(backdrop)
+        .background(Theme.base.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
             if dl.total > 0 { DownloadBannerView(dl: dl, progress: dl.progress) }
         }
