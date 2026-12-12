@@ -12504,12 +12504,14 @@ final class NovelDetailViewModel: ObservableObject {
     @Published var isLoading = true
     @Published var error: String?
     @Published var offline = false
+    @Published var rightsRemoved = false
 
     init(anime: Anime) { self.anime = anime }
 
     func load() async {
         isLoading = true
         error = nil
+        rightsRemoved = false
         guard let slug = anime.slugUrl else {
             error = "У тайтла нет адреса"
             isLoading = false
@@ -12534,7 +12536,8 @@ final class NovelDetailViewModel: ObservableObject {
                 chapters = list
                 offline = false
                 if list.isEmpty {
-                    error = "API вернул пустой список глав после повторного запроса (ID: \(anime.id), адрес: \(anime.slugUrl ?? slug))."
+                    // Known titles reported unavailable due to rights restrictions; never infer licensing from an empty list alone.
+                    rightsRemoved = site == .manga && (anime.id == 7580 || anime.rusName == "Начало после конца")
                 } else {
                     OfflineStore.current.refresh(novel: anime, chapters: list)
                 }
@@ -12852,7 +12855,21 @@ struct NovelDetailView: View {
                     Button("Повторить загрузку глав") { Task { await vm.load() } }
                 }
                 if !vm.isLoading && vm.chapters.isEmpty && vm.error == nil {
-                    Text("Глав пока нет").foregroundStyle(.secondary)
+                    if vm.rightsRemoved {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Лицензированное произведение", systemImage: "lock.shield")
+                                .font(.headline)
+                            Text("Главы удалены из источника по требованию правообладателя.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius))
+                    } else {
+                        Text("Главы недоступны в источнике").foregroundStyle(.secondary)
+                    }
+                    Button("Повторить загрузку глав") { Task { await vm.load() } }
                 }
                 LazyVStack(alignment: .leading, spacing: 8) {
                     let groups = reversed ? Array(vm.volumeGroups.reversed()) : vm.volumeGroups
