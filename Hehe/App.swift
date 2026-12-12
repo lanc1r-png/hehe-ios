@@ -3065,8 +3065,9 @@ struct FavoritesView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(anime.displayTitle).font(Theme.Typography.title)
                             .foregroundStyle(.primary).lineLimit(3)
-                        Text(cardSubtitle(anime) ?? "Нет локального прогресса")
-                            .font(.caption).foregroundStyle(.secondary)
+                        if let subtitle = cardSubtitle(anime), !subtitle.isEmpty {
+                            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                        }
                         if let progress = cardProgress(anime) {
                             ProgressView(value: progress).tint(Theme.accent)
                                 .accessibilityLabel("Локальный прогресс")
@@ -3157,7 +3158,7 @@ struct FavoritesView: View {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(visible) { anime in
                             FavCard(anime: anime, status: meta.status(anime), book: book, newCount: meta.newCount(anime),
-                                    subtitle: cardSubtitle(anime) ?? "Нет локального прогресса", progress: cardProgress(anime),
+                                    subtitle: cardSubtitle(anime), progress: cardProgress(anime),
                                     muted: filter != nil && filter == meta.status(anime),
                                     canContinue: history.items.contains { $0.anime.id == anime.id },
                                     onStatus: { st in
