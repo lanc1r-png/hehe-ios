@@ -305,6 +305,7 @@ struct TitleHero: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity)
@@ -6627,9 +6628,9 @@ struct DetailView: View {
         ZStack {
             Theme.base
             BlurredCover(url: vm.anime.imageURL, radius: 16)
-                .opacity(0.36)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.22)
-            LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
+                .opacity(0.52)
+            CoverTintLayer(url: vm.anime.imageURL, strength: 0.42)
+            LinearGradient(colors: [.clear, Theme.base.opacity(0.65), Theme.base], startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
     }
@@ -7531,9 +7532,12 @@ struct PlayerScreen: View {
         current = ep
     }
 
-    private func pill(_ text: String) -> some View {
+    private func pill(_ text: String, caption: String) -> some View {
         HStack(spacing: 6) {
-            Text(text).font(.subheadline.weight(.medium)).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(caption).font(.caption2).foregroundStyle(.secondary)
+                Text(text).font(.subheadline.weight(.medium)).lineLimit(2)
+            }
             Spacer(minLength: 0)
             Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(.secondary)
         }
@@ -7587,7 +7591,7 @@ struct PlayerScreen: View {
                     Link(destination: v.url) { Label("Открыть в Safari", systemImage: "safari") }
                 }
             } label: {
-                pill(vm.current?.title ?? (vm.isLoading ? "Загрузка…" : "Озвучка"))
+                pill(vm.current?.title ?? (vm.isLoading ? "Загрузка…" : "Не выбрана"), caption: "Озвучка")
             }
             .accessibilityLabel("Озвучка")
             .accessibilityValue(vm.current?.title ?? "Не выбрана")
@@ -7601,7 +7605,7 @@ struct PlayerScreen: View {
                         }
                     }
                 } label: {
-                    pill(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Качество")
+                    pill(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Авто", caption: "Качество")
                         .frame(maxWidth: 110)
                 }
                 .accessibilityLabel("Качество видео")
@@ -7685,7 +7689,8 @@ struct PlayerScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Закрыть") { vm.stop(); dismiss() }
+                    Button { vm.stop(); dismiss() } label: { Image(systemName: "xmark").font(.headline) }
+                        .accessibilityLabel("Закрыть")
                 }
             }
         }
@@ -9320,10 +9325,9 @@ struct FriendsView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
+        .padding(9)
         .frame(maxWidth: .infinity)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.chip))
+        .background(Theme.chip.opacity(0.65), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func pill(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
@@ -9367,12 +9371,9 @@ struct FriendsView: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .padding(12)
-            .background(
-                LinearGradient(colors: [Theme.accent.opacity(f.online == true ? 0.20 : 0.08), Theme.card],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.chip))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Theme.chip.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.pressable)
     }
@@ -9455,7 +9456,7 @@ struct FriendsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 12) {
+            LazyVStack(spacing: 8) {
                 if !all.isEmpty {
                     HStack(spacing: 10) {
                         statTile("person.2.fill", "\(all.count)", ruPlural(all.count, "друг", "друга", "друзей"), Theme.accent)
@@ -9492,17 +9493,18 @@ struct FriendsView: View {
                 }
             }
             .padding(14)
+            .padding(.bottom, Theme.Layout.tabEndSpacing)
         }
         .background(AppBackground())
         .navigationTitle("Друзья")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Поиск среди друзей")
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                HStack(spacing: 14) {
-                    Button { showSync = true } label: { Image(systemName: "arrow.triangle.2.circlepath") }
-                    Button { showAdd = true } label: { Image(systemName: "person.badge.plus") }
-                }
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button { showSync = true } label: { Image(systemName: "arrow.triangle.2.circlepath") }
+                    .accessibilityLabel("Обновить друзей")
+                Button { showAdd = true } label: { Image(systemName: "person.badge.plus") }
+                    .accessibilityLabel("Добавить друга")
             }
         }
         .sheet(isPresented: $showAdd) { addSheet }
@@ -10494,7 +10496,7 @@ struct ProfileView: View {
                             }
                             .overlay(alignment: .bottom) {
                                 // плавный переход к фону страницы: аватарка и ник не теряются на пёстрой картинке
-                                LinearGradient(colors: [.clear, Color(uiColor: .systemBackground).opacity(0.94)],
+                                LinearGradient(colors: [.clear, Theme.base.opacity(0.72)],
                                                startPoint: .top, endPoint: .bottom)
                                     .frame(height: g.size.height * 0.55 + extra)
                                     .allowsHitTesting(false)
@@ -10578,7 +10580,7 @@ struct ProfileView: View {
                 doneFolder.map { ("trophy.fill", Color(red: 1, green: 0.76, blue: 0.3), "\($0.count ?? 0)", "завершено") }
             ].compactMap { $0 }
             if !items.isEmpty {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 14) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 1 : (items.count == 3 ? 3 : 2)), spacing: 14) {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, it in
                         VStack(spacing: 3) {
                             HStack(spacing: 5) {
@@ -10627,7 +10629,7 @@ struct ProfileView: View {
 
     private var cardFill: AnyShapeStyle {
         // светлая тема: белое стекло плотнее, тёмная — как было
-        AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground))
+        AnyShapeStyle((tint ?? Theme.accent).opacity(scheme == .dark ? 0.12 : 0.08))
     }
 
     private func folderIcon(_ name: String) -> String {
@@ -11148,7 +11150,7 @@ struct ProfileView: View {
                 }
             }
             .frame(height: 5)
-            Text(a.next.map { "До уровня \(a.level + 1): \(a.value) / \($0) \(a.unit)" } ?? "Максимальный уровень")
+            Text(a.next.map { "До уровня \(a.level + 1): ещё \(max(0, $0 - a.value)) \(a.unit)" } ?? "Максимальный уровень")
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
         .padding(14)
@@ -11258,6 +11260,7 @@ struct ProfileView: View {
                     .padding(.top, 40)
                 }
             }
+            .scrollIndicators(.hidden)
             .coordinateSpace(name: "profileScroll")
             .ignoresSafeArea(edges: auth.user != nil ? .top : [])
             .background {
@@ -11265,7 +11268,7 @@ struct ProfileView: View {
                     AppBackground()
                     if auth.user != nil, let t = tint {
                         // вся страница слегка окрашена в цвета обложки
-                        LinearGradient(colors: [t.opacity(0.45), t.opacity(0.12), .clear],
+                        LinearGradient(colors: [t.opacity(0.48), t.opacity(0.20), t.opacity(0.08)],
                                        startPoint: .top, endPoint: .bottom)
                             .ignoresSafeArea()
                             .allowsHitTesting(false)
