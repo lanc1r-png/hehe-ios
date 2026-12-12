@@ -10318,6 +10318,7 @@ struct ProfileView: View {
     @State private var confirmSignOut = false
     @State private var styleFolder: BookmarkFolder?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var folderStyles = FolderStyles.shared
     @Environment(\.colorScheme) private var scheme
     /// Основной цвет обложки (или аватарки): им подкрашены фон страницы и обводка аватарки
@@ -10440,7 +10441,7 @@ struct ProfileView: View {
                             .frame(width: g.size.width, height: g.size.height + pull + extra)
                             .clipped()
                             // при прокрутке вниз картинка уезжает медленнее и слегка размывается
-                            .blur(radius: y < 0 ? min(14, -y / 14) : 0)
+                            .blur(radius: !reduceMotion && y < 0 ? min(8, -y / 18) : 0)
                             .overlay(alignment: .top) {
                                 LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom)
                                     .frame(height: 120)
@@ -10448,7 +10449,7 @@ struct ProfileView: View {
                             }
                             .overlay(alignment: .bottom) {
                                 // плавный переход к фону страницы: аватарка и ник не теряются на пёстрой картинке
-                                LinearGradient(colors: [.clear, Color(uiColor: .systemBackground).opacity(0.8)],
+                                LinearGradient(colors: [.clear, Color(uiColor: .systemBackground).opacity(0.94)],
                                                startPoint: .top, endPoint: .bottom)
                                     .frame(height: g.size.height * 0.55 + extra)
                                     .allowsHitTesting(false)
@@ -10459,7 +10460,7 @@ struct ProfileView: View {
                                                          .init(color: .black.opacity(0.2), location: 0.86),
                                                          .init(color: .black.opacity(0), location: 1)],
                                                  startPoint: .top, endPoint: .bottom))
-                            .offset(y: y > 0 ? -y : -y * 0.35)
+                            .offset(y: y > 0 ? -y : reduceMotion ? 0 : -y * 0.25)
                     }
                 }
                 .contentShape(Rectangle())
@@ -10488,7 +10489,7 @@ struct ProfileView: View {
                                             center: .center, angle: .degrees(0)),
                             lineWidth: line)
                     .frame(width: side + 2 * gap + line, height: side + 2 * gap + line)
-                    .shadow(color: bc.opacity(0.2), radius: 6)
+                    .shadow(color: bc.opacity(0.1), radius: 3)
                 Group {
                     if let a = look.activeAvatar {
                         ProfileMediaView(media: a, maxPixel: 420)
@@ -10516,7 +10517,7 @@ struct ProfileView: View {
             .accessibilityLabel("Аватар профиля")
 
             HStack(spacing: 6) {
-                Text(u.username).font(.title.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                Text(u.username).font(Theme.Typography.screen).accessibilityAddTraits(.isHeader).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 if u.premium {
                     Image(systemName: "crown.fill").font(.headline).foregroundStyle(.yellow)
                 }
@@ -10532,11 +10533,8 @@ struct ProfileView: View {
                 doneFolder.map { ("trophy.fill", Color(red: 1, green: 0.76, blue: 0.3), "\($0.count ?? 0)", "завершено") }
             ].compactMap { $0 }
             if !items.isEmpty {
-                HStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.offset) { i, it in
-                        if i > 0 {
-                            Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 0.5, height: 30)
-                        }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 14) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, it in
                         VStack(spacing: 3) {
                             HStack(spacing: 5) {
                                 Image(systemName: it.0).foregroundStyle(it.1)
@@ -10544,10 +10542,9 @@ struct ProfileView: View {
                             }
                             .font(.headline)
                             Text(it.3)
-                                .font(.caption2)
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                                .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -10555,13 +10552,13 @@ struct ProfileView: View {
                 .padding(.vertical, 12)
                 .padding(.horizontal, 8)
                 // та же карточка, что у «Друзей» и списков: один стиль на всём экране
-                .background(cardFill, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .background(cardFill, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
                 .overlay {
                     if scheme != .dark {
-                        RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.9), lineWidth: 0.6)
+                        RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous).stroke(Color.white.opacity(0.9), lineWidth: 0.6)
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, Theme.Layout.screen)
                 .padding(.top, 12)
             }
         }
@@ -10585,7 +10582,7 @@ struct ProfileView: View {
 
     private var cardFill: AnyShapeStyle {
         // светлая тема: белое стекло плотнее, тёмная — как было
-        scheme == .dark ? AnyShapeStyle(Theme.card) : AnyShapeStyle(Color.white.opacity(0.72))
+        AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground))
     }
 
     private func folderIcon(_ name: String) -> String {
@@ -10638,13 +10635,13 @@ struct ProfileView: View {
                 Text(f.count.map(String.init) ?? "")
                     .font(.headline.monospacedDigit())
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, Theme.Layout.screen)
             .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .foregroundStyle(Color.primary)
-            .background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(cardFill, in: RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous))
             .overlay {
                 if scheme != .dark {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.9), lineWidth: 0.6)
+                    RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous).stroke(Color.white.opacity(0.9), lineWidth: 0.6)
                 }
             }
         }
@@ -10719,10 +10716,10 @@ struct ProfileView: View {
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .padding(14)
-            .background(cardFill, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .background(cardFill, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
             .overlay {
                 if scheme != .dark {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.9), lineWidth: 0.6)
+                    RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous).stroke(Color.white.opacity(0.9), lineWidth: 0.6)
                 }
             }
         }
@@ -10735,7 +10732,7 @@ struct ProfileView: View {
 
     private func showcaseHeader(_ title: String, action: (() -> Void)? = nil) -> some View {
         HStack(spacing: 4) {
-            Text(title).font(.title3.bold())
+            Text(title).font(Theme.Typography.section).accessibilityAddTraits(.isHeader)
             if action != nil {
                 Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(Theme.accent)
             }
@@ -10754,9 +10751,9 @@ struct ProfileView: View {
                         .buttonStyle(.pressable)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, Theme.Layout.screen)
         }
-        .padding(.horizontal, -14)
+        .padding(.horizontal, -Theme.Layout.screen)
     }
 
     /// Тайтлы из папки «Любимые» на сайте — твой топ
@@ -10796,10 +10793,10 @@ struct ProfileView: View {
         VStack(alignment: .leading, spacing: 14) { c() }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(showcaseCard, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .background(showcaseCard, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
             .overlay {
                 if scheme != .dark {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.9), lineWidth: 0.6)
+                    RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous).stroke(Color.white.opacity(0.9), lineWidth: 0.6)
                 }
             }
     }
@@ -10812,7 +10809,7 @@ struct ProfileView: View {
             let gaps = CGFloat(max(parts.count - 1, 0)) * spacing
             HStack(spacing: spacing) {
                 ForEach(Array(parts.enumerated()), id: \.offset) { _, p in
-                    Capsule().fill(p.0.gradient)
+                    Capsule().fill(p.0)
                         .frame(width: max(0, (g.size.width - gaps) * CGFloat(p.1) / CGFloat(total)))
                 }
             }
@@ -10831,7 +10828,7 @@ struct ProfileView: View {
         let total = statusFolders.map { $0.0.count ?? 0 }.reduce(0, +)
         return cardBox {
             HStack(alignment: .firstTextBaseline) {
-                Text("Библиотека").font(.title3.bold())
+                Text("Библиотека").font(Theme.Typography.section).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Text(vm.totalTitles > total ? "\(total) из \(vm.totalTitles) в статусах" : "\(total) в статусах")
                     .font(.subheadline).foregroundStyle(.secondary)
@@ -10855,7 +10852,7 @@ struct ProfileView: View {
                             Text(f.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
                             Text("\(f.count ?? 0)").font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.primary)
                         }
-                        .padding(.leading, 5).padding(.trailing, 11).padding(.vertical, 5)
+                        .padding(.leading, 8).padding(.trailing, 11).frame(minHeight: Theme.Layout.touch)
                         .background(st.color.opacity(0.14), in: Capsule())
                     }
                     .buttonStyle(.pressable)
@@ -10880,7 +10877,7 @@ struct ProfileView: View {
                                 Text(f.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
                                 Text("\(f.count ?? 0)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 11).padding(.vertical, 6)
+                            .padding(.horizontal, 11).frame(minHeight: Theme.Layout.touch)
                             .background(Color.primary.opacity(0.07), in: Capsule())
                         }
                         .buttonStyle(.pressable)
@@ -10919,7 +10916,7 @@ struct ProfileView: View {
                                         GeometryReader { g in
                                             ZStack(alignment: .leading) {
                                                 Capsule().fill(Color.black.opacity(0.45))
-                                                Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing))
+                                                Capsule().fill(Theme.accent)
                                                     .frame(width: max(5, g.size.width * p))
                                             }
                                         }
@@ -10936,9 +10933,9 @@ struct ProfileView: View {
                     .buttonStyle(.pressable)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, Theme.Layout.screen)
         }
-        .padding(.horizontal, -14)
+        .padding(.horizontal, -Theme.Layout.screen)
     }
 
     // MARK: Жанры — как на сайте: полоса долей и цветные плашки
@@ -11152,7 +11149,7 @@ struct ProfileView: View {
                 if let u = auth.user {
                     VStack(spacing: 16) {
                         profileHeader(u)
-                            .padding(.horizontal, -14)
+                            .padding(.horizontal, -Theme.Layout.screen)
                             .padding(.top, -14)
 
                         friendsTile(userID: u.id)
