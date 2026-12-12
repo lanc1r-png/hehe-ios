@@ -10203,7 +10203,7 @@ struct ProfileView: View {
     @State private var showLogin = false
     @State private var confirmSignOut = false
     @State private var styleFolder: BookmarkFolder?
-    @State private var spin = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject private var folderStyles = FolderStyles.shared
     @Environment(\.colorScheme) private var scheme
     /// Основной цвет обложки (или аватарки): им подкрашены фон страницы и обводка аватарки
@@ -10222,7 +10222,9 @@ struct ProfileView: View {
     @ObservedObject private var genreStats = UserGenreStats.shared
     @ObservedObject private var readStore = ReadStore.shared
     @ObservedObject private var favMeta = FavMetaStore.shared
-    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 14, alignment: .top)]
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 160 : 110), spacing: 14, alignment: .top)]
+    }
 
     /// Папка «Прочитано/Просмотрено», если она есть
     private var doneFolder: BookmarkFolder? {
@@ -10253,11 +10255,13 @@ struct ProfileView: View {
         HStack(spacing: 10) {
             Button { showLook = true } label: { glassCircle("pencil") }
                 .buttonStyle(.pressable)
+                .accessibilityLabel("Оформление профиля")
             // «Поделиться» сразу открывает системное окно со ссылкой на профиль на сайте (там есть и «Скопировать»).
             // Выход из аккаунта — в Настройках.
             if let link = URL(string: LibSite.current.referer + "ru/user/\(u.id)") {
                 ShareLink(item: link) { glassCircle("square.and.arrow.up") }
                     .buttonStyle(.pressable)
+                    .accessibilityLabel("Поделиться профилем")
             }
         }
         .padding(.top, topInset + 4)
@@ -10310,14 +10314,14 @@ struct ProfileView: View {
         VStack(spacing: 0) {
             // Шапка 4:3 от самого верха экрана: тянется при свайпе вниз, низ растворяется в фоне
             Color.clear
-                .aspectRatio(4 / 3, contentMode: .fit)
+                .aspectRatio(3 / 2, contentMode: .fit)
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .top) {
                     GeometryReader { g in
                         let y = g.frame(in: .named("profileScroll")).minY
                         let pull = max(0, y)
                         // шапка уходит ниже рамки 4:3 и растворяется длинным мягким градиентом — без видимой границы
-                        let extra: CGFloat = 110
+                        let extra: CGFloat = 90
                         headerArt(u)
                             .frame(width: g.size.width, height: g.size.height + pull + extra)
                             .clipped()
@@ -10330,7 +10334,7 @@ struct ProfileView: View {
                             }
                             .overlay(alignment: .bottom) {
                                 // плавный переход к фону страницы: аватарка и ник не теряются на пёстрой картинке
-                                LinearGradient(colors: [.clear, Color(uiColor: .systemBackground).opacity(0.55)],
+                                LinearGradient(colors: [.clear, Color(uiColor: .systemBackground).opacity(0.8)],
                                                startPoint: .top, endPoint: .bottom)
                                     .frame(height: g.size.height * 0.55 + extra)
                                     .allowsHitTesting(false)
@@ -10361,21 +10365,27 @@ struct ProfileView: View {
             let side: CGFloat = 106
             let r: CGFloat = 28
             let gap: CGFloat = 0   // картинка упирается прямо в рамку
-            let line: CGFloat = 3.5
+            let line: CGFloat = 2
             ZStack {
                 // одна обводка: медленно вращающийся градиент из акцента и цвета баннера
                 let bc = tint ?? Theme.accent2
                 RoundedRectangle(cornerRadius: r + gap + line / 2, style: .continuous)
                     .stroke(AngularGradient(gradient: Gradient(colors: [Theme.accent, bc, Theme.accent2, bc, Theme.accent]),
-                                            center: .center, angle: .degrees(spin ? 360 : 0)),
+                                            center: .center, angle: .degrees(0)),
                             lineWidth: line)
                     .frame(width: side + 2 * gap + line, height: side + 2 * gap + line)
-                    .shadow(color: bc.opacity(0.45), radius: 10)
+                    .shadow(color: bc.opacity(0.2), radius: 6)
                 Group {
                     if let a = look.activeAvatar {
                         ProfileMediaView(media: a, maxPixel: 420)
+                    } else if let avatar = u.avatar {
+                        AnimatedRemoteImage(url: avatar, maxPixel: 420)
                     } else {
-                        AnimatedRemoteImage(url: u.avatar, maxPixel: 420)
+                        ZStack {
+                            Theme.accent.opacity(0.2)
+                            Text(String(u.username.prefix(2)).uppercased())
+                                .font(.largeTitle.bold()).foregroundStyle(Theme.accent)
+                        }
                     }
                 }
                 .frame(width: side, height: side)
@@ -10389,12 +10399,10 @@ struct ProfileView: View {
             .contextMenu {
                 Button { showLook = true } label: { Label("Изменить шапку и аватарку", systemImage: "paintbrush") }
             }
-            .onAppear {
-                withAnimation(.linear(duration: 14).repeatForever(autoreverses: false)) { spin = true }
-            }
+            .accessibilityLabel("Аватар профиля")
 
             HStack(spacing: 6) {
-                Text(u.username).font(.title.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                Text(u.username).font(.title.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 if u.premium {
                     Image(systemName: "crown.fill").font(.headline).foregroundStyle(.yellow)
                 }
@@ -10514,10 +10522,10 @@ struct ProfileView: View {
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
                 Text(f.count.map(String.init) ?? "")
-                    .font(.title3.bold().monospacedDigit())
+                    .font(.headline.monospacedDigit())
             }
             .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .foregroundStyle(Color.primary)
             .background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay {
