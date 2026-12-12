@@ -249,10 +249,10 @@ struct TitleHero: View {
     var body: some View {
         VStack(spacing: 14) {
             RemoteImage(url: cover, maxPixel: 700)
-                .frame(width: 172, height: 258)
+                .frame(width: 156, height: 234)
                 .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.7))
-                .shadow(color: .black.opacity(0.45), radius: 22, y: 12)
+                .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
             VStack(spacing: 5) {
                 Text(title)
                     .font(.title2.weight(.bold))
@@ -264,15 +264,12 @@ struct TitleHero: View {
             }
             .padding(.horizontal, 8)
             if !pills.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(pills.enumerated()), id: \.offset) { _, p in
-                            GlassPill(icon: p.0, text: p.1, tint: p.0 == "star.fill" ? .yellow : nil)
-                        }
+                FlowLayout(spacing: 6) {
+                    ForEach(Array(pills.enumerated()), id: \.offset) { _, p in
+                        GlassPill(icon: p.0, text: p.1, tint: p.0 == "star.fill" ? .yellow : nil)
                     }
-                    .padding(.horizontal, 16)
                 }
-                .padding(.horizontal, -16)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
         }
         .frame(maxWidth: .infinity)
@@ -288,13 +285,15 @@ struct PrimaryActionButton: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon).font(.headline)
-                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                Text(title).font(.headline).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
             .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 54)
             .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing),
                         in: Capsule())
-            .shadow(color: Theme.accent.opacity(0.45), radius: 14, y: 6)
+            .shadow(color: Theme.accent.opacity(0.15), radius: 6, y: 3)
         }
         .buttonStyle(.pressable)
     }
@@ -347,6 +346,7 @@ struct SummaryCard: View {
     @Binding var expanded: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Text("Описание").font(.headline)
             Text(text).font(.callout).lineSpacing(3).lineLimit(expanded ? nil : 5)
             if text.count > 220 {
                 Button(expanded ? "Свернуть" : "Читать полностью") {
@@ -6491,7 +6491,7 @@ struct DetailView: View {
             Theme.base
             BlurredCover(url: vm.anime.imageURL, radius: 16)
                 .opacity(0.55)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.6)
+            CoverTintLayer(url: vm.anime.imageURL, strength: 0.4)
             LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
@@ -6567,7 +6567,7 @@ struct DetailView: View {
             .padding(16)
         }
         .background(backdrop)
-        .navigationTitle("")
+        .navigationTitle(vm.anime.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -6579,6 +6579,7 @@ struct DetailView: View {
                     ShareLink(item: u) { Image(systemName: "square.and.arrow.up") }
                 }
                 Button { showBookmark = true } label: { Image(systemName: "bookmark") }
+                    .accessibilityLabel("Статус в библиотеке")
                 Button { favorites.toggle(vm.anime) } label: {
                     Image(systemName: favorites.contains(vm.anime) ? "heart.fill" : "heart")
                         .foregroundStyle(favorites.contains(vm.anime) ? Color.pink : Color.primary)
@@ -12264,7 +12265,7 @@ struct NovelDetailView: View {
         ZStack {
             Theme.base
             BlurredCover(url: vm.anime.imageURL, radius: 16).opacity(0.55)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.6)
+            CoverTintLayer(url: vm.anime.imageURL, strength: 0.4)
             LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
@@ -12424,7 +12425,7 @@ struct NovelDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                TitleHero(cover: vm.anime.largeImageURL, title: vm.anime.displayTitle,
+                TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
                           pills: novelPills)
 
@@ -12493,7 +12494,7 @@ struct NovelDetailView: View {
         .safeAreaInset(edge: .bottom) {
             if dl.total > 0 { DownloadBannerView(dl: dl, progress: dl.progress) }
         }
-        .navigationTitle("")
+        .navigationTitle(vm.anime.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -12505,6 +12506,7 @@ struct NovelDetailView: View {
                     ShareLink(item: u) { Image(systemName: "square.and.arrow.up") }
                 }
                 Button { showBookmark = true } label: { Image(systemName: "bookmark") }
+                    .accessibilityLabel("Статус в библиотеке")
                 Button { favorites.toggle(vm.anime) } label: {
                     Image(systemName: favorites.contains(vm.anime) ? "heart.fill" : "heart")
                         .foregroundStyle(favorites.contains(vm.anime) ? Color.pink : Color.primary)
