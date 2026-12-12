@@ -12292,7 +12292,9 @@ struct OfflineLibraryView: View {
                     .listRowBackground(Color.clear)
             }
             ForEach(store.allEntries, id: \.novel.id) { e in
-                NavigationLink(value: Novel(e.novel)) {
+                NavigationLink {
+                    OfflineTitleView(novel: e.novel, store: store)
+                } label: {
                     HStack(spacing: 12) {
                         RemoteImage(url: store.coverURL(e.novel.id) ?? e.novel.imageURL)
                             .frame(width: 50, height: 74)
@@ -12319,8 +12321,6 @@ struct OfflineLibraryView: View {
         .background(AppBackground())
         .navigationTitle("Скачанное")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0) }
-        .navigationDestination(for: AuthorRef.self) { AuthorView(author: $0) }
         .toolbar {
             if !store.allEntries.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -12331,6 +12331,81 @@ struct OfflineLibraryView: View {
         .confirmationDialog("Удалить все скачанные главы?", isPresented: $confirmAll, titleVisibility: .visible) {
             Button("Удалить всё", role: .destructive) { store.removeAll() }
         }
+    }
+}
+
+struct OfflineTitleView: View {
+    let novel: Anime
+    @ObservedObject var store: OfflineStore
+    @State private var reader: ReaderStart?
+    @State private var readingChapters: [NovelChapter] = []
+    private var chapters: [NovelChapter] { store.savedChapters(novel.id) }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 16) {
+                    RemoteImage(url: store.coverURL(novel.id))
+                        .frame(width: 64, height: 96)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(novel.displayTitle).font(.headline)
+                        Label("\(chapters.count) скачано", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Text("Доступно без интернета").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if chapters.isEmpty {
+                    Text("Нет доступных локальных глав.").foregroundStyle(.secondary)
+                } else {
+                    Button {
+                        let saved = ReadPosStore.shared.get(novel.readKey)
+                        open(chapters.firstIndex { $0.id == saved?.c } ?? 0)
+                    } label: {
+                        Label("Читать", systemImage: "book.fill")
+                    }
+                }
+            }
+            Section("Скачанные главы") {
+                ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
+                    Button { open(index) } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Том \(chapter.volume) · Глава \(chapter.number)")
+                                    .font(.subheadline.weight(.semibold))
+                                if !chapter.name.isEmpty {
+                                    Text(chapter.name).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        }
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) { store.remove(novel: novel.id, chapter: chapter.id) } label: {
+                            Label("Удалить", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(AppBackground())
+        .navigationTitle("Скачанные главы")
+        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(item: $reader) { start in
+            if store === OfflineStore.manga {
+                MangaReaderView(novel: novel, chapters: readingChapters, start: start.id, offlineOnly: true)
+            } else {
+                NovelReaderView(novel: novel, chapters: readingChapters, start: start.id, offlineOnly: true)
+            }
+        }
+    }
+
+    private func open(_ index: Int) {
+        readingChapters = chapters
+        guard readingChapters.indices.contains(index) else { return }
+        reader = ReaderStart(id: index)
     }
 }
 
@@ -14156,6 +14231,7 @@ struct MangaReaderView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let novel: Anime
     let chapters: [NovelChapter]
+    let offlineOnly: Bool
     @State private var index: Int
     @State private var pages: [MangaPage] = []
     @State private var loading = true
@@ -14190,7 +14266,8 @@ struct MangaReaderView: View {
     @AppStorage("manga.f.gray") private var gGray = false
     @Environment(\.dismiss) private var dismiss
 
-    init(novel: Anime, chapters: [NovelChapter], start: Int) {
+    init(novel: Anime, chapters: [NovelChapter], start: Int, offlineOnly: Bool = false) {
+        self.offlineOnly = offlineOnly
         self.novel = novel
         self.chapters = chapters
         _titleMode = State(initialValue: UserDefaults.standard.string(forKey: "manga.mode.\(novel.id)") ?? "auto")
@@ -14588,7 +14665,7 @@ struct MangaReaderView: View {
                                 endCard.frame(height: 360).id(pages.count)
                                     .onAppear { reachedEnd = true }
                                 // Долистал до конца — ниже сразу комментарии к главе
-                                if let c = chapter {
+                                if !offlineOnly, let c = chapter {
                                     ChapterCommentsPreview(vm: commentsCache.vm(c, novel: novel), open: openComments)
                                 }
                             }
@@ -14707,7 +14784,7 @@ struct MangaReaderView: View {
         .task(id: index) {
             // Пока читаешь начало главы, тихо подгружаем первые комментарии к ней.
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard !Task.isCancelled, let c = chapter else { return }
+            guard !offlineOnly, !Task.isCancelled, let c = chapter else { return }
             commentsCache.prefetch(c, novel: novel)
         }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true) }
@@ -14723,7 +14800,7 @@ struct MangaReaderView: View {
 
     /// Открыть комментарии (свайп вверх по странице, кнопка или превью в конце главы).
     private func openComments() {
-        guard chapter != nil, !showComments else { return }
+        guard !offlineOnly, chapter != nil, !showComments else { return }
         Haptics.tap()
         showComments = true
     }
@@ -14734,7 +14811,8 @@ struct MangaReaderView: View {
     }
 
     private func load() async {
-        guard let ch = chapter, let slug = novel.slugUrl else { return }
+        guard let ch = chapter else { return }
+        let slug = novel.slugUrl ?? ""
         preloadTask?.cancel()
         loading = true
         error = nil
@@ -14748,10 +14826,20 @@ struct MangaReaderView: View {
             pendingPage = pos.p
         }
         ReadStore.shared.mark(novel.readKey, ch.id)
-        SiteSync.view(novelID: novel.id, chapterID: ch.id)
+        if !offlineOnly { SiteSync.view(novelID: novel.id, chapterID: ch.id) }
         scheduleHistory(ch)
         do {
-            let result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id)
+            let result: [MangaPage]
+            if offlineOnly {
+                guard let local = await MangaService.localPages(novel: novel.id, chapter: ch.id) else {
+                    error = "Скачанная глава отсутствует или повреждена."
+                    loading = false
+                    return
+                }
+                result = local
+            } else {
+                result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id)
+            }
             if Task.isCancelled { return }
             pages = result
             if result.isEmpty {
@@ -15524,6 +15612,7 @@ struct NovelReaderView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let novel: Anime
     let chapters: [NovelChapter]
+    let offlineOnly: Bool
     @State private var index: Int
     @State private var blocks: [ReaderBlock] = []
     @State private var loading = true
@@ -15564,7 +15653,8 @@ struct NovelReaderView: View {
     @ObservedObject private var store = OfflineStore.shared
     @Environment(\.dismiss) private var dismiss
 
-    init(novel: Anime, chapters: [NovelChapter], start: Int) {
+    init(novel: Anime, chapters: [NovelChapter], start: Int, offlineOnly: Bool = false) {
+        self.offlineOnly = offlineOnly
         self.novel = novel
         self.chapters = chapters
         _index = State(initialValue: min(max(start, 0), max(chapters.count - 1, 0)))
@@ -16080,7 +16170,8 @@ struct NovelReaderView: View {
     }
 
     private func load() async {
-        guard chapters.indices.contains(index), let slug = novel.slugUrl else { return }
+        guard chapters.indices.contains(index) else { return }
+        let slug = novel.slugUrl ?? ""
         let ch = chapters[index]
         loading = true
         error = nil
@@ -16094,10 +16185,15 @@ struct NovelReaderView: View {
             else if pos.b > 0 { restoreBlock = pos.b }
         }
         ReadStore.shared.mark(novel.readKey, ch.id)
-        SiteSync.view(novelID: novel.id, chapterID: ch.id)
+        if !offlineOnly { SiteSync.view(novelID: novel.id, chapterID: ch.id) }
         scheduleHistory(ch)
         if let local = store.blocks(novel: novel.id, chapter: ch.id) {
             blocks = local
+            loading = false
+            return
+        }
+        if offlineOnly {
+            error = "Скачанная глава отсутствует или повреждена."
             loading = false
             return
         }
