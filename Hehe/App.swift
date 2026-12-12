@@ -3116,8 +3116,15 @@ enum BackupManager {
     @discardableResult
     static func restoreOnLaunch() -> Bool {
         UserDefaults.standard.removeObject(forKey: "backup.folder.bookmark")
-        guard externalCopyDate() != nil, let d = try? Data(contentsOf: autoURL), restore(d) != nil else { return false }
-        acceptExternal()
+        guard let m = fileMTime() else { return false }
+        if let mine = UserDefaults.standard.object(forKey: mineMTimeKey) as? Double, abs(m - mine) < 0.001 { return false }
+        guard let d = try? Data(contentsOf: autoURL), !d.isEmpty, let fd = fileDate(d) else { return false }
+        if let mine = UserDefaults.standard.object(forKey: mineKey) as? Date, abs(mine.timeIntervalSince(fd)) < 1.5 { return false }
+        guard restore(d) != nil else { return false }
+        UserDefaults.standard.set(fd, forKey: mineKey)
+        if let current = fileMTime(), current == m {
+            UserDefaults.standard.set(current, forKey: mineMTimeKey)
+        }
         frozen = false
         return true
     }
