@@ -3797,6 +3797,7 @@ enum SettingsTint {
 }
 
 struct SettingsView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var imageCacheBytes = 0
     @State private var showDeveloper = false
     @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
@@ -3990,7 +3991,7 @@ struct SettingsView: View {
     private func section<C: View>(_ title: String, tint: Color = SettingsTint.dev, footer: String? = nil,
                                   @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase).padding(.horizontal, 18)
+            Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase).padding(.horizontal, 18).accessibilityAddTraits(.isHeader)
             listCard { content() }
                 .environment(\.sectionTint, tint)
             if let footer {
@@ -4019,6 +4020,7 @@ struct SettingsView: View {
             Toggle(title, isOn: on).labelsHidden().tint(Theme.accent)
         }
         .padding(.vertical, subtitle == nil ? 9 : 8)
+        .frame(minHeight: Theme.Layout.touch)
     }
 
     private func actionRow(_ icon: String, _ title: String, _ subtitle: String? = nil, tint: Color = .primary,
@@ -4030,6 +4032,7 @@ struct SettingsView: View {
                 Spacer(minLength: 0)
             }
             .padding(.vertical, subtitle == nil ? 12 : 9)
+            .frame(minHeight: Theme.Layout.touch)
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
@@ -4048,6 +4051,7 @@ struct SettingsView: View {
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .padding(.vertical, subtitle == nil ? 12 : 9)
+            .frame(minHeight: Theme.Layout.touch)
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
@@ -4098,16 +4102,17 @@ struct SettingsView: View {
 
     private var platformSwitch: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 4) {
+            let layout = dynamicTypeSize.isAccessibilitySize && platform != "kino" ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+            layout {
                 ForEach(platforms, id: \.0) { pl in
                     let on = platform == pl.0
                     Button { choosePlatform(pl.0) } label: {
                         VStack(spacing: 4) {
                             Image(systemName: platformIcon(pl.0)).font(.system(size: 19, weight: .semibold))
                                 .frame(height: 24)
-                            Text(pl.1).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                            Text(pl.1).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
                         }
-                        .foregroundStyle(on ? Color.white : Color.primary)
+                        .foregroundStyle(on ? Theme.onAccent : Color.primary)
                         .frame(maxWidth: .infinity, minHeight: 58)
                         .background {
                             if on { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Theme.accent) }
@@ -4123,7 +4128,7 @@ struct SettingsView: View {
             .overlay(RoundedRectangle(cornerRadius: 27, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
             Text(platformHint.noHyphens)
                 .font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.85)
+                .lineLimit(platform == "kino" ? 1 : nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 18)
         }
@@ -4146,6 +4151,7 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             .padding(.vertical, 14)
@@ -4176,6 +4182,12 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                         .onTapGesture {
                             Haptics.select()
+                            if platform == "kino" { accentHex = p.1 }
+                            else { PlatformSwitcher.applyAccent(p.1, platform: platform) }
+                        }
+                        .accessibilityLabel(p.0)
+                        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+                        .accessibilityAction {
                             if platform == "kino" { accentHex = p.1 }
                             else { PlatformSwitcher.applyAccent(p.1, platform: platform) }
                         }
@@ -4461,34 +4473,61 @@ struct SettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, -4)
                         .padding(.bottom, -10)
-                    backupWarning
-                    hero
-                    if platform != "kino" { groupTitle("Платформа и оформление") }
-                    platformSwitch
-                    appearanceBlock
-                    if platform != "kino" { groupTitle("Чтение и просмотр") }
-                    feelBlock
-                    if platform == "ranobe" { ranobeBlock }
-                    if platform == "manga" || platform == "hentai" { mangaBlock }
-                    // каждый раздел — только там, где он работает
-                    if platform == "anime" || platform == "kino" { playbackBlock } else { downloadsBlock }
-                    if platform != "kino" { groupTitle("Память и данные") }
-                    dataBlock
-                    backupBlock
-                    if platform != "kino" { groupTitle("Личный профиль") }
-                    profileLookBlock
                     if platform == "kino" {
-                        devBlock
-                    } else {
+                        backupWarning
+                        hero
+                        if platform != "kino" { groupTitle("Платформа и оформление") }
+                        platformSwitch
+                        appearanceBlock
+                        if platform != "kino" { groupTitle("Чтение и просмотр") }
+                        feelBlock
+                        if platform == "ranobe" { ranobeBlock }
+                        if platform == "manga" || platform == "hentai" { mangaBlock }
+                        // каждый раздел — только там, где он работает
+                        if platform == "anime" || platform == "kino" { playbackBlock } else { downloadsBlock }
+                        if platform != "kino" { groupTitle("Память и данные") }
+                        dataBlock
+                        backupBlock
+                        if platform != "kino" { groupTitle("Личный профиль") }
+                        profileLookBlock
+                        if platform == "kino" {
+                            devBlock
+                        } else {
+                            DisclosureGroup("Для разработчика", isExpanded: $showDeveloper) {
+                                devBlock
+                            }
+                            .padding(16)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
+                            groupTitle("Управление аккаунтом и сброс")
+                        }
+                        resetBlock
+                        accountBlock
+                        } else {
+                        hero
+                        groupTitle("Платформа и оформление")
+                        platformSwitch
+                        appearanceBlock
+                        groupTitle("Чтение и просмотр")
+                        feelBlock
+                        if platform == "ranobe" { ranobeBlock }
+                        if platform == "manga" || platform == "hentai" { mangaBlock }
+                        if platform == "anime" { playbackBlock } else { downloadsBlock }
+                        groupTitle("Персонализация")
+                        profileLookBlock
+                        groupTitle("Память и резервное копирование")
+                        backupWarning
+                        dataBlock
+                        backupBlock
+                        groupTitle("Аккаунт")
+                        accountBlock
+                        groupTitle("Сброс и диагностика")
+                        resetBlock
                         DisclosureGroup("Для разработчика", isExpanded: $showDeveloper) {
                             devBlock
                         }
-                        .padding(16)
-                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
-                        groupTitle("Управление аккаунтом и сброс")
+                        .padding(Theme.Layout.screen)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius))
                     }
-                    resetBlock
-                    accountBlock
                     versionFooter
                 }
                 .padding(14)
