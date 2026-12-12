@@ -23,6 +23,7 @@ enum Theme {
         static let cardRadius: CGFloat = 22
         static let controlRadius: CGFloat = 16
         static let touch: CGFloat = 44
+        static let tabEndSpacing: CGFloat = 40
     }
     enum Typography {
         static let screen = Font.largeTitle.bold()
@@ -3149,7 +3150,7 @@ struct FavoritesView: View {
                     }
                     .padding(.horizontal, 14)
                     }
-                    Color.clear.frame(height: 24)
+                    Color.clear.frame(height: Theme.Layout.tabEndSpacing).accessibilityHidden(true)
                 }
                 .padding(.top, 6)
             }
@@ -4469,7 +4470,7 @@ struct SettingsView: View {
                     versionFooter
                 }
                 .padding(14)
-                .padding(.bottom, platform == "kino" ? 90 : 24)
+                .padding(.bottom, platform == "kino" ? 90 : Theme.Layout.tabEndSpacing)
             }
             .statusBarBlur()
             .background(AppBackground())
@@ -5653,7 +5654,7 @@ struct HomeView: View {
                         }
 
                         if vm.isLoading && vm.fresh.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
-                        Color.clear.frame(height: 24)
+                        Color.clear.frame(height: Theme.Layout.tabEndSpacing).accessibilityHidden(true)
                     }
                     .padding(.top, 6)
                 }
@@ -6300,6 +6301,7 @@ struct CatalogView: View {
                 }
                 .padding(.horizontal, 14)
                 if vm.isLoading { ProgressView().padding() }
+                Color.clear.frame(height: Theme.Layout.tabEndSpacing).accessibilityHidden(true)
             }
             .scrollDismissesKeyboard(.immediately)
             .refreshable { await vm.reload() }
@@ -11116,7 +11118,7 @@ struct ProfileView: View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
             ForEach(achievements(u)) { achievementCell($0) }
         }
-        Color.clear.frame(height: 90)
+        Color.clear.frame(height: Theme.Layout.tabEndSpacing).accessibilityHidden(true)
     }
 
     var body: some View {
