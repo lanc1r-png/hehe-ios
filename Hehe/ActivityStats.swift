@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import Foundation
 import Combine
 
@@ -76,6 +77,8 @@ struct StatsView: View {
     @ObservedObject private var prog = ProgressStore.shared
     @ObservedObject private var reads = ReadStore.shared
     @State private var chart = 0
+    @State private var period = 7
+    @State private var selectedDay: String?
 
     private struct Bar: Identifiable {
         let id: String
@@ -131,9 +134,9 @@ struct StatsView: View {
 
     private var bars: [Bar] {
         let f = DateFormatter()
-        f.dateFormat = "d"
+        f.dateFormat = "dd.MM"
         var out: [Bar] = []
-        for (k, d) in lastDays(14) {
+        for (k, d) in lastDays(period) {
             let a = act.days[k] ?? DayActivity()
             let v = chart == 0 ? Double(a.novels + a.manga) : Double(a.episodes)
             out.append(Bar(id: k, label: f.string(from: d), value: v))
@@ -154,7 +157,6 @@ struct StatsView: View {
 
     var body: some View {
         let list = bars
-        let maxV = max(list.map { $0.value }.max() ?? 1, 1)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
@@ -172,19 +174,35 @@ struct StatsView: View {
                         Text("Просмотр, серий").tag(1)
                     }
                     .pickerStyle(.segmented)
-                    HStack(alignment: .bottom, spacing: 5) {
+                    Picker("Период", selection: $period) {
+                        Text("7 дней").tag(7)
+                        Text("30 дней").tag(30)
+                        Text("90 дней").tag(90)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("\(Int(list.reduce(0) { $0 + $1.value })) " + (chart == 0 ? "глав" : "серий") + " за период")
+                        .font(.headline.monospacedDigit())
+                    Chart(list) { b in
+                        BarMark(x: .value("Дата", b.label), y: .value("Количество", b.value))
+                            .foregroundStyle(Theme.accent)
+                            .accessibilityLabel(b.label)
+                            .accessibilityValue("\(Int(b.value))")
+                    }
+                    .chartXAxis {
+                        AxisMarks(values: list.enumerated().compactMap { index, bar in
+                            index % max(1, period / 6) == 0 ? bar.label : nil
+                        })
+                    }
+                    .chartYScale(domain: 0...max(1, list.map { $0.value }.max() ?? 1))
+                    .frame(height: 180)
+                    Picker("День", selection: $selectedDay) {
+                        Text("Выбрать день").tag(nil as String?)
                         ForEach(list) { b in
-                            VStack(spacing: 4) {
-                                Spacer(minLength: 0)
-                                RoundedRectangle(cornerRadius: 4)
-                                    .fill(b.value > 0 ? Theme.accent : Theme.chip)
-                                    .frame(height: max(4, CGFloat(b.value / maxV) * 90))
-                                Text(b.label).font(.system(size: 9)).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
+                            Text("\(b.label): \(Int(b.value))").tag(Optional(b.id))
                         }
                     }
-                    .frame(height: 118)
+                    .onChange(of: period) { _ in selectedDay = nil }
+
                 }
                 .padding(14)
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))

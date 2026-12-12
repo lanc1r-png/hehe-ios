@@ -10694,11 +10694,12 @@ struct ProfileView: View {
     private func shareBar(_ parts: [(Color, Int)]) -> some View {
         let total = max(parts.map { $0.1 }.reduce(0, +), 1)
         return GeometryReader { g in
-            let gaps = CGFloat(max(parts.count - 1, 0)) * 3
-            HStack(spacing: 3) {
+            let spacing = min(3, g.size.width / CGFloat(max(parts.count * 2, 1)))
+            let gaps = CGFloat(max(parts.count - 1, 0)) * spacing
+            HStack(spacing: spacing) {
                 ForEach(Array(parts.enumerated()), id: \.offset) { _, p in
                     Capsule().fill(p.0.gradient)
-                        .frame(width: max(6, (g.size.width - gaps) * CGFloat(p.1) / CGFloat(total)))
+                        .frame(width: max(0, (g.size.width - gaps) * CGFloat(p.1) / CGFloat(total)))
                 }
             }
         }
@@ -10850,6 +10851,8 @@ struct ProfileView: View {
         if rest > 0 { parts.append((Color.gray.opacity(0.5), rest)) }
         return cardBox {
             shareBar(parts)
+            Text(genreStats.genres().isEmpty ? "Жанры сохранённых и недавно открытых тайтлов. Один тайтл может иметь несколько жанров." : "Доли рассчитаны от суммы показателей жанров, полученных с сайта.")
+                .font(.caption).foregroundStyle(.secondary)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(Array(shown.enumerated()), id: \.offset) { i, g in
@@ -10907,7 +10910,7 @@ struct ProfileView: View {
                             .fill(d.1 > 0
                                   ? AnyShapeStyle(LinearGradient(colors: [Theme.accent2, Theme.accent], startPoint: .top, endPoint: .bottom))
                                   : AnyShapeStyle(Color.primary.opacity(0.1)))
-                            .frame(height: max(6, 80 * CGFloat(d.1) / CGFloat(top)))
+                            .frame(height: 80 * CGFloat(d.1) / CGFloat(top))
                         Text(d.0).font(.caption2.weight(i == days.count - 1 ? .bold : .regular))
                             .foregroundStyle(i == days.count - 1 ? Theme.accent : Color.secondary)
                     }
