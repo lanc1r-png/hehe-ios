@@ -6884,6 +6884,7 @@ final class PlayerViewModel: ObservableObject {
     private var timeObserver: Any?
     private var observedPlayer: AVPlayer?
     private var stopped = false
+    private var loadGeneration = UUID()
 
     var usesWeb: Bool {
         guard let v = current, v.isWeb else { return false }
@@ -6891,6 +6892,9 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func load(episodeID: Int) async {
+        guard !Task.isCancelled else { return }
+        let generation = UUID()
+        loadGeneration = generation
         let prevTitle = current?.title
         isLoading = true; error = nil
         detachObserver(); player?.pause(); player = nil
@@ -6904,12 +6908,17 @@ final class PlayerViewModel: ObservableObject {
         ActivityStore.shared.episodeOpened()
         lastPosition = Settings.bool("set.resume", true) ? ProgressStore.shared.position(episodeID) : 0
         do {
-            variants = try await AnimelibAPI.shared.variants(episodeID: episodeID)
-            sourceNote = await AnimelibAPI.shared.variantNote
+            let loaded = try await AnimelibAPI.shared.variants(episodeID: episodeID)
+            let loadedNote = await AnimelibAPI.shared.variantNote
+            guard !Task.isCancelled, !stopped, loadGeneration == generation else { return }
+            variants = loaded
+            sourceNote = loadedNote
             if let first = variants.first { select(variants.first(where: { $0.title == prevTitle }) ?? first) }
         } catch {
+            guard !Task.isCancelled, !stopped, loadGeneration == generation else { return }
             self.error = error.localizedDescription
             let a = await AnimelibAPI.shared.rawText("/episodes/\(episodeID)")
+            guard !Task.isCancelled, !stopped, loadGeneration == generation else { return }
             debug = a
         }
         isLoading = false
@@ -7146,17 +7155,21 @@ final class PlayerViewModel: ObservableObject {
             let dur = p?.currentItem?.duration.seconds ?? 0
             let pos = t.seconds
             Task { @MainActor in
-                guard pos.isFinite, pos > 1 else { return }
-                self?.lastPosition = pos
+                guard let self, let p, !self.stopped, self.player === p, self.episodeID == id,
+                      pos.isFinite, pos > 1 else { return }
+                self.lastPosition = pos
                 ProgressStore.shared.update(id, position: pos, duration: dur.isFinite ? dur : 0)
-                self?.markWatched(pos)
+                self.markWatched(pos)
             }
         }
         observedPlayer = p
         if let o = endObserver { NotificationCenter.default.removeObserver(o) }
         endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.finishedPlaying() }
+            forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { [weak self, weak p] _ in
+            Task { @MainActor in
+                guard let self, let p, self.player === p, self.episodeID == id else { return }
+                self.finishedPlaying()
+            }
         }
         p.play()
     }
@@ -7193,6 +7206,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func stop() {
+        loadGeneration = UUID()
         savePosition(); stopped = true; detachObserver(); statusObs = nil; player?.pause(); player = nil
         if let o = interruptObs { NotificationCenter.default.removeObserver(o); interruptObs = nil }
         if let o = rateObs { NotificationCenter.default.removeObserver(o); rateObs = nil }
