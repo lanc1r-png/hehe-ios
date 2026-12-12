@@ -148,18 +148,18 @@ struct StatsView: View {
     private func tile(_ title: String, _ value: String, _ icon: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Image(systemName: icon).foregroundStyle(Theme.accent)
-            Text(value).font(.title2.bold())
+            Text(value).font(.title2.bold().monospacedDigit())
             Text(title).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .padding(Theme.Layout.inset)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.controlRadius))
     }
 
     var body: some View {
         let list = bars
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: Theme.Layout.section) {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
                     tile("Дней подряд", "\(streak)", "flame.fill")
                     tile("Серий досмотрено", "\(episodesFinished)", "checkmark.circle.fill")
@@ -185,7 +185,7 @@ struct StatsView: View {
                         .font(.headline.monospacedDigit())
                     Chart(list) { b in
                         BarMark(x: .value("Дата", b.label), y: .value("Количество", b.value))
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(selectedDay == nil || selectedDay == b.id ? Theme.accent : Theme.accent.opacity(0.25))
                             .accessibilityLabel(b.label)
                             .accessibilityValue("\(Int(b.value))")
                     }
@@ -195,7 +195,7 @@ struct StatsView: View {
                         })
                     }
                     .chartYScale(domain: 0...max(1, list.map { $0.value }.max() ?? 1))
-                    .frame(height: 180)
+                    .frame(height: 220)
                     Picker("День", selection: $selectedDay) {
                         Text("Выбрать день").tag(nil as String?)
                         ForEach(list) { b in
@@ -203,15 +203,20 @@ struct StatsView: View {
                         }
                     }
                     .onChange(of: period) { _ in selectedDay = nil }
+                    .onChange(of: chart) { _ in selectedDay = nil }
+                    if let day = list.first(where: { $0.id == selectedDay }) {
+                        Text("\(day.label): \(Int(day.value)) " + (chart == 0 ? "глав" : "серий"))
+                            .font(.subheadline.monospacedDigit())
+                    }
 
                 }
-                .padding(14)
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+                .padding(Theme.Layout.screen)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius))
 
                 Text("Считаются прочитанные главы, досмотренные серии и дни подряд. Время не отслеживается.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .padding(14)
+            .padding(Theme.Layout.screen)
         }
         .background(AppBackground())
         .navigationTitle("Статистика")

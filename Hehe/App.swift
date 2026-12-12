@@ -10973,10 +10973,10 @@ struct ProfileView: View {
                             VStack(spacing: 6) {
                                 Text(g.0)
                                     .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Color.primary)
                                     .lineLimit(1)
                                     .padding(.horizontal, 12).padding(.vertical, 7)
-                                    .background(Self.genrePalette[i % Self.genrePalette.count].gradient,
+                                    .background(Self.genrePalette[i % Self.genrePalette.count].opacity(0.18),
                                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 HStack(spacing: 4) {
                                     Text("\(g.1)").font(.subheadline.weight(.semibold).monospacedDigit())
@@ -11016,16 +11016,19 @@ struct ProfileView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 ForEach(Array(days.enumerated()), id: \.offset) { i, d in
                     VStack(spacing: 6) {
-                        Text(d.1 > 0 ? "\(d.1)" : " ").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("\(d.1)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(d.1 > 0
-                                  ? AnyShapeStyle(LinearGradient(colors: [Theme.accent2, Theme.accent], startPoint: .top, endPoint: .bottom))
+                                  ? AnyShapeStyle(Theme.accent)
                                   : AnyShapeStyle(Color.primary.opacity(0.1)))
                             .frame(height: 80 * CGFloat(d.1) / CGFloat(top))
                         Text(d.0).font(.caption2.weight(i == days.count - 1 ? .bold : .regular))
                             .foregroundStyle(i == days.count - 1 ? Theme.accent : Color.secondary)
                     }
                     .frame(maxWidth: .infinity)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(d.0)
+                    .accessibilityValue(String(d.1))
                 }
             }
             .frame(height: 118, alignment: .bottom)
@@ -11096,11 +11099,11 @@ struct ProfileView: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.1))
                     Capsule().fill(LinearGradient(colors: a.colors, startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(4, g.size.width * min(max(frac, 0), 1)))
+                        .frame(width: g.size.width * min(max(frac, 0), 1))
                 }
             }
             .frame(height: 5)
-            Text(a.next.map { "до уровня \(a.level + 1): \($0) \(a.unit)" } ?? "максимальный уровень")
+            Text(a.next.map { "До уровня \(a.level + 1): \(a.value) / \($0) \(a.unit)" } ?? "Максимальный уровень")
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
         .padding(14)
@@ -11137,7 +11140,7 @@ struct ProfileView: View {
         weekCard
 
         showcaseHeader("Достижения").padding(.top, 6)
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
             ForEach(achievements(u)) { achievementCell($0) }
         }
         Color.clear.frame(height: Theme.Layout.tabEndSpacing).accessibilityHidden(true)
