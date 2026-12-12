@@ -6615,7 +6615,7 @@ struct DetailView: View {
                 TitleActionsRow(anime: vm.anime) { showComments = true }
 
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Серии").font(.title2.bold())
+                    Text("Серии").font(Theme.Typography.section).accessibilityAddTraits(.isHeader)
                     if !vm.episodes.isEmpty { Text("\(vm.episodes.count)").font(.subheadline).foregroundStyle(.secondary) }
                 }
                 if !vm.episodes.isEmpty { SearchBar(text: $episodeQuery) {} }
@@ -6636,11 +6636,11 @@ struct DetailView: View {
                                     .font(.subheadline.bold())
                                     .foregroundStyle(pr?.finished == true ? Color.secondary : Color.primary)
                                     .frame(width: 44, height: 44)
-                                    .background(pr?.finished == true ? Color.gray.opacity(0.22) : Theme.accent.opacity(0.28), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .background(Theme.chip, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text((ep.name?.isEmpty == false ? ep.name! : "Серия \(ep.number ?? "")"))
-                                        .font(.subheadline)
-                                        .lineLimit(2)
+                                        .font(Theme.Typography.title)
+                                        .lineLimit(3)
                                         .multilineTextAlignment(.leading)
                                     if let s = ep.season, s != "1" {
                                         Text("Сезон \(s)").font(.caption2).foregroundStyle(.secondary)
@@ -6659,8 +6659,8 @@ struct DetailView: View {
                                     .foregroundStyle(pr?.finished == true ? Color.gray : Theme.accent)
                             }
                             .padding(8)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 0.5))
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 0.5))
                         }
                         .buttonStyle(.pressable)
                     }
@@ -12214,9 +12214,11 @@ struct ChapterDownloadButton: View {
                 }
             }
             .font(.title3)
-            .frame(width: 34, height: 34)
+            .frame(width: Theme.Layout.touch, height: Theme.Layout.touch)
         }
         .buttonStyle(.pressable)
+        .disabled(saved)
+        .accessibilityLabel(saved ? "Глава скачана" : queued ? "Отменить загрузку" : dl.failed[chapter.id] != nil ? "Повторить загрузку" : "Скачать главу")
     }
 }
 
@@ -12457,6 +12459,7 @@ struct NovelDetailView: View {
             let n = store.downloadedCount(vm.anime.id)
             Label(n > 0 ? "Скачано: \(n)" : "Скачать", systemImage: "arrow.down.circle")
                 .font(.footnote)
+                .frame(minHeight: Theme.Layout.touch)
         }
     }
 
@@ -12497,30 +12500,33 @@ struct NovelDetailView: View {
                         .font(.footnote.bold())
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
-                        .foregroundStyle(isRead ? Color.secondary : Color.primary)
+                        .foregroundStyle(isRead && !current ? Color.secondary : Color.primary)
                         .frame(width: 46, height: 46)
-                        .background(isRead ? Color.gray.opacity(0.22) : Theme.accent.opacity(0.28), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .background(current ? Theme.accent.opacity(0.22) : Theme.chip, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(c.name.isEmpty ? "Глава \(c.number)" : c.name)
-                            .font(.subheadline)
-                            .lineLimit(2)
+                            .font(Theme.Typography.title)
+                            .lineLimit(3)
                             .multilineTextAlignment(.leading)
                         if current {
                             Text("Текущая глава" + resumePctText).font(.caption).foregroundStyle(Theme.accent)
                         }
                         if let f = dl.failed[c.id] {
                             Text(f).font(.caption2).foregroundStyle(Color.orange).lineLimit(1)
-                        } else if let dt = c.date {
-                            Text((isRead ? "Прочитано · " : "") + ChapterAge.full(dt))
-                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        } else if isRead {
-                            Text("Прочитано").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if isRead {
+                            Label("Прочитано", systemImage: "checkmark.circle.fill")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if let dt = c.date {
+                            Text(ChapterAge.full(dt)).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     .foregroundStyle(isRead ? Color.secondary : Color.primary)
                     Spacer()
-                    Image(systemName: isRead ? "checkmark.circle.fill" : "book.fill")
-                        .foregroundStyle(isRead ? Color.gray : Theme.accent)
+                    Image(systemName: current ? "book.fill" : isRead ? "checkmark.circle.fill" : "chevron.right")
+                        .foregroundStyle(current ? Theme.accent : Color.secondary)
+                        .accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
             }
@@ -12528,8 +12534,8 @@ struct NovelDetailView: View {
             ChapterDownloadButton(novel: vm.anime, chapters: vm.chapters, chapter: c)
         }
         .padding(8)
-        .background(current ? Theme.accent.opacity(0.12) : Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(current ? Theme.accent.opacity(0.5) : Color.white.opacity(0.06), lineWidth: 0.5))
+        .background(current ? Theme.accent.opacity(0.12) : Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Layout.controlRadius, style: .continuous).stroke(current ? Theme.accent.opacity(0.5) : Color.white.opacity(0.06), lineWidth: 0.5))
         .contextMenu {
             if saved {
                 Button(role: .destructive) { store.remove(novel: vm.anime.id, chapter: c.id) } label: {
@@ -12567,7 +12573,7 @@ struct NovelDetailView: View {
                 TitleActionsRow(anime: vm.anime) { showComments = true }
 
                 HStack {
-                    Text("Главы").font(.title2.bold())
+                    Text("Главы").font(Theme.Typography.section).accessibilityAddTraits(.isHeader)
                     Spacer()
                     if !vm.chapters.isEmpty { downloadMenu }
                     if vm.chapters.count > 1 {
@@ -13743,21 +13749,23 @@ struct MangaChapterPicker: View {
                 Text(e.ch.number)
                     .font(.system(size: 15, weight: .bold).monospacedDigit())
                     .minimumScaleFactor(0.6).lineLimit(1)
-                    .foregroundStyle(isCur ? Color.white : Color.primary)
+                    .foregroundStyle(isCur ? Theme.onAccent : Color.primary)
                     .frame(width: 52, height: 44)
                     .background {
                         if isCur {
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .fill(Theme.accent)
                         } else {
                             RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.08))
                         }
                     }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(e.ch.name.isEmpty ? "Глава \(e.ch.number)" : e.ch.name)
-                        .font(.system(size: 16, weight: isCur ? .semibold : .regular))
+                        .font(Theme.Typography.title)
                         .foregroundStyle(isRead && !isCur ? Color.secondary : Color.primary)
                         .lineLimit(2).multilineTextAlignment(.leading)
+                    if isCur { Text("Текущая глава").font(.caption).foregroundStyle(Theme.accent) }
+                    if isRead { Text("Прочитано").font(.caption2).foregroundStyle(.secondary) }
                     if let d = e.ch.date {
                         Text(Self.dateFmt.string(from: d)).font(.caption).foregroundStyle(.secondary)
                     }
@@ -13781,7 +13789,7 @@ struct MangaChapterPicker: View {
         VStack(spacing: 0) {
             ZStack {
                 VStack(spacing: 2) {
-                    Text("Главы").font(.headline)
+                    Text("Главы").font(.headline).accessibilityAddTraits(.isHeader)
                     Text("\(chapters.count) всего · прочитано \(chapters.filter { read.isRead(readKey, $0.id) }.count)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -13833,14 +13841,14 @@ struct MangaChapterPicker: View {
                                     .font(.footnote.weight(.bold)).foregroundStyle(.secondary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, 12).padding(.vertical, 6)
-                                    .background(.ultraThinMaterial)
+                                    .background(.regularMaterial)
                             }
                         }
                         if groups.isEmpty {
                             Text("Ничего не найдено").foregroundStyle(.secondary).padding(.top, 40)
                         }
                     }
-                    .padding(.horizontal, 10).padding(.bottom, 24)
+                    .padding(.horizontal, Theme.Layout.inset).padding(.bottom, 76)
                 }
                 .onAppear {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { proxy.scrollTo(current, anchor: .center) }
