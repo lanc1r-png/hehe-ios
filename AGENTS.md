@@ -136,3 +136,5 @@ PR #39, ветка redesign/16-final, Swift-коммит bfde7147a434ba43efb7859
 ### Build compatibility fix (2026-12-12)
 - Fixed iOS 17-only scrollClipDisabled calls in DetailView and NovelDetailView using an availability-guarded View helper; retained iOS 16 deployment target.
 - Commit: 0a59fb4. Local Xcode rebuild and visual verification pending.
+
+- Offline library QA (ae45cc4): downloaded title now opens OfflineTitleView from existing manifest, lists saved chapters, supports resume and per-chapter deletion, launches existing manga/novel readers with offlineOnly flag and no chapter API fallback. Existing files untouched. Library remains scoped to existing current store; manga/novel progress uses existing platform keys. Manga comments prefetch and SiteSync view disabled in offline mode. Build and airplane-mode QA pending; catalog/favorites offline caching not changed.
