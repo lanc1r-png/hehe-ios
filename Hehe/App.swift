@@ -6120,6 +6120,7 @@ struct CatalogView: View {
                 if vm.filter.activeCount > 0 {
                     Image(systemName: "slider.horizontal.3").font(.headline)
                         .frame(width: 44, height: 44)
+                        .foregroundStyle(Theme.onAccent)
                         .background(Theme.accent, in: Circle())
                 } else {
                     Image(systemName: "slider.horizontal.3").font(.headline)
@@ -6131,9 +6132,9 @@ struct CatalogView: View {
                     if vm.filter.activeCount > 0 {
                         Text("\(vm.filter.activeCount)")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color(uiColor: .systemBackground))
                             .padding(4)
-                            .background(Color.pink, in: Circle())
+                            .background(Color.primary, in: Circle())
                             .offset(x: 4, y: -4)
                     }
                 }
@@ -6184,7 +6185,7 @@ struct CatalogView: View {
                     }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
-                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .padding(.horizontal, Theme.Layout.inset).frame(minHeight: Theme.Layout.touch)
                     .background(Theme.chip, in: Capsule())
                 }
                 ForEach(activeItems) { it in
@@ -6198,8 +6199,8 @@ struct CatalogView: View {
                             Image(systemName: "xmark").font(.caption2.weight(.bold))
                         }
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .foregroundStyle(Theme.onAccent)
+                        .padding(.horizontal, Theme.Layout.inset).frame(minHeight: Theme.Layout.touch)
                         .background(Theme.accent, in: Capsule())
                     }
                     .buttonStyle(.pressable)
@@ -6212,6 +6213,7 @@ struct CatalogView: View {
                     }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Theme.accent)
+                    .frame(minHeight: Theme.Layout.touch)
                 }
             }
         }
@@ -6258,7 +6260,7 @@ struct CatalogView: View {
                         filterButton
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, Theme.Layout.screen)
                 .padding(.top, geo.safeAreaInsets.top + 4)
                 .padding(.bottom, 10)
 
@@ -6283,7 +6285,7 @@ struct CatalogView: View {
                             }
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, Theme.Layout.screen)
                 if vm.isLoading { ProgressView().padding() }
                 Color.clear.frame(height: Theme.Layout.tabEndSpacing).accessibilityHidden(true)
             }
@@ -6342,8 +6344,8 @@ struct AnimeCard: View {
         VStack(alignment: .leading, spacing: 8) {
             RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 520)
                 .aspectRatio(2/3, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
                 .overlay(alignment: .topTrailing) {
                     if let mark { UpdateMark(text: mark) }
                 }
@@ -6358,7 +6360,7 @@ struct AnimeCard: View {
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.primary.opacity(0.12))
-                        Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing))
+                        Capsule().fill(Theme.accent)
                             .frame(width: max(4, g.size.width * min(max(progress, 0), 1)))
                     }
                 }
@@ -6368,8 +6370,8 @@ struct AnimeCard: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(anime.cardTitle)
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(2, reservesSpace: true)
+                    .font(Theme.Typography.title)
+                    .lineLimit(3, reservesSpace: true)
                     .multilineTextAlignment(.leading)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
