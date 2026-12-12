@@ -1453,6 +1453,14 @@ final class PlatformSwitcher: ObservableObject {
         let newHex = ud.string(forKey: "accent.hex.\(id)") ?? Self.defaultHex(id)
         Haptics.soft(0.5)
 
+        // Respect system Reduce Motion without changing the cinema transition.
+        if old != "kino", id != "kino", UIAccessibility.isReduceMotionEnabled {
+            Self.applyAccent(newHex, platform: id)
+            ud.set(id, forKey: "set.platform")
+            busy = false
+            return
+        }
+
         let window = UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         // 1. снимок экрана как он есть — системный, ровно на своё место
@@ -1631,11 +1639,15 @@ func titleURL(_ a: Anime) -> URL? {
 }
 
 struct PressableStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("set.platform") private var platform = "anime"
+
     func makeBody(configuration: Configuration) -> some View {
+        let reduced = reduceMotion && platform != "kino"
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(reduced ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
