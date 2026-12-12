@@ -602,6 +602,7 @@ struct Anime: Codable, Identifiable, Hashable {
     let type: NamedItem?
     let ageRestriction: NamedItem?
     let releaseDateString: String?
+    let isLicensed: Bool?
 
     var displayTitle: String {
         if let r = rusName, !r.isEmpty { return r }
@@ -635,11 +636,13 @@ struct Anime: Codable, Identifiable, Hashable {
         case rateAvg = "rate_avg"
         case ageRestriction
         case releaseDateString
+        case isLicensed = "is_licensed"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        isLicensed = (try? c.decode(Bool.self, forKey: .isLicensed)) ?? (try? c.decode(Int.self, forKey: .isLicensed)).map { $0 == 1 }
         name = try? c.decode(String.self, forKey: .name)
         rusName = try? c.decode(String.self, forKey: .rusName)
         engName = try? c.decode(String.self, forKey: .engName)
@@ -12520,7 +12523,11 @@ final class NovelDetailViewModel: ObservableObject {
         let site = LibSite.current
         async let d = AnimelibAPI.shared.details(slug: slug)
         async let c = NovelService.chapters(slug: slug, site: site)
-        if let full = try? await d, full.id == anime.id { anime = full }
+        var licensed = anime.isLicensed
+        if let full = try? await d, full.id == anime.id {
+            licensed = full.isLicensed ?? licensed
+            anime = full
+        }
         do {
             var list = try await c
             if list.isEmpty {
@@ -12536,8 +12543,7 @@ final class NovelDetailViewModel: ObservableObject {
                 chapters = list
                 offline = false
                 if list.isEmpty {
-                    // Known titles reported unavailable due to rights restrictions; never infer licensing from an empty list alone.
-                    rightsRemoved = site == .manga && (anime.id == 7580 || anime.rusName == "Начало после конца")
+                    rightsRemoved = site.isBook && licensed == true
                 } else {
                     OfflineStore.current.refresh(novel: anime, chapters: list)
                 }
@@ -12859,7 +12865,7 @@ struct NovelDetailView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Label("Лицензированное произведение", systemImage: "lock.shield")
                                 .font(.headline)
-                            Text("Главы удалены из источника по требованию правообладателя.")
+                            Text("Главы недоступны в источнике в связи с лицензированием произведения.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
