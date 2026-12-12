@@ -5756,6 +5756,9 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var router = AppRouter.shared
     @State private var newBadge = 0
+    @State private var showOfflineLibrary = false
+    @State private var checkedOfflineLaunch = false
+    @State private var offlineMonitor = NWPathMonitor()
     @State private var showFound = false
     @State private var showDone = false
     @State private var foundText = ""
@@ -5805,6 +5808,27 @@ struct RootView: View {
                     .tag(4)
         }
         .id(platform)
+        .sheet(isPresented: $showOfflineLibrary) {
+            NavigationStack {
+                OfflineLibraryView(store: OfflineStore.manga, includeNovels: true)
+                    .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { showOfflineLibrary = false } } }
+            }
+        }
+        .onAppear {
+            guard !checkedOfflineLaunch else { return }
+            offlineMonitor.pathUpdateHandler = { path in
+                let offline = path.status != .satisfied
+                Task { @MainActor in
+                    guard !checkedOfflineLaunch else { return }
+                    checkedOfflineLaunch = true
+                    offlineMonitor.cancel()
+                    if offline && (!OfflineStore.manga.allEntries.isEmpty || !OfflineStore.shared.allEntries.isEmpty) {
+                        showOfflineLibrary = true
+                    }
+                }
+            }
+            offlineMonitor.start(queue: DispatchQueue(label: "hehe.offline.launch"))
+        }
         .onAppear { migrateRemovedPlatform() }
         .onChange(of: platform) { _ in migrateRemovedPlatform() }
         .modifier(TabBarMinimize(platform: platform))
@@ -12313,12 +12337,14 @@ struct ChapterDownloadButton: View {
 }
 
 struct OfflineLibraryView: View {
-    @ObservedObject private var store = OfflineStore.current
+    @ObservedObject var store: OfflineStore = OfflineStore.current
+    var includeNovels = false
+    @ObservedObject private var novels = OfflineStore.shared
     @State private var confirmAll = false
 
     var body: some View {
         List {
-            if store.allEntries.isEmpty {
+            if store.allEntries.isEmpty && (!includeNovels || novels.allEntries.isEmpty) {
                 Text("Пока ничего не скачано. Откройте тайтл и нажмите «Скачать» над списком глав.")
                     .foregroundStyle(.secondary)
                     .listRowBackground(Color.clear)
@@ -12348,13 +12374,24 @@ struct OfflineLibraryView: View {
                     }
                 }
             }
+            if includeNovels && store !== novels {
+                Section("Ранобэ") {
+                    ForEach(novels.allEntries, id: \.novel.id) { e in
+                        NavigationLink {
+                            OfflineTitleView(novel: e.novel, store: novels)
+                        } label: {
+                            Text(e.novel.displayTitle)
+                        }
+                    }
+                }
+            }
         }
         .scrollContentBackground(.hidden)
         .background(AppBackground())
         .navigationTitle("Скачанное")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !store.allEntries.isEmpty {
+            if !includeNovels && !store.allEntries.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Удалить всё", role: .destructive) { confirmAll = true }
                 }
@@ -12369,8 +12406,12 @@ struct OfflineLibraryView: View {
 struct OfflineTitleView: View {
     let novel: Anime
     @ObservedObject var store: OfflineStore
-    @State private var reader: ReaderStart?
-    @State private var readingChapters: [NovelChapter] = []
+    private struct OfflineLaunch: Identifiable {
+        let id = UUID()
+        let chapters: [NovelChapter]
+        let index: Int
+    }
+    @State private var reader: OfflineLaunch?
     private var chapters: [NovelChapter] { store.savedChapters(novel.id) }
 
     var body: some View {
@@ -12427,17 +12468,17 @@ struct OfflineTitleView: View {
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(item: $reader) { start in
             if store === OfflineStore.manga {
-                MangaReaderView(novel: novel, chapters: readingChapters, start: start.id, offlineOnly: true)
+                MangaReaderView(novel: novel, chapters: start.chapters, start: start.index, offlineOnly: true)
             } else {
-                NovelReaderView(novel: novel, chapters: readingChapters, start: start.id, offlineOnly: true)
+                NovelReaderView(novel: novel, chapters: start.chapters, start: start.index, offlineOnly: true)
             }
         }
     }
 
     private func open(_ index: Int) {
-        readingChapters = chapters
-        guard readingChapters.indices.contains(index) else { return }
-        reader = ReaderStart(id: index)
+        let snapshot = chapters
+        guard snapshot.indices.contains(index) else { return }
+        reader = OfflineLaunch(chapters: snapshot, index: index)
     }
 }
 
@@ -14843,7 +14884,7 @@ struct MangaReaderView: View {
     }
 
     private func load() async {
-        guard let ch = chapter else { return }
+        guard let ch = chapter else { loading = false; error = "Нет доступных глав."; return }
         let slug = novel.slugUrl ?? ""
         preloadTask?.cancel()
         loading = true
