@@ -5190,31 +5190,28 @@ struct TodayHero: View {
         ZStack {
             BlurredCover(url: anime.posterURL ?? anime.imageURL, radius: 30, scale: 1.5)
             if dark {
-                LinearGradient(colors: [c.opacity(0.55), c.opacity(0.8)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                LinearGradient(colors: [c.opacity(0.24), c.opacity(0.38)], startPoint: .topLeading, endPoint: .bottomTrailing)
                     .allowsHitTesting(false)
-                LinearGradient(colors: [.black.opacity(0), .black.opacity(0.35)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [.black.opacity(0.48), .black.opacity(0.72)], startPoint: .top, endPoint: .bottom)
                     .allowsHitTesting(false)
             } else {
                 LinearGradient(colors: [pastel.opacity(0.86), pastel.opacity(0.94)], startPoint: .topLeading, endPoint: .bottomTrailing)
                     .allowsHitTesting(false)
             }
-            HStack(spacing: 16) {
+            HStack(spacing: Theme.Layout.screen) {
                 // обложка целиком, без обрезки
                 RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 600)
                     .frame(width: 108, height: 162)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 0.6))
-                    .shadow(color: .black.opacity(0.5), radius: 12, y: 6)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 0.6))
+                    .shadow(color: .black.opacity(0.2), radius: 5, y: 2)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 5) {
                         Image(systemName: "sparkles")
                         Text("ВЫБОР ДНЯ").tracking(1.2)
                     }
                     .font(.caption2.weight(.heavy))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing),
-                                in: Capsule())
+                    .foregroundStyle(fg.opacity(0.85))
                     Text(anime.cardTitle)
                         .font(.title3.weight(.bold))
                         .foregroundStyle(fg)
@@ -5241,23 +5238,23 @@ struct TodayHero: View {
                         Text(LibSite.current.isBook ? "Читать" : "Смотреть")
                     }
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18).padding(.vertical, 9)
-                    .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing), in: Capsule())
+                    .foregroundStyle(Theme.onAccent)
+                    .padding(.horizontal, 18).frame(minHeight: Theme.Layout.touch)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.Layout.controlRadius))
                     
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 162)
+                .frame(minHeight: 162)
             }
             .padding(14)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 190)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.6))
+        .frame(minHeight: 190)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.6))
         .shadow(color: c.opacity(dark ? 0.15 : 0.08), radius: 8, y: 4)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Theme.Layout.screen)
         .task(id: anime.id) {
             async let t = CoverTint.color(anime.posterURL ?? anime.imageURL)
             await fresh.load(anime)
@@ -5291,7 +5288,7 @@ struct ContinueHero: View {
         HStack(spacing: 14) {
             RemoteImage(url: item.anime.posterURL ?? item.anime.imageURL, maxPixel: 480)
                 .frame(width: 68, height: 102)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.coverRadius, style: .continuous))
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
             VStack(alignment: .leading, spacing: 8) {
                 Text(item.anime.displayTitle)
@@ -5311,20 +5308,22 @@ struct ContinueHero: View {
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.primary.opacity(0.12))
                                 Capsule()
-                                    .fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing))
+                                    .fill(Theme.accent)
                                     .frame(width: max(4, g.size.width * frac))
                             }
                         }
                         .frame(height: 4)
+                        .accessibilityLabel("Прогресс")
+                        .accessibilityValue(progressText ?? "")
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: book ? "book.fill" : "play.fill")
                 .font(.headline.weight(.bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.onAccent)
                 .frame(width: 46, height: 46)
-                .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
+                .background(Theme.accent, in: Circle())
                 .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 0.8))
         }
         .padding(12)
@@ -5336,17 +5335,17 @@ struct ContinueHero: View {
                 BlurredCover(url: item.anime.posterURL ?? item.anime.imageURL, radius: 24, scale: 1.4)
                 // тёмная тема — затемняем обложку, светлая — осветляем: текст читается на любой картинке
                 if scheme == .dark {
-                    Color.black.opacity(0.5)
+                    Color.black.opacity(0.72)
                 } else {
                     Rectangle().fill(.ultraThinMaterial)
                     Color.white.opacity(0.45)
                     // лёгкий пастельный оттенок обложки, как у «Выбора дня»
-                    CoverTintLayer(url: item.anime.posterURL ?? item.anime.imageURL, strength: 0.6, horizontal: true)
+                    CoverTintLayer(url: item.anime.posterURL ?? item.anime.imageURL, strength: 0.22, horizontal: true)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
         }
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 0.5))
     }
 }
 
@@ -5442,7 +5441,7 @@ struct HomeView: View {
                     .buttonStyle(.pressable)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, Theme.Layout.screen)
         }
     }
     @ObservedObject private var history: HistoryStore = HistoryStore.current
@@ -5474,7 +5473,7 @@ struct HomeView: View {
                         .buttonStyle(.pressable)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, Theme.Layout.screen)
         }
     }
 
@@ -5497,7 +5496,7 @@ struct HomeView: View {
                         .buttonStyle(.pressable)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, Theme.Layout.screen)
         }
     }
 
@@ -5505,7 +5504,7 @@ struct HomeView: View {
         NavigationStack {
             Group {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: Theme.Layout.section) {
                         // заголовок и поиск как в «Каталоге»: крупно слева
                         VStack(alignment: .leading, spacing: 10) {
                             Menu {
@@ -5534,7 +5533,7 @@ struct HomeView: View {
                                 query = ""
                             }
                         }
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, Theme.Layout.screen)
                         .padding(.top, 4)
 
                         if let e = vm.error, vm.fresh.isEmpty {
@@ -5552,28 +5551,13 @@ struct HomeView: View {
                                               action: { confirmClear = true }, actionTitle: "Очистить")
                                 // все карточки одинаковые, в карусели; следующая выглядывает краешком
                                 let list = Array(history.items.prefix(12))
-                                let w = ((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds.width ?? 390) - 28
+                                let w = ((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds.width ?? 390) - 2 * Theme.Layout.screen
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     LazyHStack(spacing: 12) {
                                         ForEach(list) { h in
-                                            // крестик — на углу обложки, подальше от кнопки «Читать»
-                                            ZStack(alignment: .topLeading) {
-                                                Button { openContinue(h.anime) } label: { ContinueHero(item: h) }
-                                                    .buttonStyle(.pressable)
-                                                Button {
-                                                    Haptics.tap()
-                                                    withAnimation(.easeInOut(duration: 0.25)) { history.remove(h.anime.id) }
-                                                } label: {
-                                                    Image(systemName: "xmark")
-                                                        .font(.system(size: 11, weight: .bold))
-                                                        .foregroundStyle(.white)
-                                                        .frame(width: 24, height: 24)
-                                                        .background(Color.black.opacity(0.55), in: Circle())
-                                                        .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 0.6))
-                                                        .padding(4)
-                                                }
-                                                .buttonStyle(.plain)
-                                            }
+                                            Button { openContinue(h.anime) } label: { ContinueHero(item: h) }
+                                                .buttonStyle(.pressable)
+                                                .accessibilityAction(named: Text("Убрать из списка")) { history.remove(h.anime.id) }
                                             .frame(width: list.count == 1 ? w : w * 0.88)
                                             .transition(.opacity.combined(with: .scale(scale: 0.9)))
                                             .contextMenu {
@@ -5583,7 +5567,7 @@ struct HomeView: View {
                                             }
                                         }
                                     }
-                                    .padding(.horizontal, 14)
+                                    .padding(.horizontal, Theme.Layout.screen)
                                 }
                             }
                             .confirmationDialog("Очистить список?", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -5634,7 +5618,7 @@ struct HomeView: View {
                                     .buttonStyle(.pressable)
                                     .padding(.top, 10)
                                 }
-                                .padding(.horizontal, 14)
+                                .padding(.horizontal, Theme.Layout.screen)
                             }
                         }
 
