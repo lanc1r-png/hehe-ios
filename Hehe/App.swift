@@ -835,16 +835,24 @@ final class RateLimitState: ObservableObject {
     /// Меняется, когда пауза закончилась — по нему экраны перезагружаются
     @Published private(set) var resumed = 0
 
+    private var resumeTask: Task<Void, Never>?
+
     func pause(until d: Date) {
+        if let current = until, current >= d { return }
         until = d
-        Task { @MainActor in
-            while let u = self.until, u > Date() {
-                try? await Task.sleep(nanoseconds: 500_000_000)
+        resumeTask?.cancel()
+        resumeTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                let remaining = d.timeIntervalSinceNow
+                if remaining <= 0 { break }
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                } catch { return }
             }
-            if self.until != nil {
-                self.until = nil
-                self.resumed += 1
-            }
+            guard !Task.isCancelled, let self, self.until == d else { return }
+            self.until = nil
+            self.resumeTask = nil
+            self.resumed += 1
         }
     }
 }
