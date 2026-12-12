@@ -414,28 +414,70 @@ struct SummaryCard: View {
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxW = proposal.width ?? .infinity
-        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, width: CGFloat = 0
-        for s in subviews {
-            let sz = s.sizeThatFits(.unspecified)
-            if x + sz.width > maxW && x > 0 { y += rowH + spacing; x = 0; rowH = 0 }
-            x += sz.width + spacing
-            rowH = max(rowH, sz.height)
-            width = max(width, x - spacing)
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [[CGSize]] {
+        var result: [[CGSize]] = []
+        var row: [CGSize] = []
+        var used: CGFloat = 0
+        for view in subviews {
+            let ideal = view.sizeThatFits(.unspecified)
+            let size = ideal.width > width
+                ? view.sizeThatFits(ProposedViewSize(width: width, height: nil)) : ideal
+            if !row.isEmpty && used + spacing + size.width > width {
+                result.append(row); row = []; used = 0
+            }
+            used += (row.isEmpty ? 0 : spacing) + size.width
+            row.append(size)
         }
-        return CGSize(width: width, height: y + rowH)
+        if !row.isEmpty { result.append(row) }
+        return result
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.reduce(CGFloat(0)) { $0 + $1.sizeThatFits(.unspecified).width + spacing }
+        let lines = rows(subviews, width: width)
+        let height = lines.reduce(CGFloat(0)) { $0 + ($1.map(\.height).max() ?? 0) } + CGFloat(max(0, lines.count - 1)) * spacing
+        return CGSize(width: width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
-        for s in subviews {
-            let sz = s.sizeThatFits(.unspecified)
-            if x + sz.width > bounds.maxX && x > bounds.minX { y += rowH + spacing; x = bounds.minX; rowH = 0 }
-            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
-            x += sz.width + spacing
-            rowH = max(rowH, sz.height)
+        var y = bounds.minY
+        var index = subviews.startIndex
+        for row in rows(subviews, width: bounds.width) {
+            var x = bounds.minX
+            let height = row.map(\.height).max() ?? 0
+            for size in row {
+                subviews[index].place(at: CGPoint(x: x, y: y + (height - size.height) / 2), anchor: .topLeading, proposal: ProposedViewSize(size))
+                x += size.width + spacing
+                index = subviews.index(after: index)
+            }
+            y += height + spacing
         }
+    }
+}
+
+struct TitleBackdrop: View {
+    let url: URL?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                Theme.base
+                ZStack {
+                    BlurredCover(url: url, radius: 32)
+                    CoverTintLayer(url: url, strength: 0.45)
+                    LinearGradient(stops: [
+                        .init(color: Theme.base.opacity(scheme == .dark ? 0.22 : 0.55), location: 0),
+                        .init(color: Theme.base.opacity(scheme == .dark ? 0.42 : 0.72), location: 0.48),
+                        .init(color: Theme.base, location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+                .frame(width: geo.size.width, height: geo.size.height * 0.92)
+                .clipped()
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 
@@ -6562,14 +6604,7 @@ struct DetailView: View {
     }
 
     private var backdrop: some View {
-        ZStack {
-            Theme.base
-            BlurredCover(url: vm.anime.imageURL, radius: 16)
-                .opacity(0.52)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.42)
-            LinearGradient(colors: [.clear, Theme.base.opacity(0.65), Theme.base], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
+        TitleBackdrop(url: vm.anime.largeImageURL ?? vm.anime.posterURL ?? vm.anime.imageURL)
     }
 
     var body: some View {
@@ -12396,13 +12431,7 @@ struct NovelDetailView: View {
     }
 
     private var backdrop: some View {
-        ZStack {
-            Theme.base
-            BlurredCover(url: vm.anime.imageURL, radius: 16).opacity(0.36)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.22)
-            LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
+        TitleBackdrop(url: vm.anime.largeImageURL ?? vm.anime.posterURL ?? vm.anime.imageURL)
     }
 
     private var resumePctText: String {
