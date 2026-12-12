@@ -787,15 +787,15 @@ actor RequestGate {
     private var cooldownUntil = Date.distantPast
     private var lastBG = Date.distantPast
 
-    func acquire(background: Bool) async {
+    func acquire(background: Bool) async throws {
         if !background { fgWaiting += 1 }
         defer { if !background { fgWaiting -= 1 } }
         while true {
-            if Task.isCancelled { if background { bg += 1 } else { fg += 1 }; return }
+            try Task.checkCancellation()
             let now = Date()
             let wait = cooldownUntil.timeIntervalSince(now)
             if wait > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(min(wait, 1) * 1_000_000_000))
+                try await Task.sleep(nanoseconds: UInt64(min(wait, 1) * 1_000_000_000))
                 continue
             }
             if background {
@@ -805,7 +805,7 @@ actor RequestGate {
             } else if fg + bg < 4 {
                 fg += 1; return
             }
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            try await Task.sleep(nanoseconds: 60_000_000)
         }
     }
 
@@ -881,9 +881,10 @@ actor AnimelibAPI {
         let bg = RequestGate.background
         var attempt = 0
         while true {
-            await RequestGate.shared.acquire(background: bg)
+            try await RequestGate.shared.acquire(background: bg)
             let r: (Data, URLResponse)
             do {
+                try Task.checkCancellation()
                 r = try await session.data(for: req)
             } catch {
                 await RequestGate.shared.release(background: bg)
