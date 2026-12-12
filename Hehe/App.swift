@@ -11597,9 +11597,19 @@ enum ChapterAge {
 enum NovelService {
     static func chapters(slug: String) async throws -> [NovelChapter] {
         let data = try await AnimelibAPI.shared.rawData("/manga/\(slug)/chapters")
-        guard let root = J.obj(data) as? [String: Any],
-              let arr = root["data"] as? [[String: Any]] else { throw APIError.badURL }
-        return arr.compactMap { NovelChapter($0) }
+        let root = J.obj(data)
+        let payload = (root as? [String: Any])?["data"] ?? root
+        let nested = payload as? [String: Any]
+        guard let arr = (payload as? [[String: Any]]) ??
+                (nested?["chapters"] as? [[String: Any]]) ??
+                (nested?["data"] as? [[String: Any]]) else {
+            throw NSError(domain: "Yume.Chapters", code: 1, userInfo: [NSLocalizedDescriptionKey: "Не удалось распознать список глав. Попробуйте обновить тайтл."])
+        }
+        let chapters = arr.compactMap { NovelChapter($0) }
+        if chapters.count != arr.count {
+            throw NSError(domain: "Yume.Chapters", code: 2, userInfo: [NSLocalizedDescriptionKey: "Сервер вернул главы в неизвестном формате."])
+        }
+        return chapters
     }
 
     static func chapterPath(slug: String) -> String { "/manga/\(slug)/chapter" }
@@ -12506,9 +12516,15 @@ final class NovelDetailViewModel: ObservableObject {
         if let full = try? await d { anime = full }
         do {
             let list = try await c
-            chapters = list
-            offline = false
-            OfflineStore.current.refresh(novel: anime, chapters: list)
+            let saved = OfflineStore.current.savedChapters(anime.id)
+            if list.isEmpty && !saved.isEmpty {
+                chapters = saved
+                offline = true
+            } else {
+                chapters = list
+                offline = false
+                OfflineStore.current.refresh(novel: anime, chapters: list)
+            }
         } catch {
             let saved = OfflineStore.current.savedChapters(anime.id)
             if saved.isEmpty {
