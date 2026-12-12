@@ -1303,11 +1303,13 @@ actor AnimelibAPI {
 
     /// `site` — для фоновых задач (загрузки): запрос идёт к сайту задачи, даже если ты переключил вкладку.
     func rawData(_ path: String, query: [URLQueryItem] = [], token: String? = nil,
-                 method: String = "GET", json: [String: Any]? = nil, site: LibSite? = nil) async throws -> Data {
+                 method: String = "GET", json: [String: Any]? = nil, site: LibSite? = nil,
+                 reload: Bool = false) async throws -> Data {
         guard var comps = URLComponents(string: apiURL + path) else { throw APIError.badURL }
         if !query.isEmpty { comps.queryItems = query }
         guard let url = comps.url else { throw APIError.badURL }
         var req = URLRequest(url: url)
+        if reload { req.cachePolicy = .reloadIgnoringLocalCacheData }
         for (k, v) in headers(for: site ?? LibSite.current) { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         // у HentaiLib контент закрыт для гостей: отправляем токен вошедшего пользователя
@@ -11595,8 +11597,8 @@ enum ChapterAge {
 }
 
 enum NovelService {
-    static func chapters(slug: String) async throws -> [NovelChapter] {
-        let data = try await AnimelibAPI.shared.rawData("/manga/\(slug)/chapters")
+    static func chapters(slug: String, site: LibSite = LibSite.current, reload: Bool = false) async throws -> [NovelChapter] {
+        let data = try await AnimelibAPI.shared.rawData("/manga/\(slug)/chapters", site: site, reload: reload)
         let root = J.obj(data)
         let payload = (root as? [String: Any])?["data"] ?? root
         let nested = payload as? [String: Any]
@@ -12513,11 +12515,17 @@ final class NovelDetailViewModel: ObservableObject {
             isLoading = false
             return
         }
+        let site = LibSite.current
         async let d = AnimelibAPI.shared.details(slug: slug)
-        async let c = NovelService.chapters(slug: slug)
-        if let full = try? await d { anime = full }
+        async let c = NovelService.chapters(slug: slug, site: site)
+        if let full = try? await d, full.id == anime.id { anime = full }
         do {
-            let list = try await c
+            var list = try await c
+            if list.isEmpty {
+                let canonical = anime.slugUrl ?? slug
+                list = try await NovelService.chapters(slug: canonical, site: site, reload: true)
+            }
+            try Task.checkCancellation()
             let saved = OfflineStore.current.savedChapters(anime.id)
             if list.isEmpty && !saved.isEmpty {
                 chapters = saved
@@ -12525,7 +12533,11 @@ final class NovelDetailViewModel: ObservableObject {
             } else {
                 chapters = list
                 offline = false
-                OfflineStore.current.refresh(novel: anime, chapters: list)
+                if list.isEmpty {
+                    error = "API вернул пустой список глав после повторного запроса (ID: \(anime.id), адрес: \(anime.slugUrl ?? slug))."
+                } else {
+                    OfflineStore.current.refresh(novel: anime, chapters: list)
+                }
             }
         } catch {
             let saved = OfflineStore.current.savedChapters(anime.id)
