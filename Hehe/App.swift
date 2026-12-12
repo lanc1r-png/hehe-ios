@@ -6442,6 +6442,7 @@ final class DetailViewModel: ObservableObject {
 struct DetailView: View {
     @StateObject private var vm: DetailViewModel
     @State private var selected: EpisodeShort?
+    @State private var episodeQuery = ""
     @State private var showComments = false
     @State private var showBookmark = false
     @ObservedObject private var progress = ProgressStore.shared
@@ -6520,21 +6521,25 @@ struct DetailView: View {
                     Text("Серии").font(.title2.bold())
                     if !vm.episodes.isEmpty { Text("\(vm.episodes.count)").font(.subheadline).foregroundStyle(.secondary) }
                 }
+                if !vm.episodes.isEmpty { SearchBar(text: $episodeQuery) {} }
                 if vm.isLoading { ProgressView() }
                 if let e = vm.error { Text(e).foregroundStyle(.red).font(.footnote) }
                 if !vm.isLoading && vm.episodes.isEmpty && vm.error == nil {
                     Text("Серий пока нет").foregroundStyle(.secondary)
                 }
                 LazyVStack(spacing: 8) {
-                    ForEach(vm.episodes) { ep in
+                    ForEach(vm.episodes.filter { ep in
+                        let term = episodeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return term.isEmpty || (ep.number ?? "").localizedStandardContains(term) || (ep.name ?? "").localizedStandardContains(term)
+                    }) { ep in
                         let pr = progress.get(ep.id)
                         Button { selected = ep } label: {
                             HStack(spacing: 12) {
                                 Text(ep.number ?? "–")
                                     .font(.subheadline.bold())
-                                    .foregroundStyle(pr != nil ? Color.secondary : Color.primary)
+                                    .foregroundStyle(pr?.finished == true ? Color.secondary : Color.primary)
                                     .frame(width: 44, height: 44)
-                                    .background(pr != nil ? Color.gray.opacity(0.22) : Theme.accent.opacity(0.28), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .background(pr?.finished == true ? Color.gray.opacity(0.22) : Theme.accent.opacity(0.28), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text((ep.name?.isEmpty == false ? ep.name! : "Серия \(ep.number ?? "")"))
                                         .font(.subheadline)
@@ -6551,14 +6556,14 @@ struct DetailView: View {
                                             .foregroundStyle(.secondary)
                                     }
                                 }
-                                .foregroundStyle(pr != nil ? Color.secondary : Color.primary)
+                                .foregroundStyle(pr?.finished == true ? Color.secondary : Color.primary)
                                 Spacer()
                                 Image(systemName: (pr?.finished ?? false) ? "checkmark.circle.fill" : "play.fill")
-                                    .foregroundStyle(pr != nil ? Color.gray : Theme.accent)
+                                    .foregroundStyle(pr?.finished == true ? Color.gray : Theme.accent)
                             }
-                            .padding(10)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 0.5))
+                            .padding(8)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 0.5))
                         }
                         .buttonStyle(.pressable)
                     }
@@ -12243,6 +12248,8 @@ struct NovelDetailView: View {
     @ObservedObject private var favorites = FavoritesStore.current
     @State private var expanded = false
     @State private var reversed = false
+    @State private var chapterQuery = ""
+    @State private var collapsedVolumes: Set<String> = []
     @State private var reader: ReaderStart?
     @State private var showComments = false
     @State private var showBookmark = false
@@ -12374,6 +12381,7 @@ struct NovelDetailView: View {
         let c = vm.chapters[i]
         let isRead = read.isRead(vm.anime.readKey, c.id)
         let saved = store.isDownloaded(vm.anime.id, c.id)
+        let current = read.lastChapter(vm.anime.readKey) == c.id
         return HStack(spacing: 8) {
             Button { reader = ReaderStart(id: i) } label: {
                 HStack(spacing: 12) {
@@ -12389,10 +12397,13 @@ struct NovelDetailView: View {
                             .font(.subheadline)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
+                        if current {
+                            Text("Текущая глава" + resumePctText).font(.caption).foregroundStyle(Theme.accent)
+                        }
                         if let f = dl.failed[c.id] {
                             Text(f).font(.caption2).foregroundStyle(Color.orange).lineLimit(1)
                         } else if let dt = c.date {
-                            Text((isRead ? "Прочитано · " : "") + ChapterAge.ago(dt) + " · " + ChapterAge.full(dt))
+                            Text((isRead ? "Прочитано · " : "") + ChapterAge.full(dt))
                                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         } else if isRead {
                             Text("Прочитано").font(.caption2).foregroundStyle(.secondary)
@@ -12408,9 +12419,9 @@ struct NovelDetailView: View {
             .buttonStyle(.pressable)
             ChapterDownloadButton(novel: vm.anime, chapters: vm.chapters, chapter: c)
         }
-        .padding(10)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 0.5))
+        .padding(8)
+        .background(current ? Theme.accent.opacity(0.12) : Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(current ? Theme.accent.opacity(0.5) : Color.white.opacity(0.06), lineWidth: 0.5))
         .contextMenu {
             if saved {
                 Button(role: .destructive) { store.remove(novel: vm.anime.id, chapter: c.id) } label: {
@@ -12423,6 +12434,7 @@ struct NovelDetailView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
@@ -12458,6 +12470,22 @@ struct NovelDetailView: View {
                         .padding(.leading, 6)
                     }
                 }
+                if !vm.chapters.isEmpty {
+                    SearchBar(text: $chapterQuery) {}
+                    if read.lastChapter(vm.anime.readKey) != nil {
+                        Button {
+                            chapterQuery = ""
+                            collapsedVolumes.removeAll()
+                            let target = resumeIndex
+                            DispatchQueue.main.async {
+                                withAnimation { proxy.scrollTo(target, anchor: .center) }
+                            }
+                        } label: {
+                            Label("К текущей главе", systemImage: "arrow.down.to.line")
+                                .font(.subheadline.weight(.medium))
+                        }
+                    }
+                }
                 if let n = dl.notice {
                     Text(n).font(.footnote).foregroundStyle(Color.orange)
                 }
@@ -12473,22 +12501,37 @@ struct NovelDetailView: View {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     let groups = reversed ? Array(vm.volumeGroups.reversed()) : vm.volumeGroups
                     ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
-                        HStack {
-                            Text("Том \(g.volume)")
-                                .font(.footnote.weight(.bold))
-                                .padding(.horizontal, 12).padding(.vertical, 5)
-                                .glassCapsule()
-                            Spacer()
-                            volumeButton(g.indices)
+                        let key = String(describing: g.volume)
+                        let term = chapterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let indices = (reversed ? Array(g.indices.reversed()) : g.indices).filter { i in
+                            term.isEmpty || vm.chapters[i].number.localizedStandardContains(term) || vm.chapters[i].name.localizedStandardContains(term)
                         }
-                        .padding(.top, 12)
-                        ForEach(reversed ? Array(g.indices.reversed()) : g.indices, id: \.self) { i in
-                            row(i)
+                        if !indices.isEmpty {
+                            HStack {
+                                Button {
+                                    if collapsedVolumes.contains(key) { collapsedVolumes.remove(key) }
+                                    else { collapsedVolumes.insert(key) }
+                                } label: {
+                                    Label("Том \(g.volume)", systemImage: collapsedVolumes.contains(key) && term.isEmpty ? "chevron.right" : "chevron.down")
+                                        .font(.footnote.weight(.bold))
+                                        .padding(.horizontal, 12).padding(.vertical, 8)
+                                        .glassCapsule()
+                                }
+                                Spacer()
+                                volumeButton(g.indices)
+                            }
+                            .padding(.top, 8)
+                            if !collapsedVolumes.contains(key) || !term.isEmpty {
+                                ForEach(indices, id: \.self) { i in
+                                    row(i).id(i)
+                                }
+                            }
                         }
                     }
                 }
             }
             .padding(16)
+        }
         }
         .background(backdrop)
         .safeAreaInset(edge: .bottom) {
