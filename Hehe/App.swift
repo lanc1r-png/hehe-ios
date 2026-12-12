@@ -1870,10 +1870,11 @@ struct AnimatedRemoteImage: View {
             }
             .clipped()
             .task(id: url) {
-                guard let url else { return }
+                guard !Task.isCancelled else { return }
+                guard let url else { image = nil; return }
                 if let c = AnimatedLoader.cached(url, maxPixel) { image = c; return }
                 image = nil
-                if let img = await AnimatedLoader.load(url, maxPixel: maxPixel, referer: LibSite.current.referer) {
+                if let img = await AnimatedLoader.load(url, maxPixel: maxPixel, referer: LibSite.current.referer), !Task.isCancelled {
                     withAnimation(.easeOut(duration: 0.25)) { image = img }
                 }
             }
@@ -1901,16 +1902,20 @@ struct RemoteImage: View {
     }
 
     private func load() async {
-        guard let url else { failed = true; return }
+        guard !Task.isCancelled else { return }
+        guard let url else { image = nil; failed = true; return }
         if url.isFileURL {
             // Скачанная обложка: читаем и уменьшаем в фоне, а не целиком на главном потоке.
             let key = ImageCache.key(url, maxPixel)
-            if let cached = ImageCache.shared.object(forKey: key) { image = cached; return }
+            if let cached = ImageCache.shared.object(forKey: key) { image = cached; failed = false; return }
+            image = nil
+            failed = false
             let px = maxPixel
             let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
                 guard let d = try? Data(contentsOf: url) else { return nil }
                 return ImageLoader.downsample(d, maxPixel: px)
             }.value
+            guard !Task.isCancelled else { return }
             if let img { ImageCache.store(img, key); image = img } else { failed = true }
             return
         }
@@ -1920,6 +1925,7 @@ struct RemoteImage: View {
         failed = false
         if let img = await ImageLoader.shared.image(url, referer: LibSite.current.referer, maxPixel: maxPixel) {
             ImageCache.store(img, key)
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.25)) { image = img }
         } else if !Task.isCancelled {
             failed = true
