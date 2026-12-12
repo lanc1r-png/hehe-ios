@@ -3034,7 +3034,7 @@ struct FavoritesView: View {
                         }
                     }
                     .padding(.horizontal, 14)
-                    Color.clear.frame(height: 110)
+                    Color.clear.frame(height: 24)
                 }
                 .padding(.top, 6)
             }
@@ -5498,7 +5498,7 @@ struct HomeView: View {
                         }
 
                         if vm.isLoading && vm.fresh.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
-                        Color.clear.frame(height: 120)
+                        Color.clear.frame(height: 24)
                     }
                     .padding(.top, 6)
                 }
@@ -5537,11 +5537,13 @@ struct HomeView: View {
     }
 }
 
-/// На iOS 26 таб-бар сворачивается в компактную капсулу при прокрутке вниз.
+/// В основных разделах панель остаётся доступной; кино сохраняет прежнее поведение.
 struct TabBarMinimize: ViewModifier {
+    let platform: String
+
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.tabBarMinimizeBehavior(.onScrollDown)
+            content.tabBarMinimizeBehavior(platform == "kino" ? .onScrollDown : .never)
         } else {
             content
         }
@@ -5612,7 +5614,7 @@ struct RootView: View {
             }
         }
         .id(platform == "kino" ? accentHex + platform : platform)
-        .modifier(TabBarMinimize())
+        .modifier(TabBarMinimize(platform: platform))
         .overlay(alignment: .top) { RateLimitBanner() }
         .transition(.opacity)
         .tint(Color(hex: accentHex))
@@ -6465,7 +6467,8 @@ struct DetailView: View {
         .background(backdrop)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .navigationDestination(for: AuthorRef.self) { AuthorView(author: $0) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -12390,7 +12393,8 @@ struct NovelDetailView: View {
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .navigationDestination(for: AuthorRef.self) { AuthorView(author: $0) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
