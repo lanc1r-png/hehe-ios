@@ -305,6 +305,7 @@ struct TitleHero: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity)
@@ -413,28 +414,66 @@ struct SummaryCard: View {
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxW = proposal.width ?? .infinity
-        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, width: CGFloat = 0
-        for s in subviews {
-            let sz = s.sizeThatFits(.unspecified)
-            if x + sz.width > maxW && x > 0 { y += rowH + spacing; x = 0; rowH = 0 }
-            x += sz.width + spacing
-            rowH = max(rowH, sz.height)
-            width = max(width, x - spacing)
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [[CGSize]] {
+        var result: [[CGSize]] = []
+        var row: [CGSize] = []
+        var used: CGFloat = 0
+        for view in subviews {
+            let ideal = view.sizeThatFits(.unspecified)
+            let size = ideal.width > width
+                ? view.sizeThatFits(ProposedViewSize(width: width, height: nil)) : ideal
+            if !row.isEmpty && used + spacing + size.width > width {
+                result.append(row); row = []; used = 0
+            }
+            used += (row.isEmpty ? 0 : spacing) + size.width
+            row.append(size)
         }
-        return CGSize(width: width, height: y + rowH)
+        if !row.isEmpty { result.append(row) }
+        return result
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.reduce(CGFloat(0)) { $0 + $1.sizeThatFits(.unspecified).width + spacing }
+        let lines = rows(subviews, width: width)
+        let height = lines.reduce(CGFloat(0)) { $0 + ($1.map(\.height).max() ?? 0) } + CGFloat(max(0, lines.count - 1)) * spacing
+        return CGSize(width: width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
-        for s in subviews {
-            let sz = s.sizeThatFits(.unspecified)
-            if x + sz.width > bounds.maxX && x > bounds.minX { y += rowH + spacing; x = bounds.minX; rowH = 0 }
-            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
-            x += sz.width + spacing
-            rowH = max(rowH, sz.height)
+        var y = bounds.minY
+        var index = subviews.startIndex
+        for row in rows(subviews, width: bounds.width) {
+            var x = bounds.minX
+            let height = row.map(\.height).max() ?? 0
+            for size in row {
+                subviews[index].place(at: CGPoint(x: x, y: y + (height - size.height) / 2), anchor: .topLeading, proposal: ProposedViewSize(size))
+                x += size.width + spacing
+                index = subviews.index(after: index)
+            }
+            y += height + spacing
         }
+    }
+}
+
+struct TitleBackdrop: View {
+    let url: URL?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZStack {
+            Theme.base
+            BlurredCover(url: url, radius: 32)
+            CoverTintLayer(url: url, strength: 0.38)
+            LinearGradient(stops: [
+                .init(color: Theme.base.opacity(scheme == .dark ? 0.30 : 0.65), location: 0),
+                .init(color: Theme.base.opacity(scheme == .dark ? 0.48 : 0.78), location: 0.40),
+                .init(color: Theme.base, location: 0.94),
+                .init(color: Theme.base, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+        }
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -563,6 +602,7 @@ struct Anime: Codable, Identifiable, Hashable {
     let type: NamedItem?
     let ageRestriction: NamedItem?
     let releaseDateString: String?
+    let isLicensed: Bool?
 
     var displayTitle: String {
         if let r = rusName, !r.isEmpty { return r }
@@ -596,11 +636,13 @@ struct Anime: Codable, Identifiable, Hashable {
         case rateAvg = "rate_avg"
         case ageRestriction
         case releaseDateString
+        case isLicensed = "is_licensed"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        isLicensed = (try? c.decode(Bool.self, forKey: .isLicensed)) ?? (try? c.decode(Int.self, forKey: .isLicensed)).map { $0 == 1 }
         name = try? c.decode(String.self, forKey: .name)
         rusName = try? c.decode(String.self, forKey: .rusName)
         engName = try? c.decode(String.self, forKey: .engName)
@@ -1264,11 +1306,13 @@ actor AnimelibAPI {
 
     /// `site` — для фоновых задач (загрузки): запрос идёт к сайту задачи, даже если ты переключил вкладку.
     func rawData(_ path: String, query: [URLQueryItem] = [], token: String? = nil,
-                 method: String = "GET", json: [String: Any]? = nil, site: LibSite? = nil) async throws -> Data {
+                 method: String = "GET", json: [String: Any]? = nil, site: LibSite? = nil,
+                 reload: Bool = false) async throws -> Data {
         guard var comps = URLComponents(string: apiURL + path) else { throw APIError.badURL }
         if !query.isEmpty { comps.queryItems = query }
         guard let url = comps.url else { throw APIError.badURL }
         var req = URLRequest(url: url)
+        if reload { req.cachePolicy = .reloadIgnoringLocalCacheData }
         for (k, v) in headers(for: site ?? LibSite.current) { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         // у HentaiLib контент закрыт для гостей: отправляем токен вошедшего пользователя
@@ -1475,7 +1519,6 @@ final class PlatformSwitcher: ObservableObject {
         case "ranobe": return "5BD16A"
         case "manga": return "4F9DFF"
         case "hentai": return "FF6FA8"
-        case "kino": return "FF9F43"
         default: return Theme.defaultAccentHex
         }
     }
@@ -1499,8 +1542,8 @@ final class PlatformSwitcher: ObservableObject {
         let newHex = ud.string(forKey: "accent.hex.\(id)") ?? Self.defaultHex(id)
         Haptics.soft(0.5)
 
-        // Respect system Reduce Motion without changing the cinema transition.
-        if old != "kino", id != "kino", UIAccessibility.isReduceMotionEnabled {
+        // Respect system Reduce Motion.
+        if UIAccessibility.isReduceMotionEnabled {
             Self.applyAccent(newHex, platform: id)
             ud.set(id, forKey: "set.platform")
             busy = false
@@ -1656,13 +1699,6 @@ struct LivePlatformIcon: View {
                 .rotationEffect(.degrees(flicker ? 6 : -4), anchor: .bottom)
                 .scaleEffect(play ? 1 : 0.3, anchor: .bottom)
                 .animation(.spring(response: 0.3, dampingFraction: 0.45), value: play)
-        case "kino":
-            // плёнка въезжает с поворотом
-            Image(systemName: icon).font(.system(size: 40, weight: .semibold)).foregroundStyle(.white)
-                .rotationEffect(.degrees(play ? 0 : -90))
-                .offset(x: play ? 0 : -40)
-                .opacity(play ? 1 : 0)
-                .animation(.spring(response: 0.36, dampingFraction: 0.62), value: play)
         default:
             // ▶ «нажимается»
             Image(systemName: icon).font(.system(size: 42, weight: .semibold)).foregroundStyle(.white)
@@ -1686,12 +1722,10 @@ func titleURL(_ a: Anime) -> URL? {
 
 struct PressableStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("set.platform") private var platform = "anime"
-
     func makeBody(configuration: Configuration) -> some View {
-        let reduced = reduceMotion && platform != "kino"
+        let reduced = reduceMotion
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduced ? (platform == "kino" ? 0.97 : 0.98) : 1)
+            .scaleEffect(configuration.isPressed && !reduced ? 0.98 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(reduced ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
@@ -3064,8 +3098,9 @@ struct FavoritesView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(anime.displayTitle).font(Theme.Typography.title)
                             .foregroundStyle(.primary).lineLimit(3)
-                        Text(cardSubtitle(anime) ?? "Нет локального прогресса")
-                            .font(.caption).foregroundStyle(.secondary)
+                        if let subtitle = cardSubtitle(anime), !subtitle.isEmpty {
+                            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                        }
                         if let progress = cardProgress(anime) {
                             ProgressView(value: progress).tint(Theme.accent)
                                 .accessibilityLabel("Локальный прогресс")
@@ -3156,7 +3191,7 @@ struct FavoritesView: View {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(visible) { anime in
                             FavCard(anime: anime, status: meta.status(anime), book: book, newCount: meta.newCount(anime),
-                                    subtitle: cardSubtitle(anime) ?? "Нет локального прогресса", progress: cardProgress(anime),
+                                    subtitle: cardSubtitle(anime), progress: cardProgress(anime),
                                     muted: filter != nil && filter == meta.status(anime),
                                     canContinue: history.items.contains { $0.anime.id == anime.id },
                                     onStatus: { st in
@@ -3668,7 +3703,7 @@ struct SiteLogView: View {
 
 /// Журнал запросов для любого сайта: адресная строка, назад/вперёд, все запросы, iframe-ы плееров и видео
 struct AnySiteLogView: View {
-    @AppStorage("sitelog.lastURL") private var lastURL = "https://kinomig.tv/"
+    @AppStorage("sitelog.lastURL") private var lastURL = "https://animelib.org/"
     @StateObject private var log = SiteLog()
     @StateObject private var box = WebBox()
     @State private var address = ""
@@ -3861,8 +3896,7 @@ struct SettingsView: View {
         ("anime", "Аниме", "AnimeLib", true),
         ("ranobe", "Ранобэ", "RanobeLib", true),
         ("manga", "Манга", "MangaLib", true),
-        ("hentai", "Хентай", "HentaiLib", true),
-        ("kino", "Кино", "Kinomig", true)
+        ("hentai", "Хентай", "HentaiLib", true)
     ]
 
     private func platformIcon(_ id: String) -> String {
@@ -3870,7 +3904,6 @@ struct SettingsView: View {
         case "ranobe": return "text.book.closed.fill"
         case "manga": return "books.vertical.fill"
         case "hentai": return "flame.fill"
-        case "kino": return "film.stack.fill"
         default: return "play.rectangle.fill"
         }
     }
@@ -3880,7 +3913,6 @@ struct SettingsView: View {
         case "ranobe": return "Читалка с темами и шрифтами, главы без сети"
         case "manga": return "Страницы или лента, комментарии к главам"
         case "hentai": return "18+, отдельные избранное и история"
-        case "kino": return "Фильмы и сериалы с kinomig.tv, родной плеер"
         default: return "Плеер с озвучкой и субтитрами, автопереход"
         }
     }
@@ -4005,9 +4037,9 @@ struct SettingsView: View {
     /// Короткое название в одну строку и, если нужно, серая подпись под ним
     private func rowText(_ title: String, _ subtitle: String?, tint: Color = .primary) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.body).foregroundStyle(tint).lineLimit(platform == "kino" ? 1 : nil).fixedSize(horizontal: false, vertical: platform != "kino")
+            Text(title).font(.body).foregroundStyle(tint).fixedSize(horizontal: false, vertical: true)
             if let subtitle {
-                Text(subtitle.noHyphens).font(.footnote).foregroundStyle(.secondary).lineLimit(platform == "kino" ? 2 : nil)
+                Text(subtitle.noHyphens).font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -4102,7 +4134,7 @@ struct SettingsView: View {
 
     private var platformSwitch: some View {
         VStack(spacing: 8) {
-            let layout = dynamicTypeSize.isAccessibilitySize && platform != "kino" ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
             layout {
                 ForEach(platforms, id: \.0) { pl in
                     let on = platform == pl.0
@@ -4128,7 +4160,7 @@ struct SettingsView: View {
             .overlay(RoundedRectangle(cornerRadius: 27, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
             Text(platformHint.noHyphens)
                 .font(.caption).foregroundStyle(.secondary)
-                .lineLimit(platform == "kino" ? 1 : nil)
+                
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 18)
         }
@@ -4156,7 +4188,7 @@ struct SettingsView: View {
             }
             .padding(.vertical, 14)
             rowDivider
-            if platform != "kino" {
+            Group {
                 HStack {
                     Text("Цвет раздела: " + LibSite.current.title).font(.subheadline.weight(.semibold))
                     Spacer()
@@ -4182,22 +4214,19 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                         .onTapGesture {
                             Haptics.select()
-                            if platform == "kino" { accentHex = p.1 }
-                            else { PlatformSwitcher.applyAccent(p.1, platform: platform) }
+                            PlatformSwitcher.applyAccent(p.1, platform: platform)
                         }
                         .accessibilityLabel(p.0)
                         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
                         .accessibilityAction {
-                            if platform == "kino" { accentHex = p.1 }
-                            else { PlatformSwitcher.applyAccent(p.1, platform: platform) }
+                            PlatformSwitcher.applyAccent(p.1, platform: platform)
                         }
                 }
                 ColorPicker("Свой цвет", selection: $custom, supportsOpacity: false)
                     .labelsHidden()
                     .frame(maxWidth: .infinity)
                     .onChange(of: custom) { c in
-                        if platform == "kino" { accentHex = c.hexString }
-                        else { PlatformSwitcher.applyAccent(c.hexString, platform: platform) }
+                        PlatformSwitcher.applyAccent(c.hexString, platform: platform)
                     }
             }
             .padding(.vertical, 14)
@@ -4293,15 +4322,8 @@ struct SettingsView: View {
         section("Данные", tint: SettingsTint.data, footer: info) {
             HStack(spacing: 12) {
                 iconBadge("photo.stack.fill")
-                if platform == "kino" {
-                    rowText("Кэш картинок", "обложки и просмотренные страницы")
-                } else {
-                    rowText("Кэш картинок", fmtBytes(imageCacheBytes) + " · обложки и страницы")
-                }
+                rowText("Кэш картинок", fmtBytes(imageCacheBytes) + " · обложки и страницы")
                 Spacer(minLength: 8)
-                if platform == "kino" {
-                    Text(fmtBytes(imageCacheBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                }
                 Button("Очистить") {
                     Haptics.tap()
                     ImageLoader.clearAllCaches()
@@ -4450,7 +4472,7 @@ struct SettingsView: View {
 
     private var versionFooter: some View {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
-        let host = platform == "kino" ? "kinomig.tv" : (URL(string: LibSite.current.origin)?.host ?? "animelib.org")
+        let host = URL(string: LibSite.current.origin)?.host ?? "animelib.org"
         return VStack(spacing: 2) {
             Text("Yume \(v)").font(.footnote.weight(.semibold))
             Text("Данные: \(host) · неофициальное приложение")
@@ -4473,36 +4495,6 @@ struct SettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, -4)
                         .padding(.bottom, -10)
-                    if platform == "kino" {
-                        backupWarning
-                        hero
-                        if platform != "kino" { groupTitle("Платформа и оформление") }
-                        platformSwitch
-                        appearanceBlock
-                        if platform != "kino" { groupTitle("Чтение и просмотр") }
-                        feelBlock
-                        if platform == "ranobe" { ranobeBlock }
-                        if platform == "manga" || platform == "hentai" { mangaBlock }
-                        // каждый раздел — только там, где он работает
-                        if platform == "anime" || platform == "kino" { playbackBlock } else { downloadsBlock }
-                        if platform != "kino" { groupTitle("Память и данные") }
-                        dataBlock
-                        backupBlock
-                        if platform != "kino" { groupTitle("Личный профиль") }
-                        profileLookBlock
-                        if platform == "kino" {
-                            devBlock
-                        } else {
-                            DisclosureGroup("Для разработчика", isExpanded: $showDeveloper) {
-                                devBlock
-                            }
-                            .padding(16)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
-                            groupTitle("Управление аккаунтом и сброс")
-                        }
-                        resetBlock
-                        accountBlock
-                        } else {
                         hero
                         groupTitle("Платформа и оформление")
                         platformSwitch
@@ -4527,11 +4519,10 @@ struct SettingsView: View {
                         }
                         .padding(Theme.Layout.screen)
                         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius))
-                    }
                     versionFooter
                 }
                 .padding(14)
-                .padding(.bottom, platform == "kino" ? 90 : Theme.Layout.tabEndSpacing)
+                .padding(.bottom, Theme.Layout.tabEndSpacing)
             }
             .statusBarBlur()
             .background(AppBackground())
@@ -5738,13 +5729,13 @@ struct HomeView: View {
     }
 }
 
-/// В основных разделах панель остаётся доступной; кино сохраняет прежнее поведение.
+/// Панель остаётся доступной во всех разделах.
 struct TabBarMinimize: ViewModifier {
     let platform: String
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.tabBarMinimizeBehavior(platform == "kino" ? .onScrollDown : .never)
+            content.tabBarMinimizeBehavior(.never)
         } else {
             content
         }
@@ -5757,13 +5748,9 @@ struct ReadableTabBar: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if platform == "kino" {
-            content
-        } else {
-            content
-                .toolbarBackground(.regularMaterial, for: .tabBar)
-                .toolbarBackground(.visible, for: .tabBar)
-        }
+        content
+            .toolbarBackground(.regularMaterial, for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
     }
 }
 
@@ -5774,9 +5761,20 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var router = AppRouter.shared
     @State private var newBadge = 0
+    @State private var showOfflineLibrary = false
+    @State private var checkedOfflineLaunch = false
+    @State private var offlineMonitor = NWPathMonitor()
     @State private var showFound = false
     @State private var showDone = false
     @State private var foundText = ""
+
+    private func migrateRemovedPlatform() {
+        guard platform == "kino" else { return }
+        let hex = UserDefaults.standard.string(forKey: "accent.hex.anime") ?? PlatformSwitcher.defaultHex("anime")
+        PlatformSwitcher.applyAccent(hex, platform: "anime")
+        platform = "anime"
+        router.tab = 0
+    }
 
     private func applyFound() {
         let r = BackupManager.readAppFolderCopy()
@@ -5797,21 +5795,6 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $router.tab) {
-            if platform == "kino" {
-                // Кино (kinomig.tv): свои экраны, без профиля — у сайта нет аккаунта
-                KinoHomeView()
-                    .tabItem { Label("Главная", systemImage: "house.fill") }
-                    .tag(0)
-                KinoCatalogView()
-                    .tabItem { Label("Каталог", systemImage: "square.grid.2x2") }
-                    .tag(1)
-                KinoFavoritesView()
-                    .tabItem { Label("Избранное", systemImage: "heart") }
-                    .tag(2)
-                SettingsView()
-                    .tabItem { Label("Настройки", systemImage: "gearshape") }
-                    .tag(4)
-            } else {
                 HomeView()
                     .tabItem { Label("Главная", systemImage: "house.fill") }
                     .tag(0)
@@ -5828,9 +5811,31 @@ struct RootView: View {
                 SettingsView()
                     .tabItem { Label("Настройки", systemImage: "gearshape") }
                     .tag(4)
+        }
+        .id(platform)
+        .sheet(isPresented: $showOfflineLibrary) {
+            NavigationStack {
+                OfflineLibraryView(store: OfflineStore.manga, includeNovels: true)
+                    .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { showOfflineLibrary = false } } }
             }
         }
-        .id(platform == "kino" ? accentHex + platform : platform)
+        .onAppear {
+            guard !checkedOfflineLaunch else { return }
+            offlineMonitor.pathUpdateHandler = { path in
+                let offline = path.status != .satisfied
+                Task { @MainActor in
+                    guard !checkedOfflineLaunch else { return }
+                    checkedOfflineLaunch = true
+                    offlineMonitor.cancel()
+                    if offline && (!OfflineStore.manga.allEntries.isEmpty || !OfflineStore.shared.allEntries.isEmpty) {
+                        showOfflineLibrary = true
+                    }
+                }
+            }
+            offlineMonitor.start(queue: DispatchQueue(label: "hehe.offline.launch"))
+        }
+        .onAppear { migrateRemovedPlatform() }
+        .onChange(of: platform) { _ in migrateRemovedPlatform() }
         .modifier(TabBarMinimize(platform: platform))
         .modifier(ReadableTabBar(platform: platform))
         .overlay(alignment: .top) { RateLimitBanner() }
@@ -6624,14 +6629,7 @@ struct DetailView: View {
     }
 
     private var backdrop: some View {
-        ZStack {
-            Theme.base
-            BlurredCover(url: vm.anime.imageURL, radius: 16)
-                .opacity(0.36)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.22)
-            LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
+        TitleBackdrop(url: vm.anime.largeImageURL ?? vm.anime.posterURL ?? vm.anime.imageURL)
     }
 
     var body: some View {
@@ -6640,6 +6638,15 @@ struct DetailView: View {
                 TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
                           pills: animePills)
+                    .background {
+                        GeometryReader { geometry in
+                            let topExtension: CGFloat = 180
+                            backdrop
+                                .frame(width: geometry.size.width + 32,
+                                       height: geometry.size.height + topExtension)
+                                .offset(x: -16, y: -topExtension)
+                        }
+                    }
 
                 if !vm.episodes.isEmpty {
                     PrimaryActionButton(icon: "play.fill", title: continueTitle) { openContinue() }
@@ -6707,11 +6714,12 @@ struct DetailView: View {
             }
             .padding(16)
         }
-        .background(backdrop)
+        .yumeCompatibleScrollClipDisabled()
+        .background(Theme.base.ignoresSafeArea())
         .navigationTitle(vm.anime.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.automatic, for: .navigationBar)
         .navigationDestination(for: AuthorRef.self) { AuthorView(author: $0) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -7531,14 +7539,17 @@ struct PlayerScreen: View {
         current = ep
     }
 
-    private func pill(_ text: String) -> some View {
+    private func pill(_ text: String, caption: String) -> some View {
         HStack(spacing: 6) {
-            Text(text).font(.subheadline.weight(.medium)).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(caption).font(.caption2).foregroundStyle(.secondary)
+                Text(text).font(.subheadline.weight(.medium)).lineLimit(2)
+            }
             Spacer(minLength: 0)
             Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(.secondary)
         }
         .foregroundStyle(.primary)
-        .padding(.horizontal, Theme.Layout.inset).frame(minHeight: Theme.Layout.touch)
+        .padding(.horizontal, Theme.Layout.inset).padding(.vertical, 5).frame(minHeight: Theme.Layout.touch)
         .background(.regularMaterial, in: Capsule())
     }
 
@@ -7565,9 +7576,8 @@ struct PlayerScreen: View {
     }
 
     private var controls: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 8) {
         HStack(spacing: 8) {
-            arrow("chevron.left", prevEpisode)
             Menu {
                 ForEach(sourceNames, id: \.self) { n in
                     Section(n) {
@@ -7587,7 +7597,7 @@ struct PlayerScreen: View {
                     Link(destination: v.url) { Label("Открыть в Safari", systemImage: "safari") }
                 }
             } label: {
-                pill(vm.current?.title ?? (vm.isLoading ? "Загрузка…" : "Озвучка"))
+                pill(vm.current?.title ?? (vm.isLoading ? "Загрузка…" : "Не выбрана"), caption: "Озвучка")
             }
             .accessibilityLabel("Озвучка")
             .accessibilityValue(vm.current?.title ?? "Не выбрана")
@@ -7601,12 +7611,19 @@ struct PlayerScreen: View {
                         }
                     }
                 } label: {
-                    pill(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Качество")
+                    pill(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Авто", caption: "Качество")
                         .frame(maxWidth: 110)
                 }
                 .accessibilityLabel("Качество видео")
                 .accessibilityValue(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Авто")
             }
+        }
+        HStack {
+            arrow("chevron.left", prevEpisode)
+            Spacer(minLength: 8)
+            Text(current.title).font(.footnote.weight(.semibold))
+                .multilineTextAlignment(.center).lineLimit(2)
+            Spacer(minLength: 8)
             arrow("chevron.right", nextEpisode)
         }
         if !vm.sourceNote.isEmpty {
@@ -7680,12 +7697,18 @@ struct PlayerScreen: View {
                     .padding(.bottom, 20)
                 }
             }
-            .background(AppBackground())
-            .navigationTitle(current.title)
+            .background {
+                ZStack {
+                    AppBackground()
+                    CoverTintLayer(url: anime?.posterURL ?? anime?.imageURL, strength: 0.28)
+                }.ignoresSafeArea()
+            }
+            .navigationTitle(animeTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Закрыть") { vm.stop(); dismiss() }
+                    Button { vm.stop(); dismiss() } label: { Image(systemName: "xmark").font(.headline) }
+                        .accessibilityLabel("Закрыть")
                 }
             }
         }
@@ -8188,7 +8211,7 @@ struct CommentRow: View {
                     }
                     Text(c.text)
                         .font(.body)
-                        .lineSpacing(3)
+                        .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                     FlowLayout(spacing: 10) {
                         Button {
@@ -8242,7 +8265,7 @@ struct CommentRow: View {
                 .padding(.leading, depth < 2 ? 18 : 0)
             }
         }
-        .padding(.vertical, Theme.Layout.gap)
+        .padding(.vertical, 8)
         .padding(.horizontal, Theme.Layout.inset)
         .overlay(alignment: .bottom) { Divider().padding(.leading, depth == 0 ? 48 : 0) }
     }
@@ -8427,7 +8450,7 @@ struct CommentsView: View {
 }
 
 // MARK: - Вход через сайт и профиль
-struct ProfileUser {
+struct ProfileUser: Codable {
     let id: Int
     let username: String
     let avatar: URL?
@@ -8445,13 +8468,30 @@ final class AuthStore: ObservableObject {
     @Published var user: ProfileUser?
     @Published var error: String?
     @Published var coverDebug = ""
+    @Published private(set) var showingSavedProfile = false
+    private let snapshotKey = "profile.user.snapshot.v1"
+
+    private func saveSnapshot() {
+        guard let user, let data = try? JSONEncoder().encode(user) else { return }
+        UserDefaults.standard.set(data, forKey: snapshotKey)
+    }
 
     init() {
         token = Keychain.get("lib.token")
-        if token != nil { Task { await refreshUser() } }
+        if token != nil {
+            if let data = UserDefaults.standard.data(forKey: snapshotKey),
+               let saved = try? JSONDecoder().decode(ProfileUser.self, from: data) {
+                user = saved
+                showingSavedProfile = true
+            }
+            Task { await refreshUser() }
+        }
     }
 
     func signIn(access: String, refresh: String?) async {
+        user = nil
+        showingSavedProfile = false
+        UserDefaults.standard.removeObject(forKey: snapshotKey)
         token = access
         Keychain.set(access, key: "lib.token")
         if let r = refresh { Keychain.set(r, key: "lib.refresh") }
@@ -8461,6 +8501,8 @@ final class AuthStore: ObservableObject {
     func signOut() {
         token = nil
         user = nil
+        showingSavedProfile = false
+        UserDefaults.standard.removeObject(forKey: snapshotKey)
         Keychain.delete("lib.token")
         Keychain.delete("lib.refresh")
         WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
@@ -8494,7 +8536,7 @@ final class AuthStore: ObservableObject {
                 let data = try await AnimelibAPI.shared.rawData("/user/\(id)", query: q, token: token)
                 guard let root = J.obj(data) as? [String: Any] else { log.append("\(label): не JSON"); continue }
                 let d = (root["data"] as? [String: Any]) ?? root
-                if let u = AuthStore.coverURL(d) { user?.cover = u; coverDebug = ""; return }
+                if let u = AuthStore.coverURL(d), self.token == token, user?.id == id { user?.cover = u; saveSnapshot(); coverDebug = ""; return }
                 log.append("\(label): ключи " + d.keys.sorted().joined(separator: ","))
             } catch APIError.http(let code, _) {
                 log.append("\(label): HTTP \(code)")
@@ -8513,6 +8555,8 @@ final class AuthStore: ObservableObject {
             let d = (root["data"] as? [String: Any]) ?? root
             guard let id = J.int(d["id"]) else { throw APIError.badURL }
             let st = d["login_streak"] as? [String: Any]
+            guard token == t else { return }
+            let previousCover = user?.id == id ? user?.cover : nil
             user = ProfileUser(id: id,
                                username: J.str(d["username"]) ?? J.str(d["name"]) ?? "Профиль",
                                avatar: J.url(d["avatar"]),
@@ -8520,15 +8564,19 @@ final class AuthStore: ObservableObject {
                                maxStreak: J.int(st?["max_login_streak"]),
                                level: J.int(d["level"]) ?? J.int((d["user_level"] as? [String: Any])?["level"]),
                                premium: ((d["premium"] as? [String: Any])?["enabled"] as? Bool) ?? false,
-                               cover: AuthStore.coverURL(d))
+                               cover: AuthStore.coverURL(d) ?? previousCover)
             error = nil
+            showingSavedProfile = false
+            saveSnapshot()
             if user?.cover == nil { await loadCover(id: id, token: t) }
         } catch {
+            guard token == t else { return }
             if case APIError.http(let code, _) = error, code == 401 || code == 403 {
                 signOut()
                 self.error = "Сессия закончилась, войдите снова"
             } else {
-                self.error = error.localizedDescription
+                showingSavedProfile = user != nil
+                self.error = user == nil ? "Нет соединения. Подключитесь к интернету для первой загрузки профиля." : nil
             }
         }
     }
@@ -9320,10 +9368,9 @@ struct FriendsView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
+        .padding(9)
         .frame(maxWidth: .infinity)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.chip))
+        .background(Theme.chip.opacity(0.65), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func pill(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
@@ -9367,12 +9414,9 @@ struct FriendsView: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .padding(12)
-            .background(
-                LinearGradient(colors: [Theme.accent.opacity(f.online == true ? 0.20 : 0.08), Theme.card],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.chip))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Theme.chip.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.pressable)
     }
@@ -9455,7 +9499,7 @@ struct FriendsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 12) {
+            LazyVStack(spacing: 8) {
                 if !all.isEmpty {
                     HStack(spacing: 10) {
                         statTile("person.2.fill", "\(all.count)", ruPlural(all.count, "друг", "друга", "друзей"), Theme.accent)
@@ -9492,17 +9536,18 @@ struct FriendsView: View {
                 }
             }
             .padding(14)
+            .padding(.bottom, Theme.Layout.tabEndSpacing)
         }
         .background(AppBackground())
         .navigationTitle("Друзья")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Поиск среди друзей")
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                HStack(spacing: 14) {
-                    Button { showSync = true } label: { Image(systemName: "arrow.triangle.2.circlepath") }
-                    Button { showAdd = true } label: { Image(systemName: "person.badge.plus") }
-                }
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button { showSync = true } label: { Image(systemName: "arrow.triangle.2.circlepath") }
+                    .accessibilityLabel("Обновить друзей")
+                Button { showAdd = true } label: { Image(systemName: "person.badge.plus") }
+                    .accessibilityLabel("Добавить друга")
             }
         }
         .sheet(isPresented: $showAdd) { addSheet }
@@ -10494,7 +10539,7 @@ struct ProfileView: View {
                             }
                             .overlay(alignment: .bottom) {
                                 // плавный переход к фону страницы: аватарка и ник не теряются на пёстрой картинке
-                                LinearGradient(colors: [.clear, Color(uiColor: .systemBackground).opacity(0.94)],
+                                LinearGradient(colors: [.clear, Theme.base.opacity(0.72)],
                                                startPoint: .top, endPoint: .bottom)
                                     .frame(height: g.size.height * 0.55 + extra)
                                     .allowsHitTesting(false)
@@ -10578,7 +10623,7 @@ struct ProfileView: View {
                 doneFolder.map { ("trophy.fill", Color(red: 1, green: 0.76, blue: 0.3), "\($0.count ?? 0)", "завершено") }
             ].compactMap { $0 }
             if !items.isEmpty {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 14) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 1 : (items.count == 3 ? 3 : 2)), spacing: 14) {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, it in
                         VStack(spacing: 3) {
                             HStack(spacing: 5) {
@@ -10627,7 +10672,7 @@ struct ProfileView: View {
 
     private var cardFill: AnyShapeStyle {
         // светлая тема: белое стекло плотнее, тёмная — как было
-        AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground))
+        AnyShapeStyle((tint ?? Theme.accent).opacity(scheme == .dark ? 0.12 : 0.08))
     }
 
     private func folderIcon(_ name: String) -> String {
@@ -11007,22 +11052,20 @@ struct ProfileView: View {
         if rest > 0 { parts.append((Color.gray.opacity(0.5), rest)) }
         return cardBox {
             shareBar(parts)
-            Text(genreStats.genres().isEmpty ? "Жанры сохранённых и недавно открытых тайтлов. Один тайтл может иметь несколько жанров." : "Доли рассчитаны от суммы показателей жанров, полученных с сайта.")
+            Text(genreStats.genres().isEmpty ? "Жанры сохранённых и недавно открытых тайтлов. Один тайтл может иметь несколько жанров." : "Доли по жанрам с сайта.")
                 .font(.caption).foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(shown.enumerated()), id: \.offset) { i, g in
                         Button {
                             if let id = g.2 { AppRouter.shared.openCatalog(genre: id) }
                         } label: {
-                            VStack(spacing: 6) {
+                            HStack(spacing: 8) {
+                                Circle().fill(Self.genrePalette[i % Self.genrePalette.count]).frame(width: 9, height: 9)
                                 Text(g.0)
                                     .font(.subheadline.weight(.bold))
                                     .foregroundStyle(Color.primary)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 12).padding(.vertical, 7)
-                                    .background(Self.genrePalette[i % Self.genrePalette.count].opacity(0.18),
-                                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
                                 HStack(spacing: 4) {
                                     Text("\(g.1)").font(.subheadline.weight(.semibold).monospacedDigit())
                                     Text("· \(Int((Double(g.1) / Double(total) * 100).rounded()))%")
@@ -11033,10 +11076,7 @@ struct ProfileView: View {
                         .buttonStyle(.pressable)
                         .disabled(g.2 == nil)
                     }
-                }
-                .padding(.horizontal, 16)
             }
-            .padding(.horizontal, -16)
             if let d = genreStats.debug[LibSite.current.key], genreStats.genres().isEmpty {
                 Text("Сайт отдал статистику в незнакомом виде, жанры посчитаны по твоим тайтлам. Пришли этот текст разработчику:")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -11077,6 +11117,15 @@ struct ProfileView: View {
                 }
             }
             .frame(height: 118, alignment: .bottom)
+            .background(alignment: .bottom) {
+                VStack(spacing: 26) {
+                    ForEach(0..<4) { _ in
+                        Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 1)
+                    }
+                }
+                .padding(.bottom, 23)
+                .accessibilityHidden(true)
+            }
         }
     }
 
@@ -11148,7 +11197,7 @@ struct ProfileView: View {
                 }
             }
             .frame(height: 5)
-            Text(a.next.map { "До уровня \(a.level + 1): \(a.value) / \($0) \(a.unit)" } ?? "Максимальный уровень")
+            Text(a.next.map { "До уровня \(a.level + 1): ещё \(max(0, $0 - a.value)) \(a.unit)" } ?? "Максимальный уровень")
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
         .padding(14)
@@ -11200,9 +11249,13 @@ struct ProfileView: View {
                             .padding(.horizontal, -Theme.Layout.screen)
                             .padding(.top, -14)
 
+                        if auth.showingSavedProfile {
+                            Label("Сохранённые данные профиля", systemImage: "wifi.slash")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         friendsTile(userID: u.id)
 
-                        if u.cover == nil && !auth.coverDebug.isEmpty {
+                        if !auth.showingSavedProfile && u.cover == nil && !auth.coverDebug.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Баннер профиля не найден. Пришли этот текст разработчику:")
                                     .font(.caption2).foregroundStyle(.secondary)
@@ -11216,7 +11269,7 @@ struct ProfileView: View {
 
                         if !vm.folders.isEmpty { libraryCard }
 
-                        if let e = vm.error {
+                        if !auth.showingSavedProfile, let e = vm.error {
                             Text(e).font(.footnote).foregroundStyle(.red)
                         }
                         showcase(u)
@@ -11224,11 +11277,11 @@ struct ProfileView: View {
                     .padding(14)
                 } else if auth.token != nil {
                     VStack(spacing: 12) {
-                        ProgressView()
                         if let e = auth.error {
                             Text(e).font(.footnote).foregroundStyle(.red)
                             Button("Повторить") { Task { await auth.refreshUser() } }
-                            Button("Выйти") { auth.signOut() }.foregroundStyle(.red)
+                        } else {
+                            ProgressView()
                         }
                     }
                     .padding(.top, 80)
@@ -11258,6 +11311,9 @@ struct ProfileView: View {
                     .padding(.top, 40)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .refreshable { await auth.refreshUser(); await vm.loadFolders() }
+            .scrollIndicators(.hidden)
             .coordinateSpace(name: "profileScroll")
             .ignoresSafeArea(edges: auth.user != nil ? .top : [])
             .background {
@@ -11265,7 +11321,7 @@ struct ProfileView: View {
                     AppBackground()
                     if auth.user != nil, let t = tint {
                         // вся страница слегка окрашена в цвета обложки
-                        LinearGradient(colors: [t.opacity(0.45), t.opacity(0.12), .clear],
+                        LinearGradient(colors: [t.opacity(0.48), t.opacity(0.20), t.opacity(0.08)],
                                        startPoint: .top, endPoint: .bottom)
                             .ignoresSafeArea()
                             .allowsHitTesting(false)
@@ -11297,6 +11353,7 @@ struct ProfileView: View {
                     if !friendsVM.loaded { Task { await friendsVM.load(userID: u.id, token: t) } }
                     vm.configure(userID: u.id, token: t)
                     vm.loadItems = false
+                    vm.restoreCachedFolders()
                     await vm.loadFolders()
                     await SiteListSync.syncIfDue()
                     await genreStats.load(userID: u.id, token: t)
@@ -11543,11 +11600,21 @@ enum ChapterAge {
 }
 
 enum NovelService {
-    static func chapters(slug: String) async throws -> [NovelChapter] {
-        let data = try await AnimelibAPI.shared.rawData("/manga/\(slug)/chapters")
-        guard let root = J.obj(data) as? [String: Any],
-              let arr = root["data"] as? [[String: Any]] else { throw APIError.badURL }
-        return arr.compactMap { NovelChapter($0) }
+    static func chapters(slug: String, site: LibSite = LibSite.current, reload: Bool = false) async throws -> [NovelChapter] {
+        let data = try await AnimelibAPI.shared.rawData("/manga/\(slug)/chapters", site: site, reload: reload)
+        let root = J.obj(data)
+        let payload = (root as? [String: Any])?["data"] ?? root
+        let nested = payload as? [String: Any]
+        guard let arr = (payload as? [[String: Any]]) ??
+                (nested?["chapters"] as? [[String: Any]]) ??
+                (nested?["data"] as? [[String: Any]]) else {
+            throw NSError(domain: "Yume.Chapters", code: 1, userInfo: [NSLocalizedDescriptionKey: "Не удалось распознать список глав. Попробуйте обновить тайтл."])
+        }
+        let chapters = arr.compactMap { NovelChapter($0) }
+        if chapters.count != arr.count {
+            throw NSError(domain: "Yume.Chapters", code: 2, userInfo: [NSLocalizedDescriptionKey: "Сервер вернул главы в неизвестном формате."])
+        }
+        return chapters
     }
 
     static func chapterPath(slug: String) -> String { "/manga/\(slug)/chapter" }
@@ -11849,7 +11916,9 @@ final class OfflineStore: ObservableObject {
     func refresh(novel: Anime, chapters: [NovelChapter]) {
         guard var e = entries[novel.id] else { return }
         e.novel = novel
-        e.chapters = chapters.map { $0.saved }
+        let incoming = chapters.map { $0.saved }
+        let ids = Set(incoming.map { $0.id })
+        e.chapters = incoming + e.chapters.filter { e.files[$0.id] != nil && !ids.contains($0.id) }
         entries[novel.id] = e
         persist()
     }
@@ -12285,18 +12354,22 @@ struct ChapterDownloadButton: View {
 }
 
 struct OfflineLibraryView: View {
-    @ObservedObject private var store = OfflineStore.current
+    @ObservedObject var store: OfflineStore = OfflineStore.current
+    var includeNovels = false
+    @ObservedObject private var novels = OfflineStore.shared
     @State private var confirmAll = false
 
     var body: some View {
         List {
-            if store.allEntries.isEmpty {
+            if store.allEntries.isEmpty && (!includeNovels || novels.allEntries.isEmpty) {
                 Text("Пока ничего не скачано. Откройте тайтл и нажмите «Скачать» над списком глав.")
                     .foregroundStyle(.secondary)
                     .listRowBackground(Color.clear)
             }
             ForEach(store.allEntries, id: \.novel.id) { e in
-                NavigationLink(value: Novel(e.novel)) {
+                NavigationLink {
+                    OfflineTitleView(novel: e.novel, store: store)
+                } label: {
                     HStack(spacing: 12) {
                         RemoteImage(url: store.coverURL(e.novel.id) ?? e.novel.imageURL)
                             .frame(width: 50, height: 74)
@@ -12318,15 +12391,24 @@ struct OfflineLibraryView: View {
                     }
                 }
             }
+            if includeNovels && store !== novels {
+                Section("Ранобэ") {
+                    ForEach(novels.allEntries, id: \.novel.id) { e in
+                        NavigationLink {
+                            OfflineTitleView(novel: e.novel, store: novels)
+                        } label: {
+                            Text(e.novel.displayTitle)
+                        }
+                    }
+                }
+            }
         }
         .scrollContentBackground(.hidden)
         .background(AppBackground())
         .navigationTitle("Скачанное")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0) }
-        .navigationDestination(for: AuthorRef.self) { AuthorView(author: $0) }
         .toolbar {
-            if !store.allEntries.isEmpty {
+            if !includeNovels && !store.allEntries.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Удалить всё", role: .destructive) { confirmAll = true }
                 }
@@ -12338,6 +12420,85 @@ struct OfflineLibraryView: View {
     }
 }
 
+struct OfflineTitleView: View {
+    let novel: Anime
+    @ObservedObject var store: OfflineStore
+    private struct OfflineLaunch: Identifiable {
+        let id = UUID()
+        let chapters: [NovelChapter]
+        let index: Int
+    }
+    @State private var reader: OfflineLaunch?
+    private var chapters: [NovelChapter] { store.savedChapters(novel.id) }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 16) {
+                    RemoteImage(url: store.coverURL(novel.id))
+                        .frame(width: 64, height: 96)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(novel.displayTitle).font(.headline)
+                        Label("\(chapters.count) скачано", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Text("Доступно без интернета").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if chapters.isEmpty {
+                    Text("Нет доступных локальных глав.").foregroundStyle(.secondary)
+                } else {
+                    Button {
+                        let saved = ReadPosStore.shared.get(novel.readKey)
+                        open(chapters.firstIndex { $0.id == saved?.c } ?? 0)
+                    } label: {
+                        Label("Читать", systemImage: "book.fill")
+                    }
+                }
+            }
+            Section("Скачанные главы") {
+                ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
+                    Button { open(index) } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Том \(chapter.volume) · Глава \(chapter.number)")
+                                    .font(.subheadline.weight(.semibold))
+                                if !chapter.name.isEmpty {
+                                    Text(chapter.name).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        }
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) { store.remove(novel: novel.id, chapter: chapter.id) } label: {
+                            Label("Удалить", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(AppBackground())
+        .navigationTitle("Скачанные главы")
+        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(item: $reader) { start in
+            if store === OfflineStore.manga {
+                MangaReaderView(novel: novel, chapters: start.chapters, start: start.index, offlineOnly: true)
+            } else {
+                NovelReaderView(novel: novel, chapters: start.chapters, start: start.index, offlineOnly: true)
+            }
+        }
+    }
+
+    private func open(_ index: Int) {
+        let snapshot = chapters
+        guard snapshot.indices.contains(index) else { return }
+        reader = OfflineLaunch(chapters: snapshot, index: index)
+    }
+}
+
 // MARK: - Ранобэ: экран тайтла
 @MainActor
 final class NovelDetailViewModel: ObservableObject {
@@ -12346,25 +12507,47 @@ final class NovelDetailViewModel: ObservableObject {
     @Published var isLoading = true
     @Published var error: String?
     @Published var offline = false
+    @Published var rightsRemoved = false
 
     init(anime: Anime) { self.anime = anime }
 
     func load() async {
         isLoading = true
         error = nil
+        rightsRemoved = false
         guard let slug = anime.slugUrl else {
             error = "У тайтла нет адреса"
             isLoading = false
             return
         }
+        let site = LibSite.current
         async let d = AnimelibAPI.shared.details(slug: slug)
-        async let c = NovelService.chapters(slug: slug)
-        if let full = try? await d { anime = full }
+        async let c = NovelService.chapters(slug: slug, site: site)
+        var licensed = anime.isLicensed
+        if let full = try? await d, full.id == anime.id {
+            licensed = full.isLicensed ?? licensed
+            anime = full
+        }
         do {
-            let list = try await c
-            chapters = list
-            offline = false
-            OfflineStore.current.refresh(novel: anime, chapters: list)
+            var list = try await c
+            if list.isEmpty {
+                let canonical = anime.slugUrl ?? slug
+                list = try await NovelService.chapters(slug: canonical, site: site, reload: true)
+            }
+            try Task.checkCancellation()
+            let saved = OfflineStore.current.savedChapters(anime.id)
+            if list.isEmpty && !saved.isEmpty {
+                chapters = saved
+                offline = true
+            } else {
+                chapters = list
+                offline = false
+                if list.isEmpty {
+                    rightsRemoved = site.isBook && licensed == true
+                } else {
+                    OfflineStore.current.refresh(novel: anime, chapters: list)
+                }
+            }
         } catch {
             let saved = OfflineStore.current.savedChapters(anime.id)
             if saved.isEmpty {
@@ -12441,13 +12624,7 @@ struct NovelDetailView: View {
     }
 
     private var backdrop: some View {
-        ZStack {
-            Theme.base
-            BlurredCover(url: vm.anime.imageURL, radius: 16).opacity(0.36)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.22)
-            LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
+        TitleBackdrop(url: vm.anime.largeImageURL ?? vm.anime.posterURL ?? vm.anime.imageURL)
     }
 
     private var resumePctText: String {
@@ -12616,6 +12793,15 @@ struct NovelDetailView: View {
                 TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
                           pills: novelPills)
+                    .background {
+                        GeometryReader { geometry in
+                            let topExtension: CGFloat = 180
+                            backdrop
+                                .frame(width: geometry.size.width + 32,
+                                       height: geometry.size.height + topExtension)
+                                .offset(x: -16, y: -topExtension)
+                        }
+                    }
 
                 if !vm.chapters.isEmpty {
                     PrimaryActionButton(icon: "book.fill",
@@ -12670,9 +12856,26 @@ struct NovelDetailView: View {
                         .font(.footnote).foregroundStyle(Color.orange)
                 }
                 if vm.isLoading { ProgressView() }
-                if let e = vm.error { Text(e).foregroundStyle(.red).font(.footnote) }
+                if let e = vm.error {
+                    Text(e).foregroundStyle(.red).font(.footnote)
+                    Button("Повторить загрузку глав") { Task { await vm.load() } }
+                }
                 if !vm.isLoading && vm.chapters.isEmpty && vm.error == nil {
-                    Text("Глав пока нет").foregroundStyle(.secondary)
+                    if vm.rightsRemoved {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Лицензированное произведение", systemImage: "lock.shield")
+                                .font(.headline)
+                            Text("Главы недоступны в источнике в связи с лицензированием произведения.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius))
+                    } else {
+                        Text("Главы недоступны в источнике").foregroundStyle(.secondary)
+                    }
+                    Button("Повторить загрузку глав") { Task { await vm.load() } }
                 }
                 LazyVStack(alignment: .leading, spacing: 8) {
                     let groups = reversed ? Array(vm.volumeGroups.reversed()) : vm.volumeGroups
@@ -12708,15 +12911,16 @@ struct NovelDetailView: View {
             }
             .padding(16)
         }
+        .yumeCompatibleScrollClipDisabled()
         }
-        .background(backdrop)
+        .background(Theme.base.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
             if dl.total > 0 { DownloadBannerView(dl: dl, progress: dl.progress) }
         }
         .navigationTitle(vm.anime.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.automatic, for: .navigationBar)
         .navigationDestination(for: AuthorRef.self) { AuthorView(author: $0) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -14156,6 +14360,7 @@ struct MangaReaderView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let novel: Anime
     let chapters: [NovelChapter]
+    let offlineOnly: Bool
     @State private var index: Int
     @State private var pages: [MangaPage] = []
     @State private var loading = true
@@ -14190,7 +14395,8 @@ struct MangaReaderView: View {
     @AppStorage("manga.f.gray") private var gGray = false
     @Environment(\.dismiss) private var dismiss
 
-    init(novel: Anime, chapters: [NovelChapter], start: Int) {
+    init(novel: Anime, chapters: [NovelChapter], start: Int, offlineOnly: Bool = false) {
+        self.offlineOnly = offlineOnly
         self.novel = novel
         self.chapters = chapters
         _titleMode = State(initialValue: UserDefaults.standard.string(forKey: "manga.mode.\(novel.id)") ?? "auto")
@@ -14516,13 +14722,25 @@ struct MangaReaderView: View {
                 }
             }
             if pages.count > 1 {
-                Slider(value: $sliderValue, in: 0...Double(pages.count - 1), step: 1) { editing in
-                    sliding = editing
-                    if !editing { seek(Int(sliderValue)) }
+                Slider(value: Binding(
+                    get: { sliding ? min(max(sliderValue, 0), Double(pages.count - 1)) : Double(min(max(shown, 0), pages.count - 1)) },
+                    set: { value in
+                        sliderValue = value
+                        if !sliding { seek(Int(value)) }
+                    }
+                ), in: 0...Double(pages.count - 1), step: 1) { editing in
+                    if editing {
+                        sliderValue = Double(min(max(shown, 0), pages.count - 1))
+                        sliding = true
+                    } else if sliding {
+                        sliding = false
+                        seek(Int(sliderValue))
+                    }
                 }
+                .id(index)
                 .tint(Theme.accent)
                 .accessibilityLabel("Позиция чтения")
-                .accessibilityValue("Страница \(Int(sliderValue) + 1) из \(pages.count)")
+                .accessibilityValue("Страница \(sliding ? Int(sliderValue) + 1 : min(shown + 1, pages.count)) из \(pages.count)")
                 .padding(.horizontal, 16)
                 .onChange(of: shown) { v in
                     if !sliding { sliderValue = Double(min(v, pages.count - 1)) }
@@ -14576,7 +14794,7 @@ struct MangaReaderView: View {
                                 endCard.frame(height: 360).id(pages.count)
                                     .onAppear { reachedEnd = true }
                                 // Долистал до конца — ниже сразу комментарии к главе
-                                if let c = chapter {
+                                if !offlineOnly, let c = chapter {
                                     ChapterCommentsPreview(vm: commentsCache.vm(c, novel: novel), open: openComments)
                                 }
                             }
@@ -14695,7 +14913,7 @@ struct MangaReaderView: View {
         .task(id: index) {
             // Пока читаешь начало главы, тихо подгружаем первые комментарии к ней.
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard !Task.isCancelled, let c = chapter else { return }
+            guard !offlineOnly, !Task.isCancelled, let c = chapter else { return }
             commentsCache.prefetch(c, novel: novel)
         }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true) }
@@ -14711,7 +14929,7 @@ struct MangaReaderView: View {
 
     /// Открыть комментарии (свайп вверх по странице, кнопка или превью в конце главы).
     private func openComments() {
-        guard chapter != nil, !showComments else { return }
+        guard !offlineOnly, chapter != nil, !showComments else { return }
         Haptics.tap()
         showComments = true
     }
@@ -14722,10 +14940,13 @@ struct MangaReaderView: View {
     }
 
     private func load() async {
-        guard let ch = chapter, let slug = novel.slugUrl else { return }
+        guard let ch = chapter else { loading = false; error = "Нет доступных глав."; return }
+        let slug = novel.slugUrl ?? ""
         preloadTask?.cancel()
         loading = true
         error = nil
+        sliding = false
+        sliderValue = 0
         pages = []
         current = 0
         scrollPage = 0
@@ -14734,10 +14955,20 @@ struct MangaReaderView: View {
             pendingPage = pos.p
         }
         ReadStore.shared.mark(novel.readKey, ch.id)
-        SiteSync.view(novelID: novel.id, chapterID: ch.id)
+        if !offlineOnly { SiteSync.view(novelID: novel.id, chapterID: ch.id) }
         scheduleHistory(ch)
         do {
-            let result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id)
+            let result: [MangaPage]
+            if offlineOnly {
+                guard let local = await MangaService.localPages(novel: novel.id, chapter: ch.id) else {
+                    error = "Скачанная глава отсутствует или повреждена."
+                    loading = false
+                    return
+                }
+                result = local
+            } else {
+                result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id)
+            }
             if Task.isCancelled { return }
             pages = result
             if result.isEmpty {
@@ -15193,7 +15424,7 @@ struct NovelReaderSettings: View {
             .foregroundStyle(Color(p.fg))
             .frame(maxWidth: .infinity, minHeight: 112)
             .background(Color(p.bg), in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .overlay(RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous)
                 .stroke(Color.primary, lineWidth: on ? 3.5 : 0))
         }
         .buttonStyle(.plain)
@@ -15510,6 +15741,7 @@ struct NovelReaderView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let novel: Anime
     let chapters: [NovelChapter]
+    let offlineOnly: Bool
     @State private var index: Int
     @State private var blocks: [ReaderBlock] = []
     @State private var loading = true
@@ -15550,7 +15782,8 @@ struct NovelReaderView: View {
     @ObservedObject private var store = OfflineStore.shared
     @Environment(\.dismiss) private var dismiss
 
-    init(novel: Anime, chapters: [NovelChapter], start: Int) {
+    init(novel: Anime, chapters: [NovelChapter], start: Int, offlineOnly: Bool = false) {
+        self.offlineOnly = offlineOnly
         self.novel = novel
         self.chapters = chapters
         _index = State(initialValue: min(max(start, 0), max(chapters.count - 1, 0)))
@@ -16066,7 +16299,8 @@ struct NovelReaderView: View {
     }
 
     private func load() async {
-        guard chapters.indices.contains(index), let slug = novel.slugUrl else { return }
+        guard chapters.indices.contains(index) else { return }
+        let slug = novel.slugUrl ?? ""
         let ch = chapters[index]
         loading = true
         error = nil
@@ -16080,10 +16314,15 @@ struct NovelReaderView: View {
             else if pos.b > 0 { restoreBlock = pos.b }
         }
         ReadStore.shared.mark(novel.readKey, ch.id)
-        SiteSync.view(novelID: novel.id, chapterID: ch.id)
+        if !offlineOnly { SiteSync.view(novelID: novel.id, chapterID: ch.id) }
         scheduleHistory(ch)
         if let local = store.blocks(novel: novel.id, chapter: ch.id) {
             blocks = local
+            loading = false
+            return
+        }
+        if offlineOnly {
+            error = "Скачанная глава отсутствует или повреждена."
             loading = false
             return
         }
@@ -16746,6 +16985,17 @@ struct HeheApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func yumeCompatibleScrollClipDisabled() -> some View {
+        if #available(iOS 17.0, *) {
+            self.scrollClipDisabled()
+        } else {
+            self
         }
     }
 }
