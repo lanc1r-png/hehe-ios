@@ -7538,18 +7538,19 @@ struct PlayerScreen: View {
             Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(.secondary)
         }
         .foregroundStyle(.primary)
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.horizontal, Theme.Layout.inset).frame(minHeight: Theme.Layout.touch)
+        .background(.regularMaterial, in: Capsule())
     }
 
     private func arrow(_ name: String, _ ep: EpisodeShort?) -> some View {
         Button { go(ep) } label: {
             Image(systemName: name)
                 .font(.headline)
-                .frame(width: 42, height: 40)
+                .frame(width: 44, height: 44)
                 .background(.ultraThinMaterial, in: Circle())
         }
         .buttonStyle(.pressable)
+        .accessibilityLabel(name == "chevron.left" ? "Предыдущая серия" : "Следующая серия")
         .disabled(ep == nil)
         .opacity(ep == nil ? 0.35 : 1)
     }
@@ -7588,6 +7589,8 @@ struct PlayerScreen: View {
             } label: {
                 pill(vm.current?.title ?? (vm.isLoading ? "Загрузка…" : "Озвучка"))
             }
+            .accessibilityLabel("Озвучка")
+            .accessibilityValue(vm.current?.title ?? "Не выбрана")
             .disabled(vm.variants.isEmpty)
             if vm.qualities.count > 1 {
                 Menu {
@@ -7601,6 +7604,8 @@ struct PlayerScreen: View {
                     pill(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Качество")
                         .frame(maxWidth: 110)
                 }
+                .accessibilityLabel("Качество видео")
+                .accessibilityValue(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Авто")
             }
             arrow("chevron.right", nextEpisode)
         }
@@ -7613,7 +7618,7 @@ struct PlayerScreen: View {
                 .textSelection(.enabled)
         }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(.horizontal, Theme.Layout.screen).padding(.vertical, 10)
     }
 
     var body: some View {
@@ -7633,9 +7638,10 @@ struct PlayerScreen: View {
                                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                                         .font(.footnote.weight(.semibold))
                                         .foregroundStyle(.white)
-                                        .frame(width: 34, height: 34)
+                                        .frame(width: 44, height: 44)
                                         .background(.ultraThinMaterial, in: Circle())
                                 }
+                                .accessibilityLabel("Полноэкранный режим")
                                 .padding(8)
                             }
                     } else if vm.isLoading || vm.isResolving {
@@ -7707,7 +7713,7 @@ struct PlayerScreen: View {
                         Image(systemName: "xmark")
                             .font(.headline)
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .background(.ultraThinMaterial, in: Circle())
                     }
                     .padding(14)
@@ -15072,6 +15078,7 @@ struct NovelReaderSettings: View {
     @State private var layoutOn = false
     @State private var snap = Snap()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var isDark: Bool { readerThemeIsDark(activeTheme) }
     private var boldOn: Bool { bold || activeTheme == "accent" }
@@ -15092,8 +15099,8 @@ struct NovelReaderSettings: View {
     var body: some View {
         VStack(spacing: 18) {
             HStack(spacing: 12) {
-                Button { dismiss() } label: { roundIcon("xmark") }.buttonStyle(.plain)
-                Text("Темы и настройки").font(.headline)
+                Button { dismiss() } label: { roundIcon("xmark") }.buttonStyle(.plain).accessibilityLabel("Закрыть настройки")
+                Text("Темы и настройки").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
             }
 
@@ -15102,10 +15109,12 @@ struct NovelReaderSettings: View {
                     Button { step(-1) } label: {
                         Text("A").font(.system(size: 16, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 50)
                     }
+                    .accessibilityLabel("Уменьшить шрифт")
                     Divider().frame(height: 28)
                     Button { step(1) } label: {
                         Text("A").font(.system(size: 28, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 50)
                     }
+                    .accessibilityLabel("Увеличить шрифт")
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.primary)
@@ -15121,13 +15130,13 @@ struct NovelReaderSettings: View {
 
             HStack(spacing: 12) {
                 Image(systemName: "sun.min").font(.system(size: 15))
-                Slider(value: $brightness, in: 0.02...1).tint(.primary)
+                Slider(value: $brightness, in: 0.02...1).tint(.primary).accessibilityLabel("Яркость экрана")
                 Image(systemName: "sun.max").font(.system(size: 21))
             }
             .foregroundStyle(.primary)
             .onChange(of: brightness) { v in UIScreen.main.brightness = CGFloat(v) }
 
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: dynamicTypeSize.isAccessibilitySize ? 2 : 3), spacing: 12) {
                 ForEach(tiles, id: \.id) { tile($0) }
             }
 
@@ -15150,7 +15159,7 @@ struct NovelReaderSettings: View {
         .padding(.bottom, 10)
         .frame(maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(isDark ? .dark : .light)
-        .presentationDetents([.height(610)])
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(610), .large])
         .presentationDragIndicator(.hidden)
         .onAppear { lg = lineGap; mg = margin }
         .sheet(isPresented: $showCustom) { customize }
@@ -15182,11 +15191,13 @@ struct NovelReaderSettings: View {
             }
             .foregroundStyle(Color(p.fg))
             .frame(maxWidth: .infinity, minHeight: 112)
-            .background(Color(p.bg), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .background(Color(p.bg), in: RoundedRectangle(cornerRadius: Theme.Layout.cardRadius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .stroke(Color.primary, lineWidth: on ? 3.5 : 0))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(t.title)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private var modeMenu: some View {
@@ -15942,7 +15953,7 @@ struct NovelReaderView: View {
             .safeAreaInset(edge: .bottom) {
                 if !chromeHidden {
                 HStack {
-                    Button { Haptics.tap(); index -= 1 } label: { Image(systemName: "chevron.left").frame(width: 44, height: 40) }
+                    Button { Haptics.tap(); index -= 1 } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                         .disabled(index <= 0)
                     Spacer()
                     Text("\(index + 1) из \(chapters.count)").font(.footnote.weight(.semibold))
@@ -15975,6 +15986,7 @@ struct NovelReaderView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showReaderSettings = true } label: { Image(systemName: "textformat.size") }
+                        .accessibilityLabel("Темы и настройки чтения")
                 }
             }
         }
