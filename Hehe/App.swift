@@ -1715,6 +1715,7 @@ actor ImageLoader {
     /// Очищает оба кэша картинок: в памяти и на диске. Скачанные главы не трогаются.
     nonisolated static func clearAllCaches() {
         ImageCache.shared.removeAllObjects()
+        ReaderPageCache.clear()
         diskCache.removeAllCachedResponses()
         MangaImageStore.diskCache.removeAllCachedResponses()
     }
@@ -12767,112 +12768,6 @@ enum MangaService {
     }
 }
 
-/// Загрузка страниц манги: по одной попытке на каждый адрес, повтор кругом, без дублей.
-actor MangaImageStore {
-    static let shared = MangaImageStore()
-    private var inflight: [String: Task<(UIImage?, String), Never>] = [:]
-    private(set) var lastNote = ""
-
-    private static let session: URLSession = {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 25
-        cfg.httpMaximumConnectionsPerHost = 4
-        cfg.urlCache = MangaImageStore.diskCache
-        cfg.requestCachePolicy = .returnCacheDataElseLoad
-        return URLSession(configuration: cfg)
-    }()
-
-    private static let agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-
-    /// Временный кэш просмотренных страниц манги (до 400 МБ). Скачанные главы лежат отдельно.
-    nonisolated static let diskCache = URLCache(memoryCapacity: 30_000_000, diskCapacity: 400_000_000)
-
-    private nonisolated static func decodePage(_ data: Data) -> UIImage? {
-        let span = ReaderDiagnostics.begin("PageDecode")
-        defer { ReaderDiagnostics.end("PageDecode", span) }
-        return ImageLoader.downsampleWidth(data, width: 1300, maxSide: 16000)
-    }
-
-    func image(for page: MangaPage) async -> UIImage? {
-        let span = ReaderDiagnostics.begin("ImageRequest")
-        defer { ReaderDiagnostics.end("ImageRequest", span) }
-        let key = ImageCache.key(page.url, page.maxPixel)
-        if let c = ImageCache.shared.object(forKey: key) {
-            ReaderDiagnostics.event("MemoryCacheHit")
-            return c
-        }
-        let id = key as String
-        if let t = inflight[id] {
-            ReaderDiagnostics.event("JoinedRequest")
-            return await t.value.0
-        }
-        let urls = page.urls
-        let t = Task.detached(priority: .userInitiated) { () -> (UIImage?, String) in
-            let work = ReaderDiagnostics.begin("ImageWork")
-            defer { ReaderDiagnostics.end("ImageWork", work) }
-            var note = ""
-            for round in 0..<2 {
-                for u in urls {
-                    if u.isFileURL {
-                        ReaderDiagnostics.event("LocalFileAttempt")
-                        if let data = try? Data(contentsOf: u),
-                           let img = MangaImageStore.decodePage(data) {
-                            ImageCache.store(img, key)
-                            return (img, "")
-                        }
-                        note = "файл страницы не читается"
-                        continue
-                    }
-                    var req = URLRequest(url: u)
-                    req.setValue(LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer, forHTTPHeaderField: "Referer")
-                    req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-                    req.setValue(MangaImageStore.agent, forHTTPHeaderField: "User-Agent")
-                    do {
-                        ReaderDiagnostics.event("URLSessionAttempt")
-                        let (data, resp) = try await MangaImageStore.session.data(for: req)
-                        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                        if (200..<300).contains(code) {
-                            if let img = MangaImageStore.decodePage(data) {
-                                ImageCache.store(img, key)
-                                return (img, "")
-                            }
-                            note = "не удалось разобрать картинку (\(data.count) байт, \(resp.mimeType ?? "?"))"
-                        } else {
-                            note = "HTTP \(code) · \(u.host ?? "")"
-                        }
-                    } catch {
-                        note = error.localizedDescription
-                    }
-                }
-                if round == 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
-            }
-            return (nil, note + "\n" + (urls.first?.absoluteString ?? ""))
-        }
-        inflight[id] = t
-        let r = await t.value
-        inflight[id] = nil
-        if r.0 == nil { lastNote = r.1; ReaderDiagnostics.event("ImageFailure") }
-        return r.0
-    }
-
-    /// Только скачивает страницу в дисковый кэш, не декодируя её: память не занимается,
-    /// а когда до страницы дойдёт очередь, она откроется из кэша без сети.
-    nonisolated func warm(_ page: MangaPage) async {
-        let span = ReaderDiagnostics.begin("DiskWarm")
-        defer { ReaderDiagnostics.end("DiskWarm", span) }
-        if ImageCache.shared.object(forKey: ImageCache.key(page.url, page.maxPixel)) != nil { return }
-        for u in page.urls {
-            if Task.isCancelled || u.isFileURL { return }
-            var req = URLRequest(url: u)
-            req.setValue(LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer, forHTTPHeaderField: "Referer")
-            req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-            req.setValue(MangaImageStore.agent, forHTTPHeaderField: "User-Agent")
-            if let (_, resp) = try? await MangaImageStore.session.data(for: req),
-               let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) { return }
-        }
-    }
-}
-
 struct MangaPageView: View {
     let page: MangaPage
     var vertical = false
@@ -13023,7 +12918,8 @@ struct MangaPageView: View {
         bg = nil
         failed = false
         note = ""
-        if let img = await MangaImageStore.shared.image(for: page) {
+        let result = await MangaImageStore.shared.result(for: page)
+        if let img = result.image {
             guard !Task.isCancelled else { return }
             image = img
             ReaderDiagnostics.event("PageImageAssigned")
@@ -13034,9 +12930,7 @@ struct MangaPageView: View {
             return
         }
         if Task.isCancelled { return }
-        let message = await MangaImageStore.shared.lastNote
-        guard !Task.isCancelled else { return }
-        note = message
+        note = result.note
         failed = true
     }
 
@@ -14000,7 +13894,7 @@ struct MangaReaderView: View {
         let hi = min(lo + (options.prefetch == "off" ? 0 : 1), pages.count - 1)
         for k in lo...hi {
             let p = pages[k]
-            if ImageCache.shared.object(forKey: ImageCache.key(p.url, p.maxPixel)) == nil { return false }
+            if !ReaderPageCache.contains(p) { return false }
         }
         return true
     }
@@ -14070,6 +13964,7 @@ struct MangaReaderView: View {
             defer { ReaderDiagnostics.end("PreloadWindow", span) }
             // 1. Текущая страница, затем соседние: готовые картинки в памяти.
             _ = await MangaImageStore.shared.image(for: list[first])
+            guard !Task.isCancelled else { return }
             var near: [Int] = []
             let ahead = policy.decodedAhead(strip: isStrip)
             if ahead > 0 {
@@ -14079,11 +13974,11 @@ struct MangaReaderView: View {
             if isStrip {
                 for id in near {
                     guard !Task.isCancelled else { return }
-                    _ = await MangaImageStore.shared.image(for: list[id])
+                    _ = await MangaImageStore.shared.image(for: list[id], priority: .near)
                 }
             } else {
                 await withTaskGroup(of: Void.self) { group in
-                    for id in near { group.addTask { _ = await MangaImageStore.shared.image(for: list[id]) } }
+                    for id in near { group.addTask { _ = await MangaImageStore.shared.image(for: list[id], priority: .near) } }
                 }
             }
             // 2. Дальше по главе только скачиваем, по три за раз: сначала вперёд, потом назад.

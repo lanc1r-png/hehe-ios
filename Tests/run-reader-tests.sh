@@ -6,3 +6,5 @@ trap 'rm -rf "$temp"' EXIT
 swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift \
     Tests/ReaderPositionTests.swift -o "$temp/reader-tests"
 "$temp/reader-tests"
+swiftc Hehe/ReaderWorkPool.swift Tests/ReaderWorkPoolTests.swift -o "$temp/reader-work-tests"
+"$temp/reader-work-tests"

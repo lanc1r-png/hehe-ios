@@ -60,3 +60,7 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - Исходный CI 50383738154: failure, build job cancelled; компиляция не подтверждена. В Linux отсутствуют swiftc/Xcode, bash -n прошёл; новый CI и приборные замеры iPhone ожидают подтверждения. Не объявлять этап принятым до проверок.
 
 - 2026-12-19: CI [50410673132](https://github.com/lanc1r-png/hehe-ios/actions/runs/50410673132) для кодового коммита `85ac4a24992e9e5548d82dfee1836bfeef8c6ffb` завершён успешно: регрессионные тесты, XcodeGen, Release iphoneos, упаковка IPA и artifact upload. Физические замеры и ручные проверки ещё не выполнены. Документационный коммит фиксирует результат без изменений приложения.
+
+## Reader Engine 2.0 — 2026-12-19, этап 02
+- Ветка design/accessibility-final / PR #23; база 0bd06ff, CI этапа 01 success. Владелец согласовал этап 02. Новый ReaderWorkPool.swift (приоритеты, coalescing, отмена по подписчикам, лимиты и поколения) и MangaImagePipeline.swift (общий byte registry для warm/display, bounded decode, отдельный NSCache, адаптация без снижения legacy разрешения). App.swift: интеграция, auto readiness, per-page error, очистка reader cache; UI и форматы данных не менялись.
+- Добавлены Tests/ReaderWorkPoolTests.swift и вызов в Tests/run-reader-tests.sh. Синтаксис bash проверен, локального swiftc/Xcode нет. CI после коммита и ручные замеры/QA ожидаются. Не считать NSCache лимитом полной RAM; HTTP cache rules сохранены, последовательный no-store запрос может повториться. Этап 03 не начинать без согласования.
