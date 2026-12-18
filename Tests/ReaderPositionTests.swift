@@ -24,6 +24,33 @@ struct ReaderPositionTests {
         saved.mangaFraction = 4
         precondition(MangaStripPosition.restore(saved, sourcePages: [4]).fraction == 1)
         precondition(MangaStripPosition.restore(saved, sourcePages: []) == .init())
-        print("Reader position: legacy schema, source ordinal, resize and offset checks passed")
+        let legacyTitle = Data(#"{"enabled":true,"anim":"book","autoBG":true,"autoNext":false,"speed":70,"dim":0.1,"warm":0.2,"gray":true}"#.utf8)
+        let oldPrefs = try JSONDecoder().decode(MangaTitlePrefs.self, from: legacyTitle)
+        precondition(oldPrefs.enabled && oldPrefs.anim == "book" && oldPrefs.advanced == nil)
+        var options = MangaReaderOptions()
+        precondition(options.tapDelta(0.1) == -1 && options.tapDelta(0.9) == 1 && options.tapDelta(0.5) == 0)
+        options.direction = "rtl"
+        precondition(options.tapDelta(0.1) == 1 && options.tapDelta(0.9) == -1)
+        options.tapMode = "wide"
+        precondition(options.tapDelta(0.35) == 1)
+        options.tapMode = "center"
+        precondition(options.tapDelta(0.01) == 0 && options.tapDelta(0.99) == 0)
+        options.stripWidth = 75
+        options.stripGap = 12
+        precondition(options.widthFactor == 0.75 && options.gap == 12)
+        options.prefetch = "off"
+        precondition(options.decodedAhead(strip: true) == 0 && options.diskAhead(cellular: false, count: 100) == 0)
+        options.prefetch = "extended"
+        precondition(options.decodedAhead(strip: true) == 1 && options.diskAhead(cellular: false, count: 100) == 100)
+        let restoredOptions = try JSONDecoder().decode(MangaReaderOptions.self, from: JSONEncoder().encode(options))
+        precondition(restoredOptions == options)
+        let legacyBookmark = Data(#"{"id":"00000000-0000-0000-0000-000000000001","titleKey":-2,"chapterID":11,"chapterLabel":"1","position":2,"isText":false,"snippet":"","note":"","created":0}"#.utf8)
+        var mark = try JSONDecoder().decode(Bookmark.self, from: legacyBookmark)
+        precondition(mark.position == 2 && mark.mangaFraction == nil && mark.mangaSourcePage == nil)
+        mark.mangaFraction = 0.45
+        mark.mangaSourcePage = 4
+        let restoredMark = try JSONDecoder().decode(Bookmark.self, from: JSONEncoder().encode(mark))
+        precondition(restoredMark.mangaFraction == 0.45 && restoredMark.mangaSourcePage == 4)
+        print("Reader position, preferences, reading direction, prefetch and legacy bookmarks: passed")
     }
 }

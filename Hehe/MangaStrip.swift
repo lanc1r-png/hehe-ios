@@ -8,13 +8,16 @@ struct MangaStrip: UIViewRepresentable {
     let position: MangaStripPosition
     let jump: Int
     let autoBG: Bool
+    let options: MangaReaderOptions
     let onTap: (CGFloat) -> Void
+    let onZoom: (MangaPage) -> Void
     let onPosition: (MangaStripPosition, Bool) -> Void
     let onScrollView: (UIScrollView?) -> Void
     let end: AnyView
 
     final class StripView: UICollectionView {
         var afterLayout: (() -> Void)?
+        var snapshot: (() -> MangaStripPosition?)?
         override func layoutSubviews() {
             super.layoutSubviews()
             afterLayout?()
@@ -26,7 +29,7 @@ struct MangaStrip: UIViewRepresentable {
     func makeUIView(context: Context) -> StripView {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .vertical
-        layout.minimumLineSpacing = 0
+        layout.minimumLineSpacing = options.gap
         layout.minimumInteritemSpacing = 0
         layout.estimatedItemSize = .zero
         let view = StripView(frame: .zero, collectionViewLayout: layout)
@@ -42,6 +45,7 @@ struct MangaStrip: UIViewRepresentable {
         view.delegate = context.coordinator
         context.coordinator.view = view
         view.afterLayout = { [weak coordinator = context.coordinator] in coordinator?.layoutReady() }
+        view.snapshot = { [weak coordinator = context.coordinator] in coordinator?.snapshot() }
         DispatchQueue.main.async { [weak view] in
             if let view, view.window != nil { context.coordinator.parent.onScrollView(view) }
         }
@@ -51,9 +55,18 @@ struct MangaStrip: UIViewRepresentable {
     func updateUIView(_ view: StripView, context: Context) {
         let c = context.coordinator
         let old = c.parent
+        let geometryChanged = old.options.widthFactor != options.widthFactor || old.options.gap != options.gap
+        let before = geometryChanged ? c.snapshot() : nil
         c.parent = self
+        if geometryChanged {
+            c.pending = before ?? position
+            c.invalidateReport()
+            (view.collectionViewLayout as? UICollectionViewFlowLayout)?.minimumLineSpacing = options.gap
+            view.collectionViewLayout.invalidateLayout()
+            view.setNeedsLayout()
+        }
         if old.jump != jump { c.pending = position; c.invalidateReport(); view.setNeedsLayout() }
-        if old.autoBG != autoBG {
+        if old.autoBG != autoBG || old.options.doubleTap != options.doubleTap {
             for path in view.indexPathsForVisibleItems {
                 if let cell = view.cellForItem(at: path) { c.configure(cell, path: path) }
             }
@@ -62,6 +75,7 @@ struct MangaStrip: UIViewRepresentable {
 
     static func dismantleUIView(_ view: StripView, coordinator: Coordinator) {
         view.afterLayout = nil
+        view.snapshot = nil
         view.delegate = nil
         view.dataSource = nil
     }
@@ -105,7 +119,8 @@ struct MangaStrip: UIViewRepresentable {
                     let page = self.parent.pages[path.item]
                     MangaPageView(page: page, vertical: true, autoBG: self.parent.autoBG, onTap: { [weak self] x in
                         self?.parent.onTap(x)
-                    }, onRatio: { [weak self] ratio in self?.learnRatio(page.id, ratio) })
+                    }, onRatio: { [weak self] ratio in self?.learnRatio(page.id, ratio) },
+                                  options: self.parent.options, onZoom: { [weak self] in self?.parent.onZoom(page) })
                         .id(page.id)
                         .accessibilityLabel("Страница \(page.commentPage)")
                 } else {
@@ -116,11 +131,24 @@ struct MangaStrip: UIViewRepresentable {
 
         func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                             sizeForItemAt path: IndexPath) -> CGSize {
-            let w = max(collectionView.bounds.width, 1)
+            let full = max(collectionView.bounds.width, 1)
+            let w = max(1, floor(full * parent.options.widthFactor))
             guard parent.pages.indices.contains(path.item) else { return CGSize(width: w, height: max(360, collectionView.bounds.height)) }
             let page = parent.pages[path.item]
             let ratio = ratios[page.id] ?? (page.ratio > 0 ? page.ratio : 1.5)
             return CGSize(width: w, height: max(1, w * ratio))
+        }
+
+        func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                            insetForSectionAt section: Int) -> UIEdgeInsets {
+            let full = max(collectionView.bounds.width, 1)
+            let w = max(1, floor(full * parent.options.widthFactor))
+            let side = (full - w) / 2
+            return UIEdgeInsets(top: 0, left: side, bottom: 0, right: side)
+        }
+
+        func snapshot() -> MangaStripPosition? {
+            pending ?? measure() ?? lastPosition
         }
 
         /// Preserve the image-relative anchor even if a page initially had no dimensions.

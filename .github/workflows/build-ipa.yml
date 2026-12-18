@@ -21,7 +21,7 @@ jobs:
         run: brew install xcodegen
       - name: Test reader position compatibility
         run: |
-          swiftc Hehe/ReadingPosition.swift Tests/ReaderPositionTests.swift -o /tmp/yume-reader-tests
+          swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Tests/ReaderPositionTests.swift -o /tmp/yume-reader-tests
           /tmp/yume-reader-tests
       - name: Generate Xcode project
         run: xcodegen generate

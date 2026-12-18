@@ -12860,6 +12860,9 @@ struct MangaPageView: View {
     var autoBG = false
     let onTap: (CGFloat) -> Void
     var onRatio: ((CGFloat) -> Void)? = nil
+    var options = MangaReaderOptions()
+    var onZoom: (() -> Void)? = nil
+    @State private var cropped: UIImage?
     @State private var image: UIImage?
     @State private var failed = false
     @State private var note = ""
@@ -12914,20 +12917,32 @@ struct MangaPageView: View {
         .task(id: autoBG) {
             if autoBG, let image { await updateBackground(for: image) }
         }
+        .task(id: options.crop) {
+            if options.crop, !vertical, let image { await updateCrop(for: image) }
+            else { cropped = nil }
+        }
     }
 
-    /// Режим ленты: страницы идут одна под другой, высота по картинке.
+    /// The strip's only pan is the collection view. Double-tap opens an isolated
+    /// zoom view, so zooming cannot compete with the outer vertical scroll.
     @ViewBuilder
     private var flow: some View {
         if let image {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture { onTap(0.5) }
+            let picture = Image(uiImage: image).resizable().scaledToFit()
+                .frame(maxWidth: .infinity).contentShape(Rectangle())
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { onTap(0.5) }
+            if options.doubleTap, let onZoom {
+                picture.gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { value in
+                    switch value {
+                    case .first: onZoom()
+                    case .second: onTap(0.5)
+                    }
+                })
+                .accessibilityAction(named: Text("Увеличить")) { onZoom() }
+            } else {
+                picture.onTapGesture { onTap(0.5) }
+            }
         } else if failed {
             Button { failed = false; attempt += 1 } label: {
                 VStack(spacing: 8) {
@@ -12955,8 +12970,10 @@ struct MangaPageView: View {
     @ViewBuilder
     private func content(_ size: CGSize) -> some View {
         if let image {
-            ZoomableImageView(image: image, dim: dim, onTap: onTap)
+            ZoomableImageView(image: options.crop ? (cropped ?? image) : image, dim: dim, onTap: onTap, options: options)
                 .frame(width: size.width, height: size.height)
+                .accessibilityLabel("Страница \(page.commentPage)")
+                .accessibilityAction(named: Text("Показать или скрыть меню")) { onTap(0.5) }
         } else if failed {
             Button { failed = false; attempt += 1 } label: {
                 VStack(spacing: 10) {
@@ -12980,6 +12997,7 @@ struct MangaPageView: View {
     private func load() async {
         guard !Task.isCancelled else { return }
         image = nil
+        cropped = nil
         bg = nil
         failed = false
         note = ""
@@ -12989,6 +13007,7 @@ struct MangaPageView: View {
             if img.size.width > 0 { onRatio?(img.size.height / img.size.width) }
             // Цвет полей считается в фоне: для длинной страницы это заметная работа.
             if autoBG { await updateBackground(for: img) }
+            if options.crop && !vertical { await updateCrop(for: img) }
             return
         }
         if Task.isCancelled { return }
@@ -12996,6 +13015,12 @@ struct MangaPageView: View {
         guard !Task.isCancelled else { return }
         note = message
         failed = true
+    }
+
+    private func updateCrop(for img: UIImage) async {
+        let result = await Task.detached(priority: .utility) { MangaPageCrop.crop(img) }.value
+        guard !Task.isCancelled, image === img else { return }
+        cropped = result
     }
 
     private func updateBackground(for img: UIImage) async {
@@ -13011,6 +13036,10 @@ final class FitScrollView: UIScrollView {
     let imageView = UIImageView()
     private var lastSize: CGSize = .zero
     private weak var lastImage: UIImage?
+    var initialZoom: CGFloat?
+    var fitMode = "screen" {
+        didSet { if oldValue != fitMode { lastSize = .zero; setNeedsLayout() } }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -13021,7 +13050,14 @@ final class FitScrollView: UIScrollView {
             lastSize = bounds.size
             lastImage = img
             zoomScale = 1
-            let r = min(bounds.width / img.size.width, bounds.height / img.size.height)
+            let wr = bounds.width / img.size.width, hr = bounds.height / img.size.height
+            let r: CGFloat
+            switch fitMode {
+            case "width": r = wr
+            case "height": r = hr
+            case "original": r = 1 / max(window?.screen.scale ?? 1, 1)
+            default: r = min(wr, hr)
+            }
             let fit = CGSize(width: img.size.width * r, height: img.size.height * r)
             imageView.frame = CGRect(origin: .zero, size: fit)
             contentSize = fit
@@ -13030,7 +13066,15 @@ final class FitScrollView: UIScrollView {
         let iy = max((bounds.height - contentSize.height) / 2, 0)
         let inset = UIEdgeInsets(top: iy, left: ix, bottom: iy, right: ix)
         if contentInset != inset { contentInset = inset }
-        if relayout { contentOffset = CGPoint(x: -ix, y: -iy) }
+        if relayout {
+            contentOffset = CGPoint(x: -ix, y: -iy)
+            if let initialZoom {
+                self.initialZoom = nil
+                let z = min(max(initialZoom, minimumZoomScale), maximumZoomScale)
+                setZoomScale(z, animated: false)
+                contentOffset = CGPoint(x: max(0, (contentSize.width - bounds.width) / 2), y: 0)
+            }
+        }
     }
 }
 
@@ -13038,11 +13082,16 @@ struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
     var dim: CGFloat = 1
     let onTap: (CGFloat) -> Void
+    var options = MangaReaderOptions()
+    var startZoom = false
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {
         var onTap: ((CGFloat) -> Void)?
+        var doubleTap: UITapGestureRecognizer?
+        var zoomTarget: CGFloat = 2.6
+        var reduceMotion = false
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { (scrollView as? FitScrollView)?.imageView }
         func scrollViewDidZoom(_ scrollView: UIScrollView) { scrollView.setNeedsLayout() }
@@ -13056,13 +13105,13 @@ struct ZoomableImageView: UIViewRepresentable {
         @objc func double(_ g: UITapGestureRecognizer) {
             guard let s = g.view as? FitScrollView else { return }
             if s.zoomScale > s.minimumZoomScale + 0.05 {
-                s.setZoomScale(s.minimumZoomScale, animated: true)
+                s.setZoomScale(s.minimumZoomScale, animated: !reduceMotion)
             } else {
-                let target: CGFloat = 2.6
+                let target = zoomTarget
                 let p = g.location(in: s.imageView)
                 let w = s.bounds.width / target
                 let h = s.bounds.height / target
-                s.zoom(to: CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), animated: true)
+                s.zoom(to: CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), animated: !reduceMotion)
             }
         }
     }
@@ -13072,6 +13121,7 @@ struct ZoomableImageView: UIViewRepresentable {
         s.delegate = context.coordinator
         s.minimumZoomScale = 1
         s.maximumZoomScale = 5
+        if startZoom { s.initialZoom = options.zoom }
         s.bouncesZoom = true
         s.showsVerticalScrollIndicator = false
         s.showsHorizontalScrollIndicator = false
@@ -13082,6 +13132,7 @@ struct ZoomableImageView: UIViewRepresentable {
         s.addSubview(s.imageView)
         let dbl = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.double(_:)))
         dbl.numberOfTapsRequired = 2
+        context.coordinator.doubleTap = dbl
         let one = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.single(_:)))
         one.require(toFail: dbl)
         s.addGestureRecognizer(dbl)
@@ -13091,6 +13142,10 @@ struct ZoomableImageView: UIViewRepresentable {
 
     func updateUIView(_ s: FitScrollView, context: Context) {
         context.coordinator.onTap = onTap
+        context.coordinator.doubleTap?.isEnabled = options.doubleTap
+        context.coordinator.zoomTarget = options.zoom
+        context.coordinator.reduceMotion = UIAccessibility.isReduceMotionEnabled
+        s.fitMode = options.fit
         if s.imageView.image !== image {
             s.imageView.image = image
             s.setNeedsLayout()
@@ -13279,6 +13334,7 @@ struct BookPager: UIViewControllerRepresentable {
     @Binding var current: Int
     var backColor: UIColor = .black
     var themedBack = false
+    var rtl = false
     let content: (Int) -> AnyView
 
     final class Host: UIHostingController<AnyView> {
@@ -13317,13 +13373,13 @@ struct BookPager: UIViewControllerRepresentable {
 
         func pageViewController(_ pvc: UIPageViewController, viewControllerBefore vc: UIViewController) -> UIViewController? {
             guard let h = vc as? Host else { return nil }
-            if !parent.themedBack { return host(h.index - 1) }
+            if !parent.themedBack { return host(h.index + (parent.rtl ? 1 : -1)) }
             return h.isBack ? host(h.index) : back(h.index - 1)
         }
 
         func pageViewController(_ pvc: UIPageViewController, viewControllerAfter vc: UIViewController) -> UIViewController? {
             guard let h = vc as? Host else { return nil }
-            if !parent.themedBack { return host(h.index + 1) }
+            if !parent.themedBack { return host(h.index + (parent.rtl ? -1 : 1)) }
             return h.isBack ? host(h.index + 1) : back(h.index)
         }
 
@@ -13358,243 +13414,17 @@ struct BookPager: UIViewControllerRepresentable {
         pvc.view.backgroundColor = backColor
         if pvc.isDoubleSided != themedBack { pvc.isDoubleSided = themedBack }
         if c.shown != current, let h = c.host(current) {
-            let dir: UIPageViewController.NavigationDirection = current > c.shown ? .forward : .reverse
+            let dir: UIPageViewController.NavigationDirection = (current > c.shown) != rtl ? .forward : .reverse
             c.shown = current
             pvc.setViewControllers([h], direction: dir, animated: true)
         }
     }
 }
 
-/// Свои настройки читалки для одного тайтла (как в Mihon). Пока «enabled» выключено, работают общие.
-struct MangaTitlePrefs: Codable, Equatable {
-    var enabled = false
-    var anim = "slide"
-    var autoBG = false
-    var autoNext = true
-    var speed = 60.0
-    var dim = 0.0
-    var warm = 0.0
-    var gray = false
-}
-
 struct GrayIf: ViewModifier {
     let on: Bool
     func body(content: Content) -> some View {
         if on { content.saturation(0) } else { content }
-    }
-}
-
-struct MangaReaderSettings: View {
-    @Binding var titleMode: String
-    @Binding var defaultMode: String
-    @Binding var own: Bool
-    @Binding var anim: String
-    @Binding var autoBG: Bool
-    @Binding var autoNext: Bool
-    @Binding var speed: Double
-    @Binding var dim: Double
-    @Binding var warm: Double
-    @Binding var gray: Bool
-    let detected: String
-    @Environment(\.dismiss) private var dismiss
-
-    // MARK: кирпичики
-    private func header(_ icon: String, _ t: String, _ color: Color) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon).font(.system(size: 13, weight: .bold)).foregroundStyle(color)
-            Text(t.uppercased()).font(.footnote.weight(.bold)).tracking(0.6).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 6)
-    }
-
-    private func card<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 0) { content() }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 0.5))
-    }
-
-    private func note(_ t: String) -> some View {
-        Text(t).font(.footnote).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 12)
-    }
-
-    /// Плитки с иконкой: выбранная заливается акцентным градиентом.
-    private func tiles(_ options: [(String, String, String)], _ sel: Binding<String>) -> some View {
-        HStack(spacing: 10) {
-            ForEach(options, id: \.0) { o in
-                let on = sel.wrappedValue == o.0
-                Button {
-                    Haptics.select()
-                    withAnimation(.easeOut(duration: 0.18)) { sel.wrappedValue = o.0 }
-                } label: {
-                    VStack(spacing: 8) {
-                        Image(systemName: o.2).font(.system(size: 22, weight: .semibold))
-                        Text(o.1).font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                    }
-                    .foregroundStyle(on ? Color.white : Color.primary.opacity(0.85))
-                    .frame(maxWidth: .infinity, minHeight: 76)
-                    .background {
-                        if on {
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .shadow(color: Theme.accent.opacity(0.45), radius: 10, y: 4)
-                        } else {
-                            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.primary.opacity(0.08))
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.vertical, 14)
-    }
-
-    private func iconBox(_ icon: String, _ color: Color) -> some View {
-        Image(systemName: icon)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 30, height: 30)
-            .background(color.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func slider(_ icon: String, _ color: Color, _ title: String, _ v: Binding<Double>, _ range: ClosedRange<Double>, _ fmt: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                iconBox(icon, color)
-                Text(title).font(.system(size: 17))
-                Spacer()
-                Text(fmt).font(.system(size: 15, weight: .medium).monospacedDigit()).foregroundStyle(.secondary)
-            }
-            Slider(value: v, in: range).tint(Theme.accent)
-        }
-        .padding(.vertical, 12)
-    }
-
-    private func toggle(_ icon: String, _ color: Color, _ title: String, _ on: Binding<Bool>) -> some View {
-        Toggle(isOn: on) {
-            HStack(spacing: 12) {
-                iconBox(icon, color)
-                Text(title).font(.system(size: 17))
-            }
-        }
-        .tint(Theme.accent)
-        .frame(minHeight: 54)
-    }
-
-    private func str(_ b: Binding<Bool>) -> Binding<String> {
-        Binding(get: { b.wrappedValue ? "own" : "all" }, set: { b.wrappedValue = ($0 == "own") })
-    }
-
-    /// Выбор режима: для этого тайтла пишет его режим, для всех — ещё и общий по умолчанию (отдельный блок больше не нужен).
-    private var modeBinding: Binding<String> {
-        Binding(get: { titleMode },
-                set: { v in
-                    titleMode = v
-                    if !own { defaultMode = v }
-                })
-    }
-
-    // MARK: экран
-    var body: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Text("Настройки читалки").font(.headline)
-                HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: 46, height: 46)
-                            .glassShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                }
-            }
-            .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
-
-            ScrollView {
-                VStack(spacing: 18) {
-                    // для кого настройки
-                    VStack(spacing: 8) {
-                        HStack(spacing: 4) {
-                            ForEach([("all", "Для всех"), ("own", "Для этого тайтла")], id: \.0) { o in
-                                let on = str($own).wrappedValue == o.0
-                                Button {
-                                    Haptics.select()
-                                    withAnimation(.easeOut(duration: 0.2)) { str($own).wrappedValue = o.0 }
-                                } label: {
-                                    Text(o.1)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(on ? Color.white : Color.primary.opacity(0.8))
-                                        .frame(maxWidth: .infinity, minHeight: 42)
-                                        .background {
-                                            if on {
-                                                Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing))
-                                            }
-                                        }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(4)
-                        .background(Color.primary.opacity(0.08), in: Capsule())
-                        Text(own ? "Эти настройки действуют только в этом тайтле, остальные не меняются."
-                                 : "Изменения касаются всех тайтлов, у которых нет своих настроек.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 6)
-                    }
-
-                    header("rectangle.split.1x2", "Режим чтения", Theme.accent)
-                    card {
-                        tiles([("auto", "Авто", "wand.and.stars"), ("pages", "Страницы", "book"), ("scroll", "Лента", "arrow.up.and.down.text.horizontal")], modeBinding)
-                        Divider()
-                        note("«Страницы» для манги: листаешь свайпом. «Лента» для манхвы: прокручиваешь вниз. «Авто»: сейчас выбрано «\(detected)». Режим запоминается для тайтла\(own ? "." : ", а выбранный здесь станет режимом по умолчанию для остальных.")")
-                    }
-
-                    header("hand.draw", "Листание", .orange)
-                    card {
-                        tiles([("slide", "Сдвиг", "arrow.left.and.right"), ("fade", "Плавно", "circle.lefthalf.filled"), ("book", "Как в книге", "book.pages")], $anim)
-                        Divider()
-                        note("Работает в режиме «Страницы».")
-                    }
-
-                    header("play.circle", "Автопрокрутка", .green)
-                    card {
-                        slider("speedometer", .green, "Скорость", $speed, 15...240, "\(Int(speed))")
-                        Divider()
-                        toggle("forward.end.fill", .blue, "Сама переходить к следующей главе", $autoNext)
-                        Divider()
-                        note("Кнопка ▶ внизу в режиме «Лента». Касание ставит прокрутку на паузу.")
-                    }
-
-                    header("sun.max", "Экран", .yellow)
-                    card {
-                        slider("moon.fill", .indigo, "Затемнение", $dim, 0...0.7, "\(Int(dim * 100))%")
-                        Divider()
-                        slider("flame.fill", .orange, "Тёплый свет", $warm, 0...0.5, "\(Int(warm * 200))%")
-                        Divider()
-                        toggle("circle.lefthalf.striped.horizontal", .gray, "Чёрно-белый режим", $gray)
-                        Divider()
-                        toggle("rectangle.inset.filled", .teal, "Фон под страницу", $autoBG)
-                        Divider()
-                        note("Фон под страницу делает поля вокруг белыми или чёрными, чтобы не было тёмных полос у светлых страниц.")
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 28)
-            }
-        }
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .preferredColorScheme(.dark)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.hidden)
     }
 }
 
@@ -13976,6 +13806,14 @@ struct MangaReaderView: View {
     @State private var titleMode: String
     @State private var prefs: MangaTitlePrefs
     @State private var showSettings = false
+    @State private var globalOptions: MangaReaderOptions
+    @State private var showBookmarks = false
+    @State private var pendingBookmark: Bookmark?
+    @State private var liveTextPage: MangaPage?
+    @State private var zoomPage: MangaPage?
+    @ObservedObject private var bookmarks = BookmarkStore.shared
+    @AppStorage("manga.tapzones") private var legacyTapZones = true
+    @AppStorage("set.keepAwake") private var legacyKeepAwake = true
     @State private var sliding = false
     @State private var sliderValue = 0.0
     @State private var scroller = AutoScroller()
@@ -14001,6 +13839,9 @@ struct MangaReaderView: View {
         let saved = UserDefaults.standard.data(forKey: "manga.tprefs.\(novel.id)")
             .flatMap { try? JSONDecoder().decode(MangaTitlePrefs.self, from: $0) }
         _prefs = State(initialValue: saved ?? MangaTitlePrefs())
+        let advanced = UserDefaults.standard.data(forKey: "manga.options.v1")
+            .flatMap { try? JSONDecoder().decode(MangaReaderOptions.self, from: $0) }
+        _globalOptions = State(initialValue: advanced ?? MangaReaderOptions())
         _index = State(initialValue: min(max(start, 0), max(chapters.count - 1, 0)))
     }
 
@@ -14012,6 +13853,31 @@ struct MangaReaderView: View {
     private var effDim: Double { own ? prefs.dim : gDim }
     private var effWarm: Double { own ? prefs.warm : gWarm }
     private var effGray: Bool { own ? prefs.gray : gGray }
+    private var defaults: MangaReaderOptions {
+        var value = globalOptions
+        value.keepAwake = legacyKeepAwake
+        value.tapMode = legacyTapZones ? (value.tapMode == "wide" ? "wide" : "edges") : "center"
+        return value
+    }
+    private var options: MangaReaderOptions { own ? (prefs.advanced ?? defaults) : defaults }
+    private var advancedBinding: Binding<MangaReaderOptions> {
+        Binding(get: { options }, set: { value in
+            if own { prefs.advanced = value }
+            else {
+                globalOptions = value
+                legacyKeepAwake = value.keepAwake
+                legacyTapZones = value.tapMode != "center"
+                if let data = try? JSONEncoder().encode(value) {
+                    UserDefaults.standard.set(data, forKey: "manga.options.v1")
+                }
+            }
+        })
+    }
+
+    private func resetTitleSettings() {
+        prefs = MangaTitlePrefs()
+        titleMode = "auto"
+    }
 
     /// Значение читается и пишется либо в свои настройки тайтла, либо в общие.
     private func bind<T>(_ path: WritableKeyPath<MangaTitlePrefs, T>, _ global: Binding<T>) -> Binding<T> {
@@ -14025,6 +13891,8 @@ struct MangaReaderView: View {
                     if on && !prefs.enabled {
                         prefs.anim = anim; prefs.autoBG = gAutoBG; prefs.autoNext = autoNext
                         prefs.speed = autoSpeed; prefs.dim = gDim; prefs.warm = gWarm; prefs.gray = gGray
+                        prefs.advanced = defaults
+                        titleMode = defaultMode
                     }
                     prefs.enabled = on
                 })
@@ -14043,10 +13911,15 @@ struct MangaReaderView: View {
 
     private var shown: Int { vertical ? scrollPage : current }
 
-    private func persistPos() {
+    private var measuredStripPosition: MangaStripPosition {
+        (scroller.scrollView as? MangaStrip.StripView)?.snapshot?() ?? stripPosition
+    }
+
+    private func persistPos(snapshot: Bool = false) {
         guard let ch = chapter, loadedChapterID == ch.id, !loading, !pages.isEmpty else { return }
-        let n = min(max(shown, 0), pages.count - 1)
-        let fraction = vertical ? stripPosition.fraction : 0
+        let measured = vertical && snapshot ? measuredStripPosition : stripPosition
+        let n = min(max(vertical && snapshot ? measured.page : shown, 0), pages.count - 1)
+        let fraction = vertical ? measured.fraction : 0
         let pct = vertical ? min(100, Int((Double(n) + fraction) * 100 / Double(pages.count))) :
             (pages.count > 1 ? min(100, n * 100 / (pages.count - 1)) : 0)
         let pos = ReadPos(c: ch.id, p: n, b: 0, pct: shown >= pages.count || (vertical && reachedEnd) ? 100 : pct,
@@ -14067,7 +13940,8 @@ struct MangaReaderView: View {
 
     private func changeChapter(_ n: Int, keepAuto: Bool = false) {
         guard chapters.indices.contains(n), n != index else { return }
-        persistPos()
+        if pendingBookmark?.chapterID != chapters[n].id { pendingBookmark = nil }
+        persistPos(snapshot: true)
         ReadPosStore.shared.flush()
         if autoOn && !keepAuto { setAuto(false) }
         scroller.scrollView = nil
@@ -14076,7 +13950,7 @@ struct MangaReaderView: View {
     }
 
     private var vertical: Bool {
-        switch titleMode == "auto" ? defaultMode : titleMode {
+        switch own ? titleMode : defaultMode {
         case "scroll": return true
         case "pages": return false
         default: return autoVertical
@@ -14100,7 +13974,7 @@ struct MangaReaderView: View {
     private func pagesReady() -> Bool {
         guard !pages.isEmpty else { return false }
         let lo = min(max(scrollPage, 0), pages.count - 1)
-        let hi = min(lo + 1, pages.count - 1)
+        let hi = min(lo + (options.prefetch == "off" ? 0 : 1), pages.count - 1)
         for k in lo...hi {
             let p = pages[k]
             if ImageCache.shared.object(forKey: ImageCache.key(p.url, p.maxPixel)) == nil { return false }
@@ -14149,12 +14023,12 @@ struct MangaReaderView: View {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden = false }
             return
         }
-        if vertical || !Settings.bool("manga.tapzones", true) {
+        if vertical {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden.toggle() }
             return
         }
-        if x < 0.3 { turn(-1) }
-        else if x > 0.7 { turn(1) }
+        let delta = options.tapDelta(x)
+        if delta != 0 { turn(delta) }
         else { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
     }
 
@@ -14167,13 +14041,16 @@ struct MangaReaderView: View {
         let first = min(max(start, 0), list.count - 1)
         let cellular = DownloadManager.shared.expensive
         let isStrip = vertical
+        let policy = options
         preloadTask = Task {
             // 1. Текущая страница, затем соседние: готовые картинки в памяти.
             _ = await MangaImageStore.shared.image(for: list[first])
             var near: [Int] = []
-            let ahead = isStrip ? 1 : 3
-            for k in 1...ahead where first + k < list.count { near.append(first + k) }
-            if first > 0 { near.append(first - 1) }
+            let ahead = policy.decodedAhead(strip: isStrip)
+            if ahead > 0 {
+                for k in 1...ahead where first + k < list.count { near.append(first + k) }
+                if first > 0 { near.append(first - 1) }
+            }
             if isStrip {
                 for id in near {
                     guard !Task.isCancelled else { return }
@@ -14187,9 +14064,9 @@ struct MangaReaderView: View {
             // 2. Дальше по главе только скачиваем, по три за раз: сначала вперёд, потом назад.
             //    По мобильной сети — только ~10 страниц вперёд: модем чаще отдыхает, заряд и трафик экономятся.
             //    Окно сдвигается вместе с чтением, поэтому следующие страницы всё равно успевают подгрузиться.
-            let aheadEnd = cellular ? min(first + 12, list.count) : list.count
+            let aheadEnd = min(first + 1 + policy.diskAhead(cellular: cellular, count: list.count), list.count)
             var rest = Array((first + ahead + 1)..<max(first + ahead + 1, aheadEnd))
-            if !cellular { rest += Array((0..<max(first - 1, 0)).reversed()) }
+            if !cellular && policy.prefetch == "extended" { rest += Array((0..<max(first - 1, 0)).reversed()) }
             var i = 0
             while i < rest.count {
                 if Task.isCancelled { return }
@@ -14217,19 +14094,19 @@ struct MangaReaderView: View {
                     Color.black
                         .contentShape(Rectangle())
                         .onTapGesture { handleTap(0.5) }
-                    BookPager(count: pages.count + 1, current: $current) { i in
+                    BookPager(count: pages.count + 1, current: $current, rtl: options.rtl) { i in
                         i < pages.count
-                            ? AnyView(MangaPageView(page: pages[i], dim: 0.9, autoBG: effAutoBG, onTap: handleTap))
+                            ? AnyView(MangaPageView(page: pages[i], dim: 0.9, autoBG: effAutoBG, onTap: handleTap, options: options))
                             : AnyView(endCard)
                     }
-                    .frame(width: fitW, height: fitH)
+                    .frame(width: options.fit == "screen" ? fitW : geo.size.width, height: options.fit == "screen" ? fitH : geo.size.height)
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
             }
         case "fade":
             ZStack {
                 if current < pages.count {
-                    MangaPageView(page: pages[current], autoBG: effAutoBG, onTap: handleTap)
+                    MangaPageView(page: pages[current], autoBG: effAutoBG, onTap: handleTap, options: options)
                         .id(current)
                         .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 1.04)),
                                                 removal: .opacity))
@@ -14242,15 +14119,16 @@ struct MangaReaderView: View {
                 DragGesture(minimumDistance: 30).onEnded { v in
                     let dx = v.translation.width
                     guard abs(dx) > 60, abs(dx) > abs(v.translation.height) * 1.5 else { return }
-                    turn(dx < 0 ? 1 : -1)
+                    turn((dx < 0 ? 1 : -1) * (options.rtl ? -1 : 1))
                 }
             )
         default:
             TabView(selection: $current) {
-                ForEach(pages) { p in
-                    MangaPageView(page: p, autoBG: effAutoBG, onTap: handleTap).tag(p.id)
+                if options.rtl { endCard.tag(pages.count) }
+                ForEach(options.rtl ? Array(pages.reversed()) : pages) { p in
+                    MangaPageView(page: p, autoBG: effAutoBG, onTap: handleTap, options: options).tag(p.id)
                 }
-                endCard.tag(pages.count)
+                if !options.rtl { endCard.tag(pages.count) }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
         }
@@ -14341,6 +14219,85 @@ struct MangaReaderView: View {
         }
     }
 
+    private var activePage: MangaPage? {
+        guard !loading, loadedChapterID == chapter?.id, !pages.isEmpty else { return nil }
+        return pages[min(max(shown, 0), pages.count - 1)]
+    }
+
+    private var pageBookmark: Bookmark? {
+        guard let ch = chapter, let page = activePage else { return nil }
+        let fraction = vertical ? stripPosition.fraction : 0
+        return bookmarks.forTitle(novel.readKey).first {
+            !$0.isText && $0.chapterID == ch.id &&
+            ($0.mangaSourcePage ?? $0.position + 1) == page.commentPage &&
+            abs(($0.mangaFraction ?? 0) - fraction) < (vertical ? 0.015 : 1)
+        }
+    }
+
+    private func toggleBookmark() {
+        guard let ch = chapter, !loading, !pages.isEmpty else { return }
+        let anchor = vertical ? measuredStripPosition : MangaStripPosition(page: min(current, pages.count - 1))
+        let page = pages[min(max(anchor.page, 0), pages.count - 1)]
+        if let existing = bookmarks.forTitle(novel.readKey).first(where: {
+            !$0.isText && $0.chapterID == ch.id &&
+            ($0.mangaSourcePage ?? $0.position + 1) == page.commentPage &&
+            abs(($0.mangaFraction ?? 0) - anchor.fraction) < (vertical ? 0.015 : 1)
+        }) { bookmarks.remove(existing.id) }
+        else {
+            bookmarks.add(Bookmark(titleKey: novel.readKey, chapterID: ch.id,
+                                   chapterLabel: ch.title, position: page.id, isText: false,
+                                   snippet: "", note: "", created: Date(),
+                                   mangaFraction: vertical ? anchor.fraction : nil, mangaSourcePage: page.commentPage))
+        }
+        Haptics.tap()
+    }
+
+    private func openBookmark(_ mark: Bookmark) {
+        guard !mark.isText, let target = chapters.firstIndex(where: { $0.id == mark.chapterID }) else { return }
+        if target != index {
+            pendingBookmark = mark
+            changeChapter(target)
+        } else if !pages.isEmpty {
+            let n = mark.mangaSourcePage.flatMap { source in pages.firstIndex(where: { $0.commentPage == source }) } ?? mark.position
+            seek(n)
+            if vertical {
+                stripPosition.fraction = min(max(mark.mangaFraction ?? 0, 0), 1)
+                jumpTick += 1
+            }
+        }
+    }
+
+    private var extraControls: some View {
+        HStack(spacing: 0) {
+            Menu {
+                Button { toggleBookmark() } label: {
+                    Label(pageBookmark == nil ? "Добавить закладку" : "Удалить закладку",
+                          systemImage: pageBookmark == nil ? "bookmark" : "bookmark.slash")
+                }.disabled(activePage == nil)
+                Button { if autoOn { setAuto(false) }; showBookmarks = true } label: {
+                    Label("Все закладки", systemImage: "book.closed")
+                }
+            } label: {
+                Image(systemName: pageBookmark == nil ? "bookmark" : "bookmark.fill")
+                    .foregroundStyle(pageBookmark == nil ? Color.white : Theme.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("Закладки")
+            Button {
+                if autoOn { setAuto(false) }
+                if let scroll = scroller.scrollView { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+                if vertical, !pages.isEmpty {
+                    let p = min(max(measuredStripPosition.page, 0), pages.count - 1)
+                    liveTextPage = pages[p]
+                } else if let page = activePage { liveTextPage = page }
+            } label: {
+                Image(systemName: "text.viewfinder").frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(activePage == nil)
+            .accessibilityLabel("Live Text")
+        }
+    }
+
     private var lowerChrome: some View {
         VStack(alignment: .trailing, spacing: 8) {
             if vertical && !loading && !pages.isEmpty && loadedChapterID == chapter?.id {
@@ -14399,7 +14356,9 @@ struct MangaReaderView: View {
                 Spacer()
                 Text(pages.isEmpty ? "…" : "\(sliding ? Int(sliderValue) + 1 : min(shown + 1, pages.count)) / \(pages.count)")
                     .font(.footnote.monospacedDigit())
-                Spacer()
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                extraControls
                 if !vertical { commentControl }
                 Button { go(1) } label: { Image(systemName: "forward.end").frame(width: 44, height: 44) }
                     .disabled(index + 1 >= chapters.count)
@@ -14424,18 +14383,22 @@ struct MangaReaderView: View {
             Group {
             if !pages.isEmpty, loadedChapterID == chapter?.id {
                 if vertical {
-                    MangaStrip(pages: pages, position: stripPosition, jump: jumpTick, autoBG: effAutoBG,
-                               onTap: handleTap, onPosition: { [chapterID = loadedChapterID] pos, end in
+                    MangaStrip(pages: pages, position: stripPosition, jump: jumpTick, autoBG: effAutoBG, options: options,
+                               onTap: handleTap, onZoom: { page in
+                                   if autoOn { setAuto(false) }
+                                   if let scroll = scroller.scrollView { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+                                   zoomPage = page
+                               }, onPosition: { [chapterID = loadedChapterID] pos, end in
                                    guard chapterID == loadedChapterID else { return }
                                    updateStrip(pos, end: end)
                                },
                                onScrollView: { scroller.scrollView = $0 }, end: AnyView(endCard))
                         .id("v\(index)")
-                        .ignoresSafeArea()
+                        .modifier(MangaImmersiveLayout(enabled: options.immersive))
                 } else {
                     pagedView
-                        .id("p\(index)-\(effAnim)")
-                        .ignoresSafeArea()
+                        .id("p\(index)-\(effAnim)-\(options.direction)-\(options.fit)-\(options.crop)-\(options.doubleTap)-\(options.doubleTapScale)-\(effAutoBG)")
+                        .modifier(MangaImmersiveLayout(enabled: options.immersive))
                 }
             }
             }
@@ -14461,14 +14424,25 @@ struct MangaReaderView: View {
                 if !chromeHidden { topBar.transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity)) }
                 Spacer()
                 if !chromeHidden { lowerChrome.transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity)) }
+                else if options.showProgress, !pages.isEmpty {
+                    Text("\(min(shown + 1, pages.count)) / \(pages.count)")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .mangaReaderGlass(Capsule())
+                        .padding(.bottom, 8)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("Страница \(min(shown + 1, pages.count)) из \(pages.count)")
+                }
             }
         }
         .onChange(of: shown) { _ in if !vertical { persistPos() } }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { persistPos(); ReadPosStore.shared.flush() }
+            if phase != .active { persistPos(snapshot: true); ReadPosStore.shared.flush() }
+            else { MangaOrientationDelegate.apply(options.orientation) }
         }
-        .statusBarHidden(chromeHidden)
-        .preferredColorScheme(.dark)
+        .statusBarHidden(chromeHidden && options.immersive)
+        .persistentSystemOverlays(chromeHidden && options.immersive ? .hidden : .visible)
         .task(id: index) { await load() }
         .onChange(of: current) { v in
             Haptics.select()
@@ -14487,12 +14461,16 @@ struct MangaReaderView: View {
                 if stripPosition.page != scrollPage { stripPosition = MangaStripPosition(page: scrollPage) }
                 jumpTick += 1
             } else {
-                current = min(scrollPage, pages.count - 1)
+                stripPosition = measuredStripPosition
+                current = min(stripPosition.page, pages.count - 1)
                 scroller.scrollView = nil
             }
             if !v && autoOn { setAuto(false) }
         }
         .onChange(of: effSpeed) { v in scroller.speed = CGFloat(v) }
+        .onChange(of: options.keepAwake) { UIApplication.shared.isIdleTimerDisabled = $0 }
+        .onChange(of: options.orientation) { MangaOrientationDelegate.apply($0) }
+        .onChange(of: options.prefetch) { _ in if !pages.isEmpty { preload(from: shown) } }
         .onChange(of: prefs) { v in
             if let d = try? JSONEncoder().encode(v) { UserDefaults.standard.set(d, forKey: "manga.tprefs.\(novel.id)") }
         }
@@ -14504,7 +14482,7 @@ struct MangaReaderView: View {
                                 anim: bind(\.anim, $anim), autoBG: bind(\.autoBG, $gAutoBG),
                                 autoNext: bind(\.autoNext, $autoNext), speed: bind(\.speed, $autoSpeed),
                                 dim: bind(\.dim, $gDim), warm: bind(\.warm, $gWarm), gray: bind(\.gray, $gGray),
-                                detected: autoVertical ? "лента" : "страницы")
+                                options: advancedBinding, detected: autoVertical ? "лента" : "страницы", resetTitle: resetTitleSettings)
         }
         .sheet(isPresented: $showChapters) {
             MangaChapterPicker(chapters: chapters, current: index, readKey: novel.readKey) { i in
@@ -14522,17 +14500,27 @@ struct MangaReaderView: View {
                     .presentationDragIndicator(.visible)
             }
         }
+        .sheet(isPresented: $showBookmarks) {
+            BookmarksSheet(titleKey: novel.readKey, titleName: novel.displayTitle, showHighlights: false,
+                           onBookmark: openBookmark, onHighlight: { _ in })
+        }
+        .sheet(item: $liveTextPage) { page in MangaLiveTextSheet(page: page) }
+        .sheet(item: $zoomPage) { page in MangaZoomSheet(page: page, options: options) }
         .task(id: index) {
             // Пока читаешь начало главы, тихо подгружаем первые комментарии к ней.
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard !Task.isCancelled, let c = chapter else { return }
             commentsCache.prefetch(c, novel: novel)
         }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true) }
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = options.keepAwake
+            MangaOrientationDelegate.apply(options.orientation)
+        }
         .onDisappear {
-            persistPos()
+            persistPos(snapshot: true)
             ReadPosStore.shared.flush()
             UIApplication.shared.isIdleTimerDisabled = false
+            MangaOrientationDelegate.apply("auto")
             preloadTask?.cancel()
             historyTask?.cancel()
             scroller.stop()
@@ -14545,7 +14533,7 @@ struct MangaReaderView: View {
         guard !chromeHidden, !showComments, !loading, loadedChapterID == chapter?.id else { return }
         if autoOn { setAuto(false) }
         if let scroll = scroller.scrollView { scroll.setContentOffset(scroll.contentOffset, animated: false) }
-        persistPos()
+        persistPos(snapshot: true)
         commentsPage = page
         Haptics.tap()
         showComments = true
@@ -14558,7 +14546,10 @@ struct MangaReaderView: View {
 
     private func load() async {
         guard let ch = chapter else { return }
-        let saved = chapterPositions[ch.id] ?? ReadPosStore.shared.get(novel.readKey).flatMap { $0.c == ch.id ? $0 : nil }
+        let bookmark = pendingBookmark?.chapterID == ch.id ? pendingBookmark : nil
+        let saved = bookmark.map { ReadPos(c: ch.id, p: $0.position, b: 0, pct: 0, t: 0,
+                                            mangaFraction: $0.mangaFraction, mangaSourcePage: $0.mangaSourcePage) }
+            ?? chapterPositions[ch.id] ?? ReadPosStore.shared.get(novel.readKey).flatMap { $0.c == ch.id ? $0 : nil }
         preloadTask?.cancel()
         loading = true
         loadedChapterID = nil
@@ -14589,6 +14580,7 @@ struct MangaReaderView: View {
                     current = stripPosition.page
                     scrollPage = current
                 }
+                if bookmark != nil { pendingBookmark = nil }
                 sliderValue = Double(current)
                 loadedChapterID = ch.id
                 preload(from: current)
@@ -15959,19 +15951,6 @@ struct NoteRequest: Identifiable {
     let save: (String) -> Void
 }
 
-struct Bookmark: Codable, Identifiable {
-    var id = UUID()
-    let titleKey: Int
-    let chapterID: Int
-    let chapterLabel: String
-    /// Манга: номер страницы (с нуля). Ранобэ: смещение в тексте главы.
-    let position: Int
-    let isText: Bool
-    let snippet: String
-    var note: String
-    let created: Date
-}
-
 @MainActor
 final class BookmarkStore: ObservableObject {
     static let shared = BookmarkStore()
@@ -16164,7 +16143,7 @@ struct BookmarksSheet: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(b.chapterLabel).font(.subheadline.weight(.semibold))
-                                Text(b.isText ? b.snippet : "Страница \(b.position + 1)")
+                                Text(b.isText ? b.snippet : "Страница \(b.mangaSourcePage ?? b.position + 1)" + (b.mangaFraction.map { " · \(Int($0 * 100))%" } ?? ""))
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                 if !b.note.isEmpty {
                                     Text(b.note).font(.caption).foregroundStyle(Theme.accent)
@@ -16561,6 +16540,8 @@ struct SimilarSection: View {
 // MARK: - App
 @main
 struct HeheApp: App {
+    @UIApplicationDelegateAdaptor(MangaOrientationDelegate.self) private var orientationDelegate
+
     init() {
         BackupManager.restoreOnLaunch()
         // Неактивные вкладки — серые с оттенком акцента, а не чистые серые/чёрные

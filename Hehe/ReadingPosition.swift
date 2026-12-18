@@ -36,3 +36,19 @@ struct MangaStripPosition: Equatable {
         Self(page: page, fraction: clamp(Double((offset - start) / max(height, 1))))
     }
 }
+
+struct Bookmark: Codable, Identifiable {
+    var id = UUID()
+    let titleKey: Int
+    let chapterID: Int
+    let chapterLabel: String
+    /// Манга: номер страницы (с нуля). Ранобэ: смещение в тексте главы.
+    let position: Int
+    let isText: Bool
+    let snippet: String
+    var note: String
+    let created: Date
+    var mangaFraction: Double? = nil
+    var mangaSourcePage: Int? = nil
+}
+
