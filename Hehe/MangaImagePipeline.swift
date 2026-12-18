@@ -49,6 +49,8 @@ enum ReaderPageCache {
 
     @MainActor static func contains(_ page: MangaPage) -> Bool { image(key(for: page)) != nil }
 
+    @MainActor static func cachedImage(_ page: MangaPage) -> UIImage? { image(key(for: page)) }
+
     fileprivate static func image(_ key: ReaderPageKey) -> UIImage? {
         _ = warning
         return cache.object(forKey: key.memoryKey)

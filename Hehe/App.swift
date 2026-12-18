@@ -12777,6 +12777,7 @@ struct MangaPageView: View {
     var onRatio: ((CGFloat) -> Void)? = nil
     var options = MangaReaderOptions()
     var onZoom: (() -> Void)? = nil
+    var onPagingBlocked: ((Bool) -> Void)? = nil
     @State private var cropped: UIImage?
     @State private var image: UIImage?
     @State private var failed = false
@@ -12884,8 +12885,8 @@ struct MangaPageView: View {
 
     @ViewBuilder
     private func content(_ size: CGSize) -> some View {
-        if let image {
-            ZoomableImageView(image: options.crop ? (cropped ?? image) : image, dim: dim, onTap: onTap, options: options)
+        if let image = image ?? ReaderPageCache.cachedImage(page) {
+            ZoomableImageView(image: options.crop ? (cropped ?? image) : image, dim: dim, onTap: onTap, options: options, onPagingBlocked: onPagingBlocked)
                 .frame(width: size.width, height: size.height)
                 .accessibilityLabel("Страница \(page.commentPage)")
                 .accessibilityAction(named: Text("Показать или скрыть меню")) { onTap(0.5) }
@@ -12913,9 +12914,13 @@ struct MangaPageView: View {
         let span = ReaderDiagnostics.begin("PageViewLoad")
         defer { ReaderDiagnostics.end("PageViewLoad", span) }
         guard !Task.isCancelled else { return }
-        image = nil
-        cropped = nil
-        bg = nil
+        let prepared = vertical ? nil : ReaderPageCache.cachedImage(page)
+        if image !== prepared || prepared == nil {
+            cropped = nil
+            bg = nil
+        }
+        image = prepared
+        if prepared == nil { onPagingBlocked?(false) }
         failed = false
         note = ""
         let result = await MangaImageStore.shared.result(for: page)
@@ -12954,6 +12959,18 @@ final class FitScrollView: UIScrollView {
     private var lastSize: CGSize = .zero
     private weak var lastImage: UIImage?
     var initialZoom: CGFloat?
+    var onPagingBlocked: ((Bool) -> Void)?
+    private var lastPagingBlock: Bool?
+    var zoomGestureActive = false
+
+    func reportPagingBlock() {
+        guard onPagingBlocked != nil, bounds.width > 1 else { return }
+        let blocked = zoomGestureActive || isZooming || zoomScale > minimumZoomScale + 0.05 ||
+            contentSize.width > bounds.width + 1
+        guard lastPagingBlock != blocked else { return }
+        lastPagingBlock = blocked
+        onPagingBlocked?(blocked)
+    }
     var fitMode = "screen" {
         didSet { if oldValue != fitMode { lastSize = .zero; setNeedsLayout() } }
     }
@@ -12992,6 +13009,7 @@ final class FitScrollView: UIScrollView {
                 contentOffset = CGPoint(x: max(0, (contentSize.width - bounds.width) / 2), y: 0)
             }
         }
+        reportPagingBlock()
     }
 }
 
@@ -13001,6 +13019,7 @@ struct ZoomableImageView: UIViewRepresentable {
     let onTap: (CGFloat) -> Void
     var options = MangaReaderOptions()
     var startZoom = false
+    var onPagingBlocked: ((Bool) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -13011,7 +13030,21 @@ struct ZoomableImageView: UIViewRepresentable {
         var reduceMotion = false
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { (scrollView as? FitScrollView)?.imageView }
-        func scrollViewDidZoom(_ scrollView: UIScrollView) { scrollView.setNeedsLayout() }
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            scrollView.setNeedsLayout()
+            (scrollView as? FitScrollView)?.reportPagingBlock()
+        }
+        func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+            guard let s = scrollView as? FitScrollView else { return }
+            s.zoomGestureActive = true
+            s.reportPagingBlock()
+        }
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            guard let s = scrollView as? FitScrollView else { return }
+            s.zoomGestureActive = false
+            s.reportPagingBlock()
+            s.setNeedsLayout()
+        }
 
         @objc func single(_ g: UITapGestureRecognizer) {
             guard let s = g.view as? UIScrollView else { return }
@@ -13062,6 +13095,7 @@ struct ZoomableImageView: UIViewRepresentable {
         context.coordinator.doubleTap?.isEnabled = options.doubleTap
         context.coordinator.zoomTarget = options.zoom
         context.coordinator.reduceMotion = UIAccessibility.isReduceMotionEnabled
+        s.onPagingBlocked = onPagingBlocked
         s.fitMode = options.fit
         if s.imageView.image !== image {
             s.imageView.image = image
@@ -14001,56 +14035,15 @@ struct MangaReaderView: View {
 
     @ViewBuilder
     private var pagedView: some View {
-        switch effAnim {
-        case "book":
-            GeometryReader { geo in
-                let ref = pages[min(current, max(pages.count - 1, 0))]
-                let ratio = ref.ratio > 0 ? ref.ratio : 1.5
-                let w0 = geo.size.width
-                let h0 = w0 * ratio
-                let fitH = min(h0, geo.size.height)
-                let fitW = h0 > geo.size.height ? fitH / ratio : w0
-                ZStack {
-                    Color.black
-                        .contentShape(Rectangle())
-                        .onTapGesture { handleTap(0.5) }
-                    BookPager(count: pages.count + 1, current: $current, rtl: options.rtl) { i in
-                        i < pages.count
-                            ? AnyView(MangaPageView(page: pages[i], dim: 0.9, autoBG: effAutoBG, onTap: handleTap, options: options))
-                            : AnyView(endCard)
-                    }
-                    .frame(width: options.fit == "screen" ? fitW : geo.size.width, height: options.fit == "screen" ? fitH : geo.size.height)
-                }
-                .frame(width: geo.size.width, height: geo.size.height)
+        MangaPager(count: pages.count + 1, current: $current, rtl: options.rtl,
+                   mode: ReaderPagerMode(setting: effAnim, reduceMotion: reduceMotion),
+                   reduceMotion: reduceMotion, options: options) { i, onPagingBlocked in
+            if i < pages.count {
+                return AnyView(MangaPageView(page: pages[i], dim: effAnim == "book" ? 0.9 : 1,
+                                             autoBG: effAutoBG, onTap: handleTap, options: options,
+                                             onPagingBlocked: onPagingBlocked))
             }
-        case "fade":
-            ZStack {
-                if current < pages.count {
-                    MangaPageView(page: pages[current], autoBG: effAutoBG, onTap: handleTap, options: options)
-                        .id(current)
-                        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 1.04)),
-                                                removal: .opacity))
-                } else {
-                    endCard.id(current).transition(.opacity)
-                }
-            }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: current)
-            .gesture(
-                DragGesture(minimumDistance: 30).onEnded { v in
-                    let dx = v.translation.width
-                    guard abs(dx) > 60, abs(dx) > abs(v.translation.height) * 1.5 else { return }
-                    turn((dx < 0 ? 1 : -1) * (options.rtl ? -1 : 1))
-                }
-            )
-        default:
-            TabView(selection: $current) {
-                if options.rtl { endCard.tag(pages.count) }
-                ForEach(options.rtl ? Array(pages.reversed()) : pages) { p in
-                    MangaPageView(page: p, autoBG: effAutoBG, onTap: handleTap, options: options).tag(p.id)
-                }
-                if !options.rtl { endCard.tag(pages.count) }
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+            return AnyView(endCard)
         }
     }
 
@@ -14317,7 +14310,7 @@ struct MangaReaderView: View {
                         .modifier(MangaImmersiveLayout(enabled: options.immersive))
                 } else {
                     pagedView
-                        .id("p\(index)-\(effAnim)-\(options.direction)-\(options.fit)-\(options.crop)-\(options.doubleTap)-\(options.doubleTapScale)-\(effAutoBG)")
+                        .id("p\(index)-\(effAnim)-\(options.direction)-\(options.fit)-\(options.crop)-\(options.doubleTap)-\(options.doubleTapScale)-\(effAutoBG)-\(reduceMotion)")
                         .modifier(MangaImmersiveLayout(enabled: options.immersive))
                 }
             }
