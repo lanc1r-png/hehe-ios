@@ -70,3 +70,5 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 ## Reader Engine 2.0 — 2026-12-19, этап 03
 - База 8381834, design/accessibility-final / PR #23. Новый MangaPager.swift и ReaderPagerState.swift: native slide/pageCurl, интерактивный fade, единое состояние и окно соседних хостов; App.swift: интеграция и блокирование перелистывания при зуме; MangaImagePipeline.swift: чтение готового изображения из cache. Ранобэ BookPager и MangaStrip не заменялись. Новых зависимостей нет.
 - Tests/ReaderPagerStateTests.swift и общий runner, дополнительные signposts, план и QA обновлены. Локально Xcode/swiftc отсутствуют; CI и ручная приёмка ожидаются. Изменения вида: curl на весь viewport; Reduce Motion отключает curl. Не заявлять выигрыша FPS без измерений. Этап 04 только после согласования.
+
+- 2026-12-19: CI [50413843829](https://github.com/lanc1r-png/hehe-ios/actions/runs/50413843829) для кодового коммита `1bc2eb1009dd3b398e16f410f8863b5557070c7e` — success: все три набора Swift-тестов, XcodeGen, Release iphoneos, упаковка и upload IPA. Ручная приёмка, реальный hitch rate и peak RAM на iPhone не подтверждены. Этап 04 не начат.
