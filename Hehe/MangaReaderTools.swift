@@ -65,10 +65,16 @@ final class MangaLiveTextModel: ObservableObject {
     @Published var image: UIImage?
     @Published var scanning = true
     @Published var message: String?
+    private var transcript = ""
 
     var selectedOrAll: String {
-        let selected = interaction.selectedText
-        return selected.isEmpty ? interaction.text : selected
+        if #available(iOS 17.0, *) {
+            let selected = interaction.selectedText
+            return selected.isEmpty ? transcript : selected
+        }
+        // iOS 16 offers selection/copy via VisionKit's native context menu.
+        // Our separate copy button can copy the recognized transcript.
+        return transcript
     }
 
     func load(_ page: MangaPage) async {
@@ -84,9 +90,10 @@ final class MangaLiveTextModel: ObservableObject {
         do {
             let analysis = try await ImageAnalyzer().analyze(img, configuration: ImageAnalyzer.Configuration([.text]))
             guard !Task.isCancelled else { return }
+            transcript = analysis.transcript
             interaction.analysis = analysis
             interaction.preferredInteractionTypes = .textSelection
-            if interaction.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 message = "Текст на изображении не распознан."
             }
         } catch {
