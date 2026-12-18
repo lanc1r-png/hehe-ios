@@ -7893,6 +7893,13 @@ final class CommentsViewModel: ObservableObject {
     /// id комментариев, пришедших по запросу конкретной страницы манги (как делает сайт: `post_page`).
     @Published var pageIDs: [Int: Set<Int>] = [:]
     @Published var loadingPages: Set<Int> = []
+    @Published private var partialPages: Set<Int> = []
+
+    func pageCountLabel(_ pp: Int) -> String? {
+        guard pageIDs[pp] != nil else { return nil }
+        let count = items.filter { onPostPage($0, pp) }.count
+        return "\(count)" + (partialPages.contains(pp) ? "+" : "")
+    }
 
     /// Загружает комментарии одной страницы главы напрямую с сервера — один быстрый запрос
     /// вместо перебора всех комментариев главы (раньше к дальним страницам они могли не дойти).
@@ -7902,14 +7909,17 @@ final class CommentsViewModel: ObservableObject {
         defer { loadingPages.remove(pp) }
         var ids = Set<Int>()
         var pg = 1
+        var complete = false
         while pg <= 5 {
-            guard let (list, hasNext) = try? await fetch(page: pg, postPage: pp) else { break }
+            guard !Task.isCancelled, let (list, hasNext) = try? await fetch(page: pg, postPage: pp) else { return }
             let known = Set(items.map { $0.id })
             items += list.filter { !known.contains($0.id) }
             ids.formUnion(list.map { $0.id })
-            if hasNext != true || list.isEmpty { break }
+            if hasNext == false || list.isEmpty { complete = true; break }
+            if hasNext == nil { break }
             pg += 1
         }
+        if !complete { partialPages.insert(pp) }
         pageIDs[pp] = ids
     }
 
@@ -11512,16 +11522,6 @@ final class ReadStore: ObservableObject {
     }
 }
 
-/// Где остановился читатель: глава и место внутри неё (страница манги или смещение в тексте ранобэ).
-struct ReadPos: Codable {
-    var c: Int      // id главы
-    var p: Int      // манга: страница с нуля; ранобэ (страницы): смещение в тексте
-    var b: Int      // ранобэ (прокрутка): номер блока
-    var pct: Int    // прочитано в главе, %
-    var t: Int      // когда, секунды
-    var n: Int? = nil   // манга: всего страниц в главе
-}
-
 @MainActor
 final class ReadPosStore {
     static let shared = ReadPosStore()
@@ -11552,7 +11552,13 @@ final class ReadPosStore {
         }
     }
 
+    func flush() {
+        saveTask?.cancel()
+        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+    }
+
     func clear() {
+        saveTask?.cancel()
         items = [:]
         UserDefaults.standard.removeObject(forKey: key)
     }
@@ -12654,7 +12660,9 @@ struct MangaPage: Identifiable, Hashable {
     let urls: [URL]
     let width: CGFloat
     let height: CGFloat
+    var sourcePage: Int? = nil
 
+    var commentPage: Int { sourcePage ?? id + 1 }
     var url: URL { urls[0] }
     var ratio: CGFloat { width > 0 && height > 0 ? height / width : 0 }
     /// Страница должна занять по ширине экран, поэтому длинным полосам разрешаем больше пикселей.
@@ -12722,11 +12730,11 @@ enum MangaService {
               let d = root["data"] as? [String: Any] else { return nil }
         let raw = (d["pages"] as? [[String: Any]]) ?? []
         var out: [MangaPage] = []
-        for p in raw {
+        for (ordinal, p) in raw.enumerated() {
             guard J.str(p["url"]) ?? J.str(p["image"]) != nil else { continue }
             let f = store.mangaPageFile(novel, chapter, out.count)
             guard FileManager.default.fileExists(atPath: f.path) else { return nil }
-            out.append(MangaPage(id: out.count, urls: [f], width: num(p["width"]), height: num(p["height"])))
+            out.append(MangaPage(id: out.count, urls: [f], width: num(p["width"]), height: num(p["height"]), sourcePage: ordinal + 1))
         }
         return out.isEmpty ? nil : out
     }
@@ -12744,7 +12752,7 @@ enum MangaService {
     static func parse(_ d: [String: Any], bases: [String]) -> [MangaPage] {
         let raw = (d["pages"] as? [[String: Any]]) ?? []
         var out: [MangaPage] = []
-        for p in raw {
+        for (ordinal, p) in raw.enumerated() {
             guard let path = J.str(p["url"]) ?? J.str(p["image"]) else { continue }
             var urls: [URL] = []
             for b in bases {
@@ -12753,7 +12761,7 @@ enum MangaService {
                 }
             }
             if urls.isEmpty { continue }
-            out.append(MangaPage(id: out.count, urls: urls, width: num(p["width"]), height: num(p["height"])))
+            out.append(MangaPage(id: out.count, urls: urls, width: num(p["width"]), height: num(p["height"]), sourcePage: ordinal + 1))
         }
         return out
     }
@@ -12851,7 +12859,7 @@ struct MangaPageView: View {
     var dim: CGFloat = 1
     var autoBG = false
     let onTap: (CGFloat) -> Void
-    var onSwipeUp: (() -> Void)? = nil
+    var onRatio: ((CGFloat) -> Void)? = nil
     @State private var image: UIImage?
     @State private var failed = false
     @State private var note = ""
@@ -12918,6 +12926,8 @@ struct MangaPageView: View {
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture { onTap(0.5) }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onTap(0.5) }
         } else if failed {
             Button { failed = false; attempt += 1 } label: {
                 VStack(spacing: 8) {
@@ -12945,15 +12955,8 @@ struct MangaPageView: View {
     @ViewBuilder
     private func content(_ size: CGSize) -> some View {
         if let image {
-            if page.ratio > 2.2 {
-                ScrollView(.vertical, showsIndicators: false) {
-                    Image(uiImage: image).resizable().scaledToFit().frame(width: size.width)
-                }
-                .simultaneousGesture(SpatialTapGesture().onEnded { v in onTap(v.location.x / max(size.width, 1)) })
-            } else {
-                ZoomableImageView(image: image, dim: dim, onTap: onTap, onSwipeUp: onSwipeUp)
-                    .frame(width: size.width, height: size.height)
-            }
+            ZoomableImageView(image: image, dim: dim, onTap: onTap)
+                .frame(width: size.width, height: size.height)
         } else if failed {
             Button { failed = false; attempt += 1 } label: {
                 VStack(spacing: 10) {
@@ -12982,7 +12985,8 @@ struct MangaPageView: View {
         note = ""
         if let img = await MangaImageStore.shared.image(for: page) {
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.15)) { image = img }
+            image = img
+            if img.size.width > 0 { onRatio?(img.size.height / img.size.width) }
             // Цвет полей считается в фоне: для длинной страницы это заметная работа.
             if autoBG { await updateBackground(for: img) }
             return
@@ -13034,61 +13038,11 @@ struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
     var dim: CGFloat = 1
     let onTap: (CGFloat) -> Void
-    /// Свайп вверх по странице (только без зума) — открыть комментарии
-    var onSwipeUp: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UIScrollViewDelegate {
         var onTap: ((CGFloat) -> Void)?
-        var onSwipeUp: (() -> Void)?
-
-        /// Начинаем, только если страница не увеличена и палец идёт явно вверх, а не вбок (листание).
-        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard let pan = g as? UIPanGestureRecognizer, let s = pan.view as? UIScrollView else { return true }
-            guard onSwipeUp != nil, s.zoomScale <= s.minimumZoomScale + 0.02 else { return false }
-            let v = pan.velocity(in: s)
-            return v.y < 0 && abs(v.y) > abs(v.x) * 2
-        }
-
-        func gestureRecognizer(_ g: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-
-        /// Жесты листания страниц, которые мы временно выключили на время свайпа вверх.
-        private var paused: [UIGestureRecognizer] = []
-
-        @objc func swipe(_ g: UIPanGestureRecognizer) {
-            guard let s = g.view else { return }
-            switch g.state {
-            case .began:
-                // Палец пошёл вверх — блокируем перелистывание, пока свайп не закончится,
-                // чтобы небольшой увод вбок не перевернул страницу.
-                var v = s.superview
-                while let x = v {
-                    for r in x.gestureRecognizers ?? [] where r is UIPanGestureRecognizer && r.isEnabled {
-                        r.isEnabled = false
-                        paused.append(r)
-                    }
-                    v = x.superview
-                }
-            case .ended:
-                restore()
-                let t = g.translation(in: s)
-                let vel = g.velocity(in: s)
-                // Длинный или быстрый свайп в основном вверх (небольшой наклон допустим).
-                guard abs(t.y) > abs(t.x) * 1.2 else { return }
-                if t.y < -110 || (t.y < -60 && vel.y < -900) { onSwipeUp?() }
-            case .cancelled, .failed:
-                restore()
-            default:
-                break
-            }
-        }
-
-        private func restore() {
-            for r in paused { r.isEnabled = true }
-            paused.removeAll()
-        }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { (scrollView as? FitScrollView)?.imageView }
         func scrollViewDidZoom(_ scrollView: UIScrollView) { scrollView.setNeedsLayout() }
@@ -13132,16 +13086,11 @@ struct ZoomableImageView: UIViewRepresentable {
         one.require(toFail: dbl)
         s.addGestureRecognizer(dbl)
         s.addGestureRecognizer(one)
-        let up = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swipe(_:)))
-        up.delegate = context.coordinator
-        up.cancelsTouchesInView = false
-        s.addGestureRecognizer(up)
         return s
     }
 
     func updateUIView(_ s: FitScrollView, context: Context) {
         context.coordinator.onTap = onTap
-        context.coordinator.onSwipeUp = onSwipeUp
         if s.imageView.image !== image {
             s.imageView.image = image
             s.setNeedsLayout()
@@ -13171,81 +13120,74 @@ final class ChapterCommentsCache {
     }
 }
 
-/// Превью комментариев в конце главы (режим «Лента»): долистал — и видишь первые комментарии.
-struct ChapterCommentsPreview: View {
+struct MangaCommentButton: View {
     @ObservedObject var vm: CommentsViewModel
-    let open: () -> Void
+    let page: Int
+    let floating: Bool
+    let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Комментарии", systemImage: "bubble.left.and.bubble.right.fill")
-                    .font(.headline)
-                Spacer()
-                if vm.isLoading && vm.items.isEmpty { ProgressView().tint(.white) }
-            }
-            if vm.items.isEmpty && !vm.isLoading {
-                Text("Комментариев пока нет — будь первым").font(.subheadline).foregroundStyle(.white.opacity(0.6))
-            }
-            ForEach(Array(vm.sorted.prefix(3))) { c in
-                HStack(alignment: .top, spacing: 10) {
-                    RemoteImage(url: c.avatar, maxPixel: 96)
-                        .frame(width: 32, height: 32)
-                        .clipShape(Circle())
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(c.username).font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
-                        Text(c.text).font(.subheadline).lineLimit(4).foregroundStyle(.white)
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: "bubble.left").font(.system(size: 16, weight: .semibold))
+                if floating {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(vm.pageCountLabel(page) ?? "—").font(.subheadline.weight(.semibold).monospacedDigit())
+                        Text("Стр. \(page)").font(.caption2).foregroundStyle(.white.opacity(0.8))
                     }
+                } else {
+                    Text(vm.pageCountLabel(page) ?? "—").font(.caption.weight(.semibold).monospacedDigit())
                 }
             }
-            Button(action: open) {
-                Text(vm.items.count > 3 ? "Все комментарии (\(vm.items.count)\(vm.items.count >= 20 ? "+" : ""))" : "Открыть комментарии")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Color.white.opacity(0.1), in: Capsule())
-            }
-            .buttonStyle(.pressable)
+            .padding(.horizontal, floating ? 14 : 8)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Capsule())
         }
-        .foregroundStyle(.white)
-        .padding(18)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .padding(.horizontal, 14)
-        .padding(.bottom, 40)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Комментарии к странице \(page)")
+        .accessibilityValue(vm.pageCountLabel(page) ?? "Количество неизвестно")
+        .task(id: page) {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            let requestedPage = page
+            Task { await vm.loadPostPage(requestedPage) }
+        }
     }
 }
 
 struct ChapterCommentsView: View {
     let novel: Anime
     let chapter: NovelChapter
-    let pageCount: Int
+    let pageNumbers: [Int]
     @State private var page: Int
     @State private var wholeChapter = false
     @StateObject private var vm: CommentsViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var showCompose = false
 
-    init(novel: Anime, chapter: NovelChapter, page: Int = 1, pageCount: Int = 0, vm ready: CommentsViewModel? = nil) {
+    init(novel: Anime, chapter: NovelChapter, page: Int, pageNumbers: [Int], vm ready: CommentsViewModel? = nil) {
         self.novel = novel
         self.chapter = chapter
-        self.pageCount = pageCount
+        self.pageNumbers = pageNumbers
         _page = State(initialValue: max(page, 1))
         _vm = StateObject(wrappedValue: ready ?? CommentsViewModel(animeID: chapter.id, slug: novel.slugUrl ?? String(novel.id),
                                                                    postType: "chapter"))
     }
 
-    private var hasPages: Bool { pageCount > 0 || vm.items.contains { $0.page != nil } }
+    private var hasPages: Bool { !pageNumbers.isEmpty }
+    private var pageIndex: Int { pageNumbers.firstIndex(of: page) ?? 0 }
     private var perPage: Bool { !wholeChapter && hasPages }
     private var onPage: [CommentItem] { vm.items.filter { vm.onPostPage($0, page) } }
-    private var pageLoading: Bool { vm.loadingPages.contains(page) || vm.pageIDs[page] == nil }
+    private var pageLoading: Bool { vm.loadingPages.contains(page) }
 
     /// Комментарии текущей страницы + соседних заранее, чтобы перелистывание в окне было мгновенным.
     private func loadAround() {
         let p = page
         Task { await vm.loadPostPage(p) }
         Task {
-            if p + 1 <= max(pageCount, p + 1) { await vm.loadPostPage(p + 1) }
-            if p > 1 { await vm.loadPostPage(p - 1) }
+            guard let i = pageNumbers.firstIndex(of: p) else { return }
+            if pageNumbers.indices.contains(i + 1) { await vm.loadPostPage(pageNumbers[i + 1]) }
+            if i > 0 { await vm.loadPostPage(pageNumbers[i - 1]) }
         }
     }
 
@@ -13260,14 +13202,16 @@ struct ChapterCommentsView: View {
             .pickerStyle(.segmented)
             if !wholeChapter && hasPages {
                 HStack {
-                    Button { page = max(1, page - 1) } label: { Image(systemName: "chevron.left") }
-                        .disabled(page <= 1)
+                    Button { if pageIndex > 0 { page = pageNumbers[pageIndex - 1] } } label: { Image(systemName: "chevron.left").frame(minWidth: 44, minHeight: 44) }
+                        .disabled(pageIndex <= 0)
+                        .accessibilityLabel("Предыдущая страница")
                     Spacer()
-                    Text("Страница \(page)" + (pageCount > 0 ? " из \(pageCount)" : "") + " · комментариев: \(onPage.count)")
+                    Text("Страница \(page) · \(vm.pageCountLabel(page) ?? "—")")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
-                    Button { page = pageCount > 0 ? min(pageCount, page + 1) : page + 1 } label: { Image(systemName: "chevron.right") }
-                        .disabled(pageCount > 0 && page >= pageCount)
+                    Button { if pageNumbers.indices.contains(pageIndex + 1) { page = pageNumbers[pageIndex + 1] } } label: { Image(systemName: "chevron.right").frame(minWidth: 44, minHeight: 44) }
+                        .disabled(pageIndex + 1 >= pageNumbers.count)
+                        .accessibilityLabel("Следующая страница")
                 }
             }
         }
@@ -13287,6 +13231,8 @@ struct ChapterCommentsView: View {
                             if onPage.isEmpty {
                                 if pageLoading {
                                     ProgressView().padding(.top, 30)
+                                } else if vm.pageIDs[page] == nil {
+                                    Button("Не удалось загрузить. Повторить") { Task { await vm.loadPostPage(page) } }.padding(.top, 30)
                                 } else {
                                     Text("К этой странице комментариев нет").foregroundStyle(.secondary).padding(.top, 30)
                                 }
@@ -13945,7 +13891,6 @@ final class AutoScroller {
     var onEnd: () -> Bool = { true }
     var onBlocked: (Bool) -> Void = { _ in }
     private var blocked = false
-    private var ticks = 0
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
     private var blockedSince: CFTimeInterval = 0
@@ -13977,30 +13922,11 @@ final class AutoScroller {
         onBlocked = { _ in }
     }
 
-    /// Запасной поиск ленты по всем окнам, если привязка через SwiftUI не сработала.
-    private func locate() {
-        var best: UIScrollView?
-        func walk(_ v: UIView) {
-            if let sv = v as? UIScrollView, !sv.isHidden, sv.alpha > 0.01, sv.bounds.width > 200, sv.bounds.height > 300,
-               sv.contentSize.height > sv.bounds.height * 1.05 {
-                if sv.contentSize.height > (best?.contentSize.height ?? -1) { best = sv }
-            }
-            for c in v.subviews { walk(c) }
-        }
-        for scene in UIApplication.shared.connectedScenes {
-            guard let ws = scene as? UIWindowScene else { continue }
-            for w in ws.windows where !w.isHidden { walk(w) }
-        }
-        if let b = best { scrollView = b }
-    }
-
     @objc private func tick(_ l: CADisplayLink) {
         let now = l.timestamp
         let dt = last == 0 ? 0 : min(now - last, 0.1)
         last = now
-        ticks += 1
         if let cur = scrollView, cur.window == nil { scrollView = nil }
-        if scrollView == nil, ticks % 20 == 0 { locate() }
         guard dt > 0, let sv = scrollView else { return }
         if sv.isTracking || sv.isDragging || sv.isDecelerating {
             pos = sv.contentOffset.y
@@ -14038,7 +13964,10 @@ struct MangaReaderView: View {
     @State private var scrollPage = 0
     @State private var historyTask: Task<Void, Never>?
     @State private var showChapters = false
-    @State private var pendingPage: Int?
+    @State private var stripPosition = MangaStripPosition()
+    @State private var loadedChapterID: Int?
+    @State private var chapterPositions: [Int: ReadPos] = [:]
+    @State private var commentsPage = 1
     @State private var jumpTick = 0
     @State private var showComments = false
     /// Комментарии глав подгружаются заранее, чтобы открывались сразу
@@ -14062,6 +13991,8 @@ struct MangaReaderView: View {
     @AppStorage("manga.f.warm") private var gWarm = 0.0
     @AppStorage("manga.f.gray") private var gGray = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     init(novel: Anime, chapters: [NovelChapter], start: Int) {
         self.novel = novel
@@ -14103,8 +14034,8 @@ struct MangaReaderView: View {
 
     /// Манхву, маньхуа и длинные полосы читаем лентой, обычную мангу листаем.
     private var autoVertical: Bool {
-        let t = (novel.type?.title ?? "").lowercased()
-        if t.contains("манхв") || t.contains("маньхуа") || t.contains("веб") { return true }
+        let t = [novel.type?.title, novel.type?.slug].compactMap { $0 }.joined(separator: " ").lowercased()
+        if ["манхв", "маньхуа", "манхуа", "веб", "manhwa", "manhua", "webtoon"].contains(where: { t.contains($0) }) { return true }
         let r = pages.map { $0.ratio }.filter { $0 > 0 }.sorted()
         if r.isEmpty { return false }
         return r[r.count / 2] > 1.9
@@ -14113,11 +14044,35 @@ struct MangaReaderView: View {
     private var shown: Int { vertical ? scrollPage : current }
 
     private func persistPos() {
-        guard let ch = chapter, !loading, !pages.isEmpty, pendingPage == nil else { return }
-        let n = min(shown, pages.count)
-        let pct = pages.count > 1 ? min(100, n * 100 / (pages.count - 1)) : 0
-        ReadPosStore.shared.set(novel.readKey, ReadPos(c: ch.id, p: n, b: 0, pct: pct, t: Int(Date().timeIntervalSince1970),
-                                                       n: pages.count))
+        guard let ch = chapter, loadedChapterID == ch.id, !loading, !pages.isEmpty else { return }
+        let n = min(max(shown, 0), pages.count - 1)
+        let fraction = vertical ? stripPosition.fraction : 0
+        let pct = vertical ? min(100, Int((Double(n) + fraction) * 100 / Double(pages.count))) :
+            (pages.count > 1 ? min(100, n * 100 / (pages.count - 1)) : 0)
+        let pos = ReadPos(c: ch.id, p: n, b: 0, pct: shown >= pages.count || (vertical && reachedEnd) ? 100 : pct,
+                          t: Int(Date().timeIntervalSince1970), n: pages.count,
+                          mangaFraction: vertical ? fraction : (stripPosition.page == n ? stripPosition.fraction : nil), mangaSourcePage: pages[n].commentPage)
+        chapterPositions[ch.id] = pos
+        ReadPosStore.shared.set(novel.readKey, pos)
+    }
+
+    private func updateStrip(_ pos: MangaStripPosition, end: Bool) {
+        guard chapter?.id == loadedChapterID, !loading, vertical else { return }
+        stripPosition = pos
+        scrollPage = pos.page
+        reachedEnd = end
+        if !sliding { sliderValue = Double(pos.page) }
+        persistPos()
+    }
+
+    private func changeChapter(_ n: Int, keepAuto: Bool = false) {
+        guard chapters.indices.contains(n), n != index else { return }
+        persistPos()
+        ReadPosStore.shared.flush()
+        if autoOn && !keepAuto { setAuto(false) }
+        scroller.scrollView = nil
+        loadedChapterID = nil
+        index = n
     }
 
     private var vertical: Bool {
@@ -14132,14 +14087,14 @@ struct MangaReaderView: View {
         let n = index + delta
         guard chapters.indices.contains(n) else { return }
         Haptics.tap()
-        index = n
+        changeChapter(n)
     }
 
     private func turn(_ delta: Int) {
         let n = current + delta
         if n < 0 { return }
         if n > pages.count { return }
-        withAnimation(.easeOut(duration: 0.2)) { current = n }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { current = n }
     }
 
     private func pagesReady() -> Bool {
@@ -14160,11 +14115,13 @@ struct MangaReaderView: View {
             scroller.canAdvance = { !showSettings && !showComments && !showChapters && pagesReady() }
             scroller.onEnd = {
                 guard reachedEnd else { return false }
+                let endingChapter = index
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    guard autoOn else { return }
+                    guard autoOn, index == endingChapter, reachedEnd else { return }
                     if effAutoNext && index + 1 < chapters.count {
-                        go(1)
+                        Haptics.tap()
+                        changeChapter(index + 1, keepAuto: true)
                     } else {
                         setAuto(false)
                         chromeHidden = false
@@ -14174,7 +14131,7 @@ struct MangaReaderView: View {
             }
             scroller.onBlocked = { b in autoNote = b ? "Жду загрузки страниц…" : "" }
             autoNote = ""
-            withAnimation(.easeInOut(duration: 0.2)) { chromeHidden = true }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden = true }
             scroller.start()
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -14189,16 +14146,16 @@ struct MangaReaderView: View {
     private func handleTap(_ x: CGFloat) {
         if vertical && autoOn {
             setAuto(false)
-            withAnimation(.easeInOut(duration: 0.2)) { chromeHidden = false }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden = false }
             return
         }
         if vertical || !Settings.bool("manga.tapzones", true) {
-            withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden.toggle() }
             return
         }
         if x < 0.3 { turn(-1) }
         else if x > 0.7 { turn(1) }
-        else { withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
+        else { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
     }
 
     /// Фоновая подгрузка. Декодируются (занимают память) только страницы рядом с текущей:
@@ -14209,20 +14166,29 @@ struct MangaReaderView: View {
         guard !list.isEmpty else { return }
         let first = min(max(start, 0), list.count - 1)
         let cellular = DownloadManager.shared.expensive
+        let isStrip = vertical
         preloadTask = Task {
             // 1. Текущая страница, затем соседние: готовые картинки в памяти.
             _ = await MangaImageStore.shared.image(for: list[first])
             var near: [Int] = []
-            for k in 1...3 where first + k < list.count { near.append(first + k) }
+            let ahead = isStrip ? 1 : 3
+            for k in 1...ahead where first + k < list.count { near.append(first + k) }
             if first > 0 { near.append(first - 1) }
-            await withTaskGroup(of: Void.self) { group in
-                for id in near { group.addTask { _ = await MangaImageStore.shared.image(for: list[id]) } }
+            if isStrip {
+                for id in near {
+                    guard !Task.isCancelled else { return }
+                    _ = await MangaImageStore.shared.image(for: list[id])
+                }
+            } else {
+                await withTaskGroup(of: Void.self) { group in
+                    for id in near { group.addTask { _ = await MangaImageStore.shared.image(for: list[id]) } }
+                }
             }
             // 2. Дальше по главе только скачиваем, по три за раз: сначала вперёд, потом назад.
             //    По мобильной сети — только ~10 страниц вперёд: модем чаще отдыхает, заряд и трафик экономятся.
             //    Окно сдвигается вместе с чтением, поэтому следующие страницы всё равно успевают подгрузиться.
             let aheadEnd = cellular ? min(first + 12, list.count) : list.count
-            var rest = Array((first + 4)..<max(first + 4, aheadEnd))
+            var rest = Array((first + ahead + 1)..<max(first + ahead + 1, aheadEnd))
             if !cellular { rest += Array((0..<max(first - 1, 0)).reversed()) }
             var i = 0
             while i < rest.count {
@@ -14253,7 +14219,7 @@ struct MangaReaderView: View {
                         .onTapGesture { handleTap(0.5) }
                     BookPager(count: pages.count + 1, current: $current) { i in
                         i < pages.count
-                            ? AnyView(MangaPageView(page: pages[i], dim: 0.9, autoBG: effAutoBG, onTap: handleTap, onSwipeUp: openComments))
+                            ? AnyView(MangaPageView(page: pages[i], dim: 0.9, autoBG: effAutoBG, onTap: handleTap))
                             : AnyView(endCard)
                     }
                     .frame(width: fitW, height: fitH)
@@ -14263,7 +14229,7 @@ struct MangaReaderView: View {
         case "fade":
             ZStack {
                 if current < pages.count {
-                    MangaPageView(page: pages[current], autoBG: effAutoBG, onTap: handleTap, onSwipeUp: openComments)
+                    MangaPageView(page: pages[current], autoBG: effAutoBG, onTap: handleTap)
                         .id(current)
                         .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 1.04)),
                                                 removal: .opacity))
@@ -14271,18 +14237,18 @@ struct MangaReaderView: View {
                     endCard.id(current).transition(.opacity)
                 }
             }
-            .animation(.easeInOut(duration: 0.25), value: current)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: current)
             .gesture(
                 DragGesture(minimumDistance: 30).onEnded { v in
                     let dx = v.translation.width
-                    guard abs(dx) > 60, abs(dx) > abs(v.translation.height) else { return }
+                    guard abs(dx) > 60, abs(dx) > abs(v.translation.height) * 1.5 else { return }
                     turn(dx < 0 ? 1 : -1)
                 }
             )
         default:
             TabView(selection: $current) {
                 ForEach(pages) { p in
-                    MangaPageView(page: p, autoBG: effAutoBG, onTap: handleTap, onSwipeUp: openComments).tag(p.id)
+                    MangaPageView(page: p, autoBG: effAutoBG, onTap: handleTap).tag(p.id)
                 }
                 endCard.tag(pages.count)
             }
@@ -14305,14 +14271,11 @@ struct MangaReaderView: View {
                 }
                 .buttonStyle(.pressable)
             }
-            Button { showComments = true } label: {
-                Label("Комментарии к главе", systemImage: "bubble.left.and.bubble.right")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
-            }
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { handleTap(0.5) }
     }
 
     private var topBar: some View {
@@ -14321,7 +14284,8 @@ struct MangaReaderView: View {
             Button { dismiss() } label: {
                 Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
                     .frame(width: 46, height: 46)
-                    .liquidGlass(Circle())
+                    .mangaReaderGlass(Circle())
+                    .accessibilityLabel("Закрыть читалку")
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(novel.displayTitle).font(.footnote.bold()).lineLimit(1)
@@ -14331,23 +14295,23 @@ struct MangaReaderView: View {
             }
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .liquidGlass(Capsule())
+            .mangaReaderGlass(Capsule())
             HStack(spacing: 0) {
-                Button { showSettings = true } label: {
+                Button { if autoOn { setAuto(false) }; showSettings = true } label: {
                     Image(systemName: "slider.horizontal.3")
-                        .frame(width: 42, height: 46)
+                        .frame(width: 44, height: 46)
                 }
-                Button { showChapters = true } label: {
-                    Image(systemName: "list.bullet").frame(width: 42, height: 46)
+                .accessibilityLabel("Настройки читалки")
+                Button { if autoOn { setAuto(false) }; showChapters = true } label: {
+                    Image(systemName: "list.bullet").frame(width: 44, height: 46)
                 }
-                Button { showComments = true } label: {
-                    Image(systemName: "bubble.left.and.bubble.right").frame(width: 42, height: 46)
-                }
+                .accessibilityLabel("Список глав")
             }
             .padding(.horizontal, 4)
-            .liquidGlass(Capsule())
+            .mangaReaderGlass(Capsule())
         }
         }
+        .buttonStyle(.plain)
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, 12)
@@ -14358,12 +14322,36 @@ struct MangaReaderView: View {
     private func seek(_ p: Int) {
         let n = min(max(p, 0), max(pages.count - 1, 0))
         if vertical {
+            stripPosition = MangaStripPosition(page: n)
             current = n
             scrollPage = n
+            reachedEnd = false
             jumpTick += 1
         } else {
-            withAnimation(.easeOut(duration: 0.2)) { current = n }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { current = n }
         }
+    }
+
+    @ViewBuilder private var commentControl: some View {
+        if let c = chapter, loadedChapterID == c.id, !pages.isEmpty, !loading {
+            let p = pages[min(max(shown, 0), pages.count - 1)].commentPage
+            MangaCommentButton(vm: commentsCache.vm(c, novel: novel), page: p, floating: vertical,
+                               action: { openComments(page: p) })
+                .id(c.id)
+        }
+    }
+
+    private var lowerChrome: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            if vertical && !loading && !pages.isEmpty && loadedChapterID == chapter?.id {
+                commentControl
+                    .mangaReaderGlass(Capsule())
+                    .padding(.trailing, 12)
+            }
+            bottomBar
+        }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
     }
 
     private var bottomBar: some View {
@@ -14371,8 +14359,10 @@ struct MangaReaderView: View {
             if vertical {
                 HStack(spacing: 10) {
                     Button { setAuto(!autoOn) } label: {
-                        Image(systemName: autoOn ? "pause.circle.fill" : "play.circle.fill").font(.title2)
+                        Image(systemName: autoOn ? "pause.circle.fill" : "play.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44)
                     }
+                    .accessibilityLabel(autoOn ? "Остановить автопрокрутку" : "Запустить автопрокрутку")
+                    .disabled(pages.isEmpty || loading)
                     Image(systemName: "tortoise.fill").font(.caption)
                     Slider(value: bind(\.speed, $autoSpeed), in: 15...240, step: 5).tint(Theme.accent)
                     Image(systemName: "hare.fill").font(.caption)
@@ -14389,7 +14379,9 @@ struct MangaReaderView: View {
                     if !editing { seek(Int(sliderValue)) }
                 }
                 .tint(Theme.accent)
+                .accessibilityLabel("Страница")
                 .padding(.horizontal, 16)
+                .onAppear { sliderValue = Double(min(shown, max(pages.count - 1, 0))) }
                 .onChange(of: shown) { v in
                     if !sliding { sliderValue = Double(min(v, pages.count - 1)) }
                 }
@@ -14401,14 +14393,17 @@ struct MangaReaderView: View {
                 }
             }
             HStack {
-                Button { go(-1) } label: { Image(systemName: "backward.end").frame(width: 48, height: 40) }
+                Button { go(-1) } label: { Image(systemName: "backward.end").frame(width: 44, height: 44) }
                     .disabled(index == 0)
+                    .accessibilityLabel("Предыдущая глава")
                 Spacer()
                 Text(pages.isEmpty ? "…" : "\(sliding ? Int(sliderValue) + 1 : min(shown + 1, pages.count)) / \(pages.count)")
                     .font(.footnote.monospacedDigit())
                 Spacer()
-                Button { go(1) } label: { Image(systemName: "forward.end").frame(width: 48, height: 40) }
+                if !vertical { commentControl }
+                Button { go(1) } label: { Image(systemName: "forward.end").frame(width: 44, height: 44) }
                     .disabled(index + 1 >= chapters.count)
+                    .accessibilityLabel("Следующая глава")
             }
         }
         .foregroundStyle(.white)
@@ -14416,7 +14411,8 @@ struct MangaReaderView: View {
         .padding(.horizontal, 6)
         .padding(.top, 12)
         .padding(.bottom, 4)
-        .liquidGlass(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .mangaReaderGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .buttonStyle(.plain)
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
     }
@@ -14426,31 +14422,16 @@ struct MangaReaderView: View {
             Color.black.ignoresSafeArea()
 
             Group {
-            if !pages.isEmpty {
+            if !pages.isEmpty, loadedChapterID == chapter?.id {
                 if vertical {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(pages) { p in
-                                    MangaPageView(page: p, vertical: true, autoBG: effAutoBG, onTap: handleTap)
-                                        .id(p.id)
-                                        .onAppear { scrollPage = p.id }
-                                }
-                                endCard.frame(height: 360).id(pages.count)
-                                    .onAppear { reachedEnd = true }
-                                // Долистал до конца — ниже сразу комментарии к главе
-                                if let c = chapter {
-                                    ChapterCommentsPreview(vm: commentsCache.vm(c, novel: novel), open: openComments)
-                                }
-                            }
-                            .background(ScrollFinder { scroller.scrollView = $0 })
-                        }
-                        .onAppear {
-                            if current > 0 { proxy.scrollTo(current, anchor: .top) }
-                        }
-                    }
-                    .id("v\(index)-\(jumpTick)")
-                    .ignoresSafeArea(edges: .bottom)
+                    MangaStrip(pages: pages, position: stripPosition, jump: jumpTick, autoBG: effAutoBG,
+                               onTap: handleTap, onPosition: { [chapterID = loadedChapterID] pos, end in
+                                   guard chapterID == loadedChapterID else { return }
+                                   updateStrip(pos, end: end)
+                               },
+                               onScrollView: { scroller.scrollView = $0 }, end: AnyView(endCard))
+                        .id("v\(index)")
+                        .ignoresSafeArea()
                 } else {
                     pagedView
                         .id("p\(index)-\(effAnim)")
@@ -14477,51 +14458,38 @@ struct MangaReaderView: View {
             }
 
             VStack {
-                if !chromeHidden { topBar.transition(.move(edge: .top).combined(with: .opacity)) }
+                if !chromeHidden { topBar.transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity)) }
                 Spacer()
-                if !chromeHidden { bottomBar.transition(.move(edge: .bottom).combined(with: .opacity)) }
-            }
-            if chromeHidden, autoOn, !autoNote.isEmpty {
-                VStack {
-                    Spacer()
-                    Text(autoNote)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Color.black.opacity(0.5), in: Capsule())
-                        .padding(.bottom, 44)
-                }
-                .allowsHitTesting(false)
-            }
-            // маленький счётчик страниц, пока меню скрыто
-            if chromeHidden, !vertical, !pages.isEmpty, !loading {
-                VStack {
-                    Spacer()
-                    Text("\(min(shown + 1, pages.count)) / \(pages.count)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.92))
-                        .padding(.horizontal, 12).padding(.vertical, 5)
-                        .background(Color.black.opacity(0.45), in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.15), lineWidth: 0.5))
-                        .padding(.bottom, 10)
-                }
-                .allowsHitTesting(false)
-                .transition(.opacity)
+                if !chromeHidden { lowerChrome.transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity)) }
             }
         }
-        .onChange(of: shown) { _ in persistPos() }
+        .onChange(of: shown) { _ in if !vertical { persistPos() } }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { persistPos(); ReadPosStore.shared.flush() }
+        }
         .statusBarHidden(chromeHidden)
         .preferredColorScheme(.dark)
         .task(id: index) { await load() }
         .onChange(of: current) { v in
             Haptics.select()
-            if !vertical && v < pages.count { preload(from: v) }
+            if !vertical && v < pages.count {
+                if stripPosition.page != v { stripPosition = MangaStripPosition(page: v) }
+                preload(from: v)
+            }
         }
         .onChange(of: scrollPage) { v in
             if vertical && v < pages.count { preload(from: v) }
         }
         .onChange(of: vertical) { v in
-            if v { scrollPage = current } else { current = min(scrollPage, pages.count) }
+            guard loadedChapterID == chapter?.id, !loading, !pages.isEmpty else { return }
+            if v {
+                scrollPage = min(current, pages.count - 1)
+                if stripPosition.page != scrollPage { stripPosition = MangaStripPosition(page: scrollPage) }
+                jumpTick += 1
+            } else {
+                current = min(scrollPage, pages.count - 1)
+                scroller.scrollView = nil
+            }
             if !v && autoOn { setAuto(false) }
         }
         .onChange(of: effSpeed) { v in scroller.speed = CGFloat(v) }
@@ -14542,14 +14510,13 @@ struct MangaReaderView: View {
             MangaChapterPicker(chapters: chapters, current: index, readKey: novel.readKey) { i in
                 guard i != index else { return }
                 Haptics.tap()
-                pendingPage = nil
-                index = i
+                changeChapter(i)
             }
         }
         .sheet(isPresented: $showComments) {
             if let c = chapter {
                 ChapterCommentsView(novel: novel, chapter: c,
-                                    page: min(shown + 1, max(pages.count, 1)), pageCount: pages.count,
+                                    page: commentsPage, pageNumbers: pages.map(\.commentPage),
                                     vm: commentsCache.vm(c, novel: novel))
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
@@ -14564,6 +14531,7 @@ struct MangaReaderView: View {
         .onAppear { UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true) }
         .onDisappear {
             persistPos()
+            ReadPosStore.shared.flush()
             UIApplication.shared.isIdleTimerDisabled = false
             preloadTask?.cancel()
             historyTask?.cancel()
@@ -14572,9 +14540,13 @@ struct MangaReaderView: View {
         }
     }
 
-    /// Открыть комментарии (свайп вверх по странице, кнопка или превью в конце главы).
-    private func openComments() {
-        guard chapter != nil, !showComments else { return }
+    /// Only the visible lower control opens comments; freeze the source page while the sheet is open.
+    private func openComments(page: Int) {
+        guard !chromeHidden, !showComments, !loading, loadedChapterID == chapter?.id else { return }
+        if autoOn { setAuto(false) }
+        if let scroll = scroller.scrollView { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+        persistPos()
+        commentsPage = page
         Haptics.tap()
         showComments = true
     }
@@ -14585,32 +14557,40 @@ struct MangaReaderView: View {
     }
 
     private func load() async {
-        guard let ch = chapter, let slug = novel.slugUrl else { return }
+        guard let ch = chapter else { return }
+        let saved = chapterPositions[ch.id] ?? ReadPosStore.shared.get(novel.readKey).flatMap { $0.c == ch.id ? $0 : nil }
         preloadTask?.cancel()
         loading = true
+        loadedChapterID = nil
         error = nil
         pages = []
         current = 0
         scrollPage = 0
+        stripPosition = MangaStripPosition()
+        sliderValue = 0
+        sliding = false
         reachedEnd = false
-        if pendingPage == nil, let pos = ReadPosStore.shared.get(novel.readKey), pos.c == ch.id, pos.p > 0 {
-            pendingPage = pos.p
-        }
+        scroller.scrollView = nil
         ReadStore.shared.mark(novel.readKey, ch.id)
         SiteSync.view(novelID: novel.id, chapterID: ch.id)
         scheduleHistory(ch)
         do {
-            let result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id)
-            if Task.isCancelled { return }
+            let result: [MangaPage]
+            if let local = MangaService.localPages(novel: novel.id, chapter: ch.id) { result = local }
+            else if let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id) }
+            else { throw APIError.badURL }
+            if Task.isCancelled || chapter?.id != ch.id { return }
             pages = result
             if result.isEmpty {
                 error = "У главы нет страниц или она недоступна."
             } else {
-                if let pp = pendingPage {
-                    current = min(max(pp, 0), result.count - 1)
+                if let saved {
+                    stripPosition = MangaStripPosition.restore(saved, sourcePages: result.map(\.commentPage))
+                    current = stripPosition.page
                     scrollPage = current
-                    pendingPage = nil
                 }
+                sliderValue = Double(current)
+                loadedChapterID = ch.id
                 preload(from: current)
             }
         } catch {
@@ -14618,6 +14598,7 @@ struct MangaReaderView: View {
             self.error = error.localizedDescription
         }
         loading = false
+        persistPos()
     }
 }
 
