@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+temp="$(mktemp -d)"
+trap 'rm -rf "$temp"' EXIT
+swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift \
+    Tests/ReaderPositionTests.swift -o "$temp/reader-tests"
+"$temp/reader-tests"

@@ -12787,19 +12787,36 @@ actor MangaImageStore {
     /// Временный кэш просмотренных страниц манги (до 400 МБ). Скачанные главы лежат отдельно.
     nonisolated static let diskCache = URLCache(memoryCapacity: 30_000_000, diskCapacity: 400_000_000)
 
+    private nonisolated static func decodePage(_ data: Data) -> UIImage? {
+        let span = ReaderDiagnostics.begin("PageDecode")
+        defer { ReaderDiagnostics.end("PageDecode", span) }
+        return ImageLoader.downsampleWidth(data, width: 1300, maxSide: 16000)
+    }
+
     func image(for page: MangaPage) async -> UIImage? {
+        let span = ReaderDiagnostics.begin("ImageRequest")
+        defer { ReaderDiagnostics.end("ImageRequest", span) }
         let key = ImageCache.key(page.url, page.maxPixel)
-        if let c = ImageCache.shared.object(forKey: key) { return c }
+        if let c = ImageCache.shared.object(forKey: key) {
+            ReaderDiagnostics.event("MemoryCacheHit")
+            return c
+        }
         let id = key as String
-        if let t = inflight[id] { return await t.value.0 }
+        if let t = inflight[id] {
+            ReaderDiagnostics.event("JoinedRequest")
+            return await t.value.0
+        }
         let urls = page.urls
         let t = Task.detached(priority: .userInitiated) { () -> (UIImage?, String) in
+            let work = ReaderDiagnostics.begin("ImageWork")
+            defer { ReaderDiagnostics.end("ImageWork", work) }
             var note = ""
             for round in 0..<2 {
                 for u in urls {
                     if u.isFileURL {
+                        ReaderDiagnostics.event("LocalFileAttempt")
                         if let data = try? Data(contentsOf: u),
-                           let img = ImageLoader.downsampleWidth(data, width: 1300, maxSide: 16000) {
+                           let img = MangaImageStore.decodePage(data) {
                             ImageCache.store(img, key)
                             return (img, "")
                         }
@@ -12811,10 +12828,11 @@ actor MangaImageStore {
                     req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
                     req.setValue(MangaImageStore.agent, forHTTPHeaderField: "User-Agent")
                     do {
+                        ReaderDiagnostics.event("URLSessionAttempt")
                         let (data, resp) = try await MangaImageStore.session.data(for: req)
                         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                         if (200..<300).contains(code) {
-                            if let img = ImageLoader.downsampleWidth(data, width: 1300, maxSide: 16000) {
+                            if let img = MangaImageStore.decodePage(data) {
                                 ImageCache.store(img, key)
                                 return (img, "")
                             }
@@ -12833,13 +12851,15 @@ actor MangaImageStore {
         inflight[id] = t
         let r = await t.value
         inflight[id] = nil
-        if r.0 == nil { lastNote = r.1 }
+        if r.0 == nil { lastNote = r.1; ReaderDiagnostics.event("ImageFailure") }
         return r.0
     }
 
     /// Только скачивает страницу в дисковый кэш, не декодируя её: память не занимается,
     /// а когда до страницы дойдёт очередь, она откроется из кэша без сети.
     nonisolated func warm(_ page: MangaPage) async {
+        let span = ReaderDiagnostics.begin("DiskWarm")
+        defer { ReaderDiagnostics.end("DiskWarm", span) }
         if ImageCache.shared.object(forKey: ImageCache.key(page.url, page.maxPixel)) != nil { return }
         for u in page.urls {
             if Task.isCancelled || u.isFileURL { return }
@@ -12995,6 +13015,8 @@ struct MangaPageView: View {
     }
 
     private func load() async {
+        let span = ReaderDiagnostics.begin("PageViewLoad")
+        defer { ReaderDiagnostics.end("PageViewLoad", span) }
         guard !Task.isCancelled else { return }
         image = nil
         cropped = nil
@@ -13004,6 +13026,7 @@ struct MangaPageView: View {
         if let img = await MangaImageStore.shared.image(for: page) {
             guard !Task.isCancelled else { return }
             image = img
+            ReaderDiagnostics.event("PageImageAssigned")
             if img.size.width > 0 { onRatio?(img.size.height / img.size.width) }
             // Цвет полей считается в фоне: для длинной страницы это заметная работа.
             if autoBG { await updateBackground(for: img) }
@@ -14043,6 +14066,8 @@ struct MangaReaderView: View {
         let isStrip = vertical
         let policy = options
         preloadTask = Task {
+            let span = ReaderDiagnostics.begin("PreloadWindow")
+            defer { ReaderDiagnostics.end("PreloadWindow", span) }
             // 1. Текущая страница, затем соседние: готовые картинки в памяти.
             _ = await MangaImageStore.shared.image(for: list[first])
             var near: [Int] = []
@@ -14445,6 +14470,7 @@ struct MangaReaderView: View {
         .persistentSystemOverlays(chromeHidden && options.immersive ? .hidden : .visible)
         .task(id: index) { await load() }
         .onChange(of: current) { v in
+            ReaderDiagnostics.event("PagedSelectionChanged")
             Haptics.select()
             if !vertical && v < pages.count {
                 if stripPosition.page != v { stripPosition = MangaStripPosition(page: v) }
@@ -14452,6 +14478,7 @@ struct MangaReaderView: View {
             }
         }
         .onChange(of: scrollPage) { v in
+            ReaderDiagnostics.event("StripSelectionChanged")
             if vertical && v < pages.count { preload(from: v) }
         }
         .onChange(of: vertical) { v in
@@ -14546,6 +14573,8 @@ struct MangaReaderView: View {
 
     private func load() async {
         guard let ch = chapter else { return }
+        let span = ReaderDiagnostics.begin("ChapterLoad")
+        defer { ReaderDiagnostics.end("ChapterLoad", span) }
         let bookmark = pendingBookmark?.chapterID == ch.id ? pendingBookmark : nil
         let saved = bookmark.map { ReadPos(c: ch.id, p: $0.position, b: 0, pct: 0, t: 0,
                                             mangaFraction: $0.mangaFraction, mangaSourcePage: $0.mangaSourcePage) }
