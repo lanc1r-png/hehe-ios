@@ -121,3 +121,5 @@
 - Не затронуты этапы 01–03: MangaStrip layout/loading, MangaPager, post_page, sheet комментариев, reader state, настройки, жесты, source IDs, содержимое главы. Reduce Motion — прежние переходы; этап 05 (настройки) не начат.
 - ReaderChromePolicyTests: все восемь комбинаций поддержки native Glass, Reduce Transparency и Increase Contrast, neutral fallback и отсутствие дополнительного контура для native. Это pure Swift, не проверяет визуальный рендеринг/контраст/VoiceOver на устройстве. 12-й набор в общем runner.
 - Проверить G04a–G04f в READER_DEVICE_CHECKLIST.md; сравнить на чёрном фоне и светлом/ярком цветном полотне с оригинальной записью.
+
+- 2026-12-19: CI [50492000208](https://github.com/lanc1r-png/hehe-ios/actions/runs/50492000208) для `b556fd5b8b8af0281ccb5b0af47b1e53f8452e09` — success: 12 Swift-наборов, XcodeGen, Release iphoneos, упаковка и upload IPA (Hehe-unsigned-ipa, artifact 17311287221). Локально bash -n runner success, Swift/Xcode нет. Визуальный контраст, доступность, iOS 16 runtime, iPhone 17/iOS 27.3 и Instruments требуют ручной проверки. Этап 05 вне задачи.
