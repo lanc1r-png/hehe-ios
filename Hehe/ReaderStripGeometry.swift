@@ -13,11 +13,13 @@ struct ReaderStripGeometry {
     let size: CGSize
     let pageCount: Int
 
-    init(ratios: [CGFloat], viewport: CGSize, widthFactor: CGFloat, gap: CGFloat) {
+    init(ratios: [CGFloat], viewport: CGSize, widthFactor: CGFloat, gap: CGFloat, zoom: CGFloat = 1) {
         let full = max(1, viewport.width)
-        let width = max(1, floor(full * min(max(widthFactor, 0.5), 1)))
+        let scale = zoom.isFinite ? min(max(zoom, 1), 4) : 1
+        let width = max(1, floor(full * min(max(widthFactor, 0.5), 1) * scale))
+        let contentWidth = max(full, width)
         let spacing = max(0, gap)
-        let x = (full - width) / 2
+        let x = (contentWidth - width) / 2
         var y: CGFloat = 0
         var items: [CGRect] = []
         items.reserveCapacity(ratios.count + 1)
@@ -28,9 +30,10 @@ struct ReaderStripGeometry {
             y += h + spacing
         }
         let endHeight = max(360, viewport.height)
-        items.append(CGRect(x: x, y: y, width: width, height: endHeight))
+        let cardWidth = min(full, width)
+        items.append(CGRect(x: (contentWidth - cardWidth) / 2, y: y, width: cardWidth, height: endHeight))
         frames = items
-        size = CGSize(width: full, height: y + endHeight)
+        size = CGSize(width: contentWidth, height: y + endHeight)
         pageCount = ratios.count
     }
 
@@ -79,6 +82,21 @@ struct ReaderStripGeometry {
         }
         let y = MangaStripPosition(page: 0, fraction: fraction).offset(start: frame.minY, height: frame.height)
         return min(max(0, y), max(0, size.height - viewportHeight))
+    }
+
+    /// Anchor the image-relative point under a pinch/double tap.
+    func zoomOffset(for anchor: Anchor, horizontalFraction: CGFloat, focal: CGPoint, viewport: CGSize) -> CGPoint {
+        let index: Int
+        let fraction: Double
+        switch anchor {
+        case .page(let pos): index = min(max(pos.page, 0), max(0, pageCount - 1)); fraction = pos.fraction
+        case .end(let f): index = pageCount; fraction = f
+        }
+        let frame = frames[index]
+        let x = frame.minX + frame.width * min(max(horizontalFraction, 0), 1) - focal.x
+        let y = MangaStripPosition(page: index, fraction: fraction).offset(start: frame.minY, height: frame.height) - focal.y
+        return CGPoint(x: min(max(0, x), max(0, size.width - viewport.width)),
+                       y: min(max(0, y), max(0, size.height - viewport.height)))
     }
 
     /// Ignore sub-pixel rounding of decoded dimensions; correct real metadata mismatches.

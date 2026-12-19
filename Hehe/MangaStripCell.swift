@@ -21,7 +21,7 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     private var failed = false
     private var allowsTap: (() -> Bool)?
     private var onTap: (() -> Void)?
-    private var onZoom: (() -> Void)?
+    private var onZoom: ((CGPoint?) -> Void)?
     private var onRatio: ((CGFloat) -> Void)?
 
     override init(frame: CGRect) {
@@ -44,7 +44,7 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         retryButton.isHidden = true
         contentView.addSubview(retryButton)
         singleTap = UITapGestureRecognizer(target: self, action: #selector(tap))
-        doubleTap = UITapGestureRecognizer(target: self, action: #selector(zoom))
+        doubleTap = UITapGestureRecognizer(target: self, action: #selector(zoom(_:)))
         doubleTap.numberOfTapsRequired = 2
         singleTap.require(toFail: doubleTap)
         singleTap.delegate = self
@@ -79,7 +79,7 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     }
 
     func configure(page: MangaPage, autoBG: Bool, zoom: Bool, allowsTap: @escaping () -> Bool, onTap: @escaping () -> Void,
-                   onZoom: @escaping () -> Void, onRatio: @escaping (CGFloat) -> Void) {
+                   onZoom: @escaping (CGPoint?) -> Void, onRatio: @escaping (CGFloat) -> Void) {
         if self.page != page {
             stop()
             self.page = page
@@ -194,7 +194,7 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
 
     @objc private func retry() { if failed { load() } }
     @objc private func tap() { if picture.image != nil { onTap?() } }
-    @objc private func zoom() { if zoomEnabled, picture.image != nil { onZoom?() } }
+    @objc private func zoom(_ gesture: UITapGestureRecognizer) { if zoomEnabled, picture.image != nil { onZoom?(gesture.location(in: contentView)) } }
 
     private func updateAccessibility() {
         accessibilityLabel = page.map { "Страница \($0.commentPage)" }
@@ -211,6 +211,6 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     }
     @objc private func accessibilityZoom() -> Bool {
         guard zoomEnabled, picture.image != nil else { return false }
-        zoom(); return true
+        onZoom?(nil); return true
     }
 }

@@ -13800,6 +13800,11 @@ struct MangaReaderView: View {
     let chapters: [NovelChapter]
     @State private var index: Int
     @State private var pages: [MangaPage] = []
+    @State private var chapterWindow: [Int: [MangaPage]] = [:]
+    @State private var loadEpoch = 0
+    @State private var seamlessSession = false
+    @State private var commentsChapterIndex: Int?
+    @State private var commentsPageNumbers: [Int] = []
     @State private var loading = true
     @State private var error: String?
     @State private var chromeHidden = false
@@ -13924,26 +13929,125 @@ struct MangaReaderView: View {
 
     private var shown: Int { vertical ? scrollPage : current }
 
+    private var spreadPlan: ReaderSpreadPlan {
+        ReaderSpreadPlan(ratios: pages.map(\.ratio), enabled: options.spreadsEnabled)
+    }
+
+    private var visibleSourceIndices: [Int] {
+        guard !pages.isEmpty else { return [] }
+        if vertical { return [min(max(scrollPage, 0), pages.count - 1)] }
+        let visible = spreadPlan.sources(at: current)
+        return visible.isEmpty ? [pages.count - 1] : visible
+    }
+
+    private var stripChapterIndices: [Int] {
+        guard options.seamlessEnabled, vertical else { return [index] }
+        return ReaderChapterWindow.indices(active: index, available: Set(chapterWindow.keys), count: chapters.count,
+                                           includeNext: !autoOn || effAutoNext)
+    }
+
+    private func pagesForChapter(_ i: Int) -> [MangaPage] { i == index ? pages : chapterWindow[i] ?? [] }
+
+    private var stripPages: [MangaPage] { stripChapterIndices.flatMap { pagesForChapter($0) } }
+
+    private var stripKeys: [ReaderStripKey] {
+        stripChapterIndices.flatMap { i in
+            pagesForChapter(i).indices.map { ReaderStripKey(chapterID: chapters[i].id, sourceIndex: $0) }
+        }
+    }
+
+    private var flatPosition: MangaStripPosition {
+        let key = ReaderStripKey(chapterID: chapter?.id ?? -1, sourceIndex: stripPosition.page)
+        return .init(page: stripKeys.firstIndex(of: key) ?? 0, fraction: stripPosition.fraction)
+    }
+
+    private var stripSnapshot: (ReaderStripKey, Double)? {
+        (scroller.scrollView as? MangaStrip.StripView)?.snapshotKey?()
+    }
+
     private var measuredStripPosition: MangaStripPosition {
-        (scroller.scrollView as? MangaStrip.StripView)?.snapshot?() ?? stripPosition
+        guard let (key, fraction) = stripSnapshot, key.chapterID == chapter?.id else { return stripPosition }
+        return .init(page: key.sourceIndex, fraction: fraction)
+    }
+
+    private var neighborRequestKey: String {
+        "\(loadEpoch)-\(loadedChapterID ?? -1)-\(index)-\(vertical)-\(options.seamlessEnabled)-\(loading)"
+    }
+
+    private func prepareNeighbors() async {
+        guard options.seamlessEnabled, vertical, !loading,
+              loadedChapterID == chapter?.id, !pages.isEmpty else { return }
+        let origin = index
+        let epoch = loadEpoch
+        chapterWindow[origin] = pages
+        for i in [origin + 1, origin - 1] where chapters.indices.contains(i) {
+            if Task.isCancelled || index != origin || loadEpoch != epoch { return }
+            if chapterWindow[i] != nil { continue }
+            do {
+                let ch = chapters[i]
+                let result: [MangaPage]
+                if let local = MangaService.localPages(novel: novel.id, chapter: ch.id) { result = local }
+                else if let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id) }
+                else { continue }
+                guard !Task.isCancelled, index == origin, loadEpoch == epoch, options.seamlessEnabled else { return }
+                if !result.isEmpty { chapterWindow[i] = result }
+            } catch {
+                // A failed neighbor never hides the chapter being read; the
+                // normal chapter-end button remains available for manual retry.
+                if Task.isCancelled { return }
+            }
+        }
     }
 
     private func persistPos(snapshot: Bool = false) {
         guard let ch = chapter, loadedChapterID == ch.id, !loading, !pages.isEmpty else { return }
-        let measured = vertical && snapshot ? measuredStripPosition : stripPosition
-        let n = min(max(vertical && snapshot ? measured.page : shown, 0), pages.count - 1)
-        let fraction = vertical ? measured.fraction : 0
-        let pct = vertical ? min(100, Int((Double(n) + fraction) * 100 / Double(pages.count))) :
-            (pages.count > 1 ? min(100, n * 100 / (pages.count - 1)) : 0)
-        let pos = ReadPos(c: ch.id, p: n, b: 0, pct: shown >= pages.count || (vertical && reachedEnd) ? 100 : pct,
-                          t: Int(Date().timeIntervalSince1970), n: pages.count,
-                          mangaFraction: vertical ? fraction : (stripPosition.page == n ? stripPosition.fraction : nil), mangaSourcePage: pages[n].commentPage)
-        chapterPositions[ch.id] = pos
+        var target = index
+        var local = vertical ? stripPosition : MangaStripPosition(page: shown)
+        if vertical && snapshot, let (key, fraction) = stripSnapshot,
+           let i = chapters.firstIndex(where: { $0.id == key.chapterID }),
+           !pagesForChapter(i).isEmpty {
+            target = i
+            local = .init(page: key.sourceIndex, fraction: fraction)
+        }
+        let list = pagesForChapter(target)
+        guard !list.isEmpty else { return }
+        let n = min(max(local.page, 0), list.count - 1)
+        let fraction = vertical ? local.fraction : 0
+        let pct = vertical ? min(100, Int((Double(n) + fraction) * 100 / Double(list.count))) :
+            (list.count > 1 ? min(100, n * 100 / (list.count - 1)) : 0)
+        let pos = ReadPos(c: chapters[target].id, p: n, b: 0,
+                          pct: target == index && (shown >= pages.count || (vertical && reachedEnd)) ? 100 : pct,
+                          t: Int(Date().timeIntervalSince1970), n: list.count,
+                          mangaFraction: vertical ? fraction : (stripPosition.page == n ? stripPosition.fraction : nil),
+                          mangaSourcePage: list[n].commentPage)
+        chapterPositions[chapters[target].id] = pos
         ReadPosStore.shared.set(novel.readKey, pos)
     }
 
-    private func updateStrip(_ pos: MangaStripPosition, end: Bool) {
-        guard chapter?.id == loadedChapterID, !loading, vertical else { return }
+    private func updateStrip(_ key: ReaderStripKey, fraction: Double, end: Bool) {
+        guard chapter?.id == loadedChapterID, !loading, vertical,
+              let target = chapters.firstIndex(where: { $0.id == key.chapterID }) else { return }
+        if target != index {
+            guard options.seamlessEnabled, abs(target - index) == 1, let next = chapterWindow[target], !next.isEmpty else { return }
+            // Commit the source chapter only when its page reaches the top
+            // of the viewport, not when it is prefetched.
+            persistPos()
+            ReadPosStore.shared.flush()
+            chapterWindow[index] = pages
+            seamlessSession = true
+            index = target
+            pages = next
+            loadedChapterID = chapters[target].id
+            chapterWindow = chapterWindow.filter { abs($0.key - target) <= 1 }
+            ReadStore.shared.mark(novel.readKey, chapters[target].id)
+            SiteSync.view(novelID: novel.id, chapterID: chapters[target].id)
+            scheduleHistory(chapters[target])
+            current = min(max(key.sourceIndex, 0), next.count - 1)
+            preload(from: current)
+            ReaderDiagnostics.event("StripChapterEntered")
+        }
+        guard pages.indices.contains(key.sourceIndex) else { return }
+        let pos = MangaStripPosition(page: key.sourceIndex, fraction: fraction)
         stripPosition = pos
         scrollPage = pos.page
         reachedEnd = end
@@ -13959,14 +14063,17 @@ struct MangaReaderView: View {
         if autoOn && !keepAuto { setAuto(false) }
         scroller.scrollView = nil
         loadedChapterID = nil
+        chapterWindow.removeAll()
+        seamlessSession = false
         index = n
+        loadEpoch += 1
     }
 
     private var vertical: Bool {
         switch own ? titleMode : defaultMode {
         case "scroll": return true
         case "pages": return false
-        default: return autoVertical
+        default: return autoVertical || (options.seamlessEnabled && seamlessSession)
         }
     }
 
@@ -13978,10 +14085,10 @@ struct MangaReaderView: View {
     }
 
     private func turn(_ delta: Int) {
-        let n = current + delta
-        if n < 0 { return }
-        if n > pages.count { return }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { current = n }
+        let plan = spreadPlan
+        let n = plan.slot(for: current) + delta
+        guard n >= 0, n <= plan.terminal else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { current = plan.source(for: n) }
     }
 
     private func pagesReady() -> Bool {
@@ -14109,13 +14216,19 @@ struct MangaReaderView: View {
         }
     }
 
-    @ViewBuilder
     private var pagedView: some View {
-        MangaPager(count: pages.count + 1, current: $current, rtl: options.rtl,
-                   mode: ReaderPagerMode(setting: effAnim, reduceMotion: reduceMotion),
-                   reduceMotion: reduceMotion, options: options, onTap: handleTap) { i, onPagingBlocked, onTap in
-            if i < pages.count {
-                return AnyView(MangaPageView(page: pages[i], dim: effAnim == "book" ? 0.9 : 1,
+        let plan = spreadPlan
+        let selection = Binding<Int>(get: { plan.slot(for: current) }, set: { current = plan.source(for: $0) })
+        return MangaPager(count: plan.terminal + 1, current: selection, rtl: options.rtl,
+                          mode: ReaderPagerMode(setting: effAnim, reduceMotion: reduceMotion),
+                          reduceMotion: reduceMotion, options: options, onTap: handleTap) { i, onPagingBlocked, onTap in
+            if plan.slots.indices.contains(i) {
+                let images = plan.slots[i].map { pages[$0] }
+                if images.count == 2 {
+                    return AnyView(MangaSpreadView(pages: images, options: options, dim: effAnim == "book" ? 0.9 : 1,
+                                                   autoBG: effAutoBG, onTap: onTap, onPagingBlocked: onPagingBlocked))
+                }
+                return AnyView(MangaPageView(page: images[0], dim: effAnim == "book" ? 0.9 : 1,
                                              autoBG: effAutoBG, onTap: onTap, options: options,
                                              onPagingBlocked: onPagingBlocked))
             }
@@ -14123,12 +14236,13 @@ struct MangaReaderView: View {
         }
     }
 
-    private func endCard(onTap: @escaping (CGFloat) -> Void) -> some View {
-        VStack(spacing: 14) {
-            Text(index + 1 < chapters.count ? "Глава закончилась" : "Это последняя глава")
+    private func endCard(onTap: @escaping (CGFloat) -> Void, chapterIndex: Int? = nil) -> some View {
+        let endIndex = chapterIndex ?? index
+        return VStack(spacing: 14) {
+            Text(endIndex + 1 < chapters.count ? "Глава закончилась" : "Это последняя глава")
                 .font(.subheadline).foregroundStyle(.white.opacity(0.7))
-            if index + 1 < chapters.count {
-                Button { go(1) } label: {
+            if endIndex + 1 < chapters.count {
+                Button { Haptics.tap(); changeChapter(endIndex + 1) } label: {
                     Label("Следующая глава", systemImage: "chevron.right.circle.fill")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
@@ -14202,10 +14316,22 @@ struct MangaReaderView: View {
 
     @ViewBuilder private var commentControl: some View {
         if let c = chapter, loadedChapterID == c.id, !pages.isEmpty, !loading {
-            let p = pages[min(max(shown, 0), pages.count - 1)].commentPage
-            MangaCommentButton(vm: commentsCache.vm(c, novel: novel), page: p, floating: vertical,
-                               action: { openComments(page: p) })
-                .id(c.id)
+            let sources = visibleSourceIndices.map { pages[$0].commentPage }
+            if sources.count > 1 {
+                Menu {
+                    ForEach(sources, id: \.self) { p in
+                        Button { openComments(page: p, chapterID: c.id) } label: { Label("Комментарии · стр. \(p)", systemImage: "bubble.left") }
+                    }
+                } label: {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Комментарии к двум страницам")
+            } else if let p = sources.first {
+                MangaCommentButton(vm: commentsCache.vm(c, novel: novel), page: p, floating: vertical,
+                                   action: { openComments(page: p, chapterID: c.id) })
+                    .id(c.id)
+            }
         }
     }
 
@@ -14224,9 +14350,9 @@ struct MangaReaderView: View {
         }
     }
 
-    private func toggleBookmark() {
+    private func toggleBookmark(source: Int? = nil) {
         guard let ch = chapter, !loading, !pages.isEmpty else { return }
-        let anchor = vertical ? measuredStripPosition : MangaStripPosition(page: min(current, pages.count - 1))
+        let anchor = vertical ? measuredStripPosition : MangaStripPosition(page: min(source ?? current, pages.count - 1))
         let page = pages[min(max(anchor.page, 0), pages.count - 1)]
         if let existing = bookmarks.forTitle(novel.readKey).first(where: {
             !$0.isText && $0.chapterID == ch.id &&
@@ -14260,10 +14386,22 @@ struct MangaReaderView: View {
     private var extraControls: some View {
         HStack(spacing: 0) {
             Menu {
-                Button { toggleBookmark() } label: {
-                    Label(pageBookmark == nil ? "Добавить закладку" : "Удалить закладку",
-                          systemImage: pageBookmark == nil ? "bookmark" : "bookmark.slash")
-                }.disabled(activePage == nil)
+                if visibleSourceIndices.count > 1 {
+                    ForEach(visibleSourceIndices, id: \.self) { source in
+                        let p = pages[source].commentPage
+                        let marked = bookmarks.forTitle(novel.readKey).contains {
+                            !$0.isText && $0.chapterID == chapter?.id && ($0.mangaSourcePage ?? $0.position + 1) == p
+                        }
+                        Button { toggleBookmark(source: source) } label: {
+                            Label(marked ? "Удалить закладку · стр. \(p)" : "Добавить закладку · стр. \(p)", systemImage: marked ? "bookmark.slash" : "bookmark")
+                        }
+                    }
+                } else {
+                    Button { toggleBookmark() } label: {
+                        Label(pageBookmark == nil ? "Добавить закладку" : "Удалить закладку",
+                              systemImage: pageBookmark == nil ? "bookmark" : "bookmark.slash")
+                    }.disabled(activePage == nil)
+                }
                 Button { pauseForInteraction(); showBookmarks = true } label: {
                     Label("Все закладки", systemImage: "book.closed")
                 }
@@ -14273,17 +14411,31 @@ struct MangaReaderView: View {
                     .frame(minWidth: 44, minHeight: 44)
             }
             .accessibilityLabel("Закладки")
-            Button {
-                pauseForInteraction()
-                if vertical, !pages.isEmpty {
-                    let p = min(max(measuredStripPosition.page, 0), pages.count - 1)
-                    liveTextPage = pages[p]
-                } else if let page = activePage { liveTextPage = page }
-            } label: {
-                Image(systemName: "text.viewfinder").frame(minWidth: 44, minHeight: 44)
+            if visibleSourceIndices.count > 1 {
+                Menu {
+                    ForEach(visibleSourceIndices, id: \.self) { source in
+                        Button("Live Text · стр. \(pages[source].commentPage)") {
+                            pauseForInteraction()
+                            liveTextPage = pages[source]
+                        }
+                    }
+                } label: {
+                    Image(systemName: "text.viewfinder").frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Live Text для двух страниц")
+            } else {
+                Button {
+                    pauseForInteraction()
+                    if vertical, !pages.isEmpty {
+                        let p = min(max(measuredStripPosition.page, 0), pages.count - 1)
+                        liveTextPage = pages[p]
+                    } else if let page = activePage { liveTextPage = page }
+                } label: {
+                    Image(systemName: "text.viewfinder").frame(minWidth: 44, minHeight: 44)
+                }
+                .disabled(activePage == nil)
+                .accessibilityLabel("Live Text")
             }
-            .disabled(activePage == nil)
-            .accessibilityLabel("Live Text")
         }
     }
 
@@ -14373,20 +14525,24 @@ struct MangaReaderView: View {
             Group {
             if !pages.isEmpty, loadedChapterID == chapter?.id {
                 if vertical {
-                    MangaStrip(pages: pages, position: stripPosition, jump: jumpTick, autoBG: effAutoBG, options: options,
+                    MangaStrip(pages: stripPages, keys: stripKeys, position: flatPosition, jump: jumpTick,
+                               autoBG: effAutoBG, options: options,
                                onTap: handleTap, onZoom: { page in
                                    pauseForInteraction()
                                    zoomPage = page
-                               }, onPosition: { [chapterID = loadedChapterID] pos, end in
-                                   guard chapterID == loadedChapterID else { return }
-                                   updateStrip(pos, end: end)
-                               },
-                               onScrollView: { scroller.scrollView = $0 }, end: AnyView(endCard(onTap: handleTap)))
-                        .id("v\(index)")
+                               }, onZoomInteraction: {
+                                   if autoOn { setAuto(false) }
+                               }, onPosition: { [epoch = loadEpoch] key, fraction, end in
+                                   guard epoch == loadEpoch else { return }
+                                   updateStrip(key, fraction: fraction, end: end)
+                               }, onScrollView: { [epoch = loadEpoch] view in
+                                   if epoch == loadEpoch { scroller.scrollView = view }
+                               }, end: AnyView(endCard(onTap: handleTap, chapterIndex: stripChapterIndices.last)))
+                        .id("v\(loadEpoch)")
                         .modifier(MangaImmersiveLayout(enabled: options.immersive))
                 } else {
                     pagedView
-                        .id("p\(index)-\(effAnim)-\(options.direction)-\(options.fit)-\(options.crop)-\(options.doubleTap)-\(options.doubleTapScale)-\(effAutoBG)-\(reduceMotion)")
+                        .id("p\(index)-\(effAnim)-\(options.direction)-\(options.fit)-\(options.crop)-\(options.doubleTap)-\(options.doubleTapScale)-\(effAutoBG)-\(reduceMotion)-\(options.spreadsEnabled)")
                         .modifier(MangaImmersiveLayout(enabled: options.immersive))
                 }
             }
@@ -14436,7 +14592,8 @@ struct MangaReaderView: View {
         }
         .statusBarHidden(chromeHidden && options.immersive)
         .persistentSystemOverlays(chromeHidden && options.immersive ? .hidden : .visible)
-        .task(id: index) { await load() }
+        .task(id: loadEpoch) { await load() }
+        .task(id: neighborRequestKey) { await prepareNeighbors() }
         .onChange(of: current) { v in
             ReaderDiagnostics.event("PagedSelectionChanged")
             Haptics.select()
@@ -14465,6 +14622,9 @@ struct MangaReaderView: View {
         .onChange(of: effSpeed) { v in scroller.speed = CGFloat(v) }
         .onChange(of: options.keepAwake) { UIApplication.shared.isIdleTimerDisabled = $0 }
         .onChange(of: options.orientation) { MangaOrientationDelegate.apply($0) }
+        .onChange(of: options.seamlessEnabled) { enabled in
+            if !enabled { chapterWindow.removeAll(); seamlessSession = false }
+        }
         .onChange(of: options.prefetch) { _ in if !pages.isEmpty { preload(from: shown) } }
         .onChange(of: prefs) { v in
             if let d = try? JSONEncoder().encode(v) { UserDefaults.standard.set(d, forKey: "manga.tprefs.\(novel.id)") }
@@ -14487,9 +14647,10 @@ struct MangaReaderView: View {
             }
         }
         .sheet(isPresented: $showComments) {
-            if let c = chapter {
+            if let i = commentsChapterIndex, chapters.indices.contains(i) {
+                let c = chapters[i]
                 ChapterCommentsView(novel: novel, chapter: c,
-                                    page: commentsPage, pageNumbers: pages.map(\.commentPage),
+                                    page: commentsPage, pageNumbers: commentsPageNumbers,
                                     vm: commentsCache.vm(c, novel: novel))
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
@@ -14525,9 +14686,12 @@ struct MangaReaderView: View {
     }
 
     /// Only the visible lower control opens comments; freeze the source page while the sheet is open.
-    private func openComments(page: Int) {
-        guard !chromeHidden, !showComments, !loading, loadedChapterID == chapter?.id else { return }
+    private func openComments(page: Int, chapterID: Int) {
+        guard !chromeHidden, !showComments, !loading, loadedChapterID == chapterID,
+              chapter?.id == chapterID, pages.contains(where: { $0.commentPage == page }) else { return }
         pauseForInteraction()
+        commentsChapterIndex = index
+        commentsPageNumbers = pages.map(\.commentPage)
         commentsPage = page
         Haptics.tap()
         showComments = true
@@ -14551,6 +14715,8 @@ struct MangaReaderView: View {
         loadedChapterID = nil
         error = nil
         pages = []
+        chapterWindow.removeAll()
+        seamlessSession = false
         current = 0
         scrollPage = 0
         stripPosition = MangaStripPosition()
@@ -14579,6 +14745,7 @@ struct MangaReaderView: View {
                 if bookmark != nil { pendingBookmark = nil }
                 sliderValue = Double(current)
                 loadedChapterID = ch.id
+                if options.seamlessEnabled && vertical { seamlessSession = true; chapterWindow[index] = result }
                 preload(from: current)
             }
         } catch {

@@ -103,6 +103,15 @@ struct MangaReaderSettings: View {
                         } label: { setting("Масштаб", "arrow.up.left.and.arrow.down.right") }
                         Toggle(isOn: $options.crop) { setting("Умная обрезка полей", "crop") }
                     }
+                    if strip {
+                        Toggle(isOn: Binding(get: { options.seamlessEnabled }, set: { options.seamlessChapters = $0 })) {
+                            setting("Бесшовные главы", "arrow.down.to.line")
+                        }
+                    } else {
+                        Toggle(isOn: Binding(get: { options.spreadsEnabled }, set: { options.doublePages = $0 })) {
+                            setting("Две страницы", "book")
+                        }
+                    }
                 } header: {
                     Text("Чтение")
                 } footer: {
@@ -126,13 +135,16 @@ struct MangaReaderSettings: View {
                     footer: { Text("Центр открывает меню, края листают в выбранном направлении. Щипок всегда доступен.") }
                 } else {
                     Section {
+                        Toggle(isOn: Binding(get: { options.inlineZoomEnabled }, set: { options.inlineStripZoom = $0 })) {
+                            setting("Увеличение внутри ленты", "arrow.up.left.and.arrow.down.right")
+                        }
                         Toggle(isOn: $options.doubleTap) { setting("Двойное касание", "plus.magnifyingglass") }
                         if options.doubleTap {
                             range("Приближение", "magnifyingglass", $options.doubleTapScale,
                                   bounds: 1.5...4, step: 0.1, formatted: String(format: "%.1f×", options.doubleTapScale))
                         }
                     } header: { Text("Жесты") }
-                    footer: { Text("Двойное касание открывает увеличение страницы отдельно, не сдвигая ленту.") }
+                    footer: { Text(options.inlineZoomEnabled ? "Щипок или двойное касание меняет масштаб ленты. При увеличении можно двигать изображение по горизонтали." : "Двойное касание открывает увеличение страницы отдельно, не сдвигая ленту.") }
                     Section {
                         range("Скорость", "speedometer", $speed, bounds: 15...240, step: 5, formatted: "\(Int(speed)) pt/с")
                         Toggle(isOn: $autoNext) { setting("Следующая глава автоматически", "forward.end") }

@@ -86,3 +86,7 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - CI 50429988073: все пять тестовых наборов и XcodeGen пройдены, Release остановлен на совпадении имени приватного метода Coordinator.accessibilityScroll с UIKit NSObject.accessibilityScroll. Переименован в handleAccessibilityScroll, семантика не изменена; повторный CI требуется.
 
 - 2026-12-19: CI [50430239482](https://github.com/lanc1r-png/hehe-ios/actions/runs/50430239482) для кодового коммита `e455c9809c3e8c464055e3d9e84933719c3003f1` — success: пять наборов Swift-тестов, XcodeGen, Release iphoneos, упаковка и upload IPA. UIKit-жесты, VoiceOver, off/on по сценам, офлайн-чтение и замеры на iPhone ещё требуют ручной проверки. Этап 06 не начат.
+
+## Reader Engine 2.0 — 2026-12-19, этап 06
+- База 8dcd756, design/accessibility-final / PR #23. ReaderAdvancedLayout.swift, MangaSpreadView.swift, MangaReaderPreferences.swift, MangaReaderSettings.swift, App.swift, ReaderStripGeometry.swift, MangaStrip.swift, MangaStripCell.swift: опциональные бесшовные соседние главы только в ленте, масштабирование самой ленты и двухстраничные развороты с выбором оригинала для комментариев/Live Text/закладок. Все три выключены по умолчанию; первая, широкие и неизвестные страницы одиночные; новые зависимости/код Aidoku отсутствуют.
+- Tests/ReaderAdvancedLayoutTests.swift, runner, план и QA обновлены. bash -n успешен, Swift/Xcode локально отсутствуют; CI и ручная проверка ожидаются. Временный zoom, reloadData при смене окна, нет измерений FPS/RAM. Этап 07 только после согласования.

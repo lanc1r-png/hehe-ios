@@ -16,6 +16,14 @@ struct MangaReaderOptions: Codable, Equatable {
     var immersive = true
     var showProgress = false
     var prefetch = "balanced"
+    // Optional keys preserve decoding of existing complete v1 preferences.
+    var seamlessChapters: Bool? = nil
+    var inlineStripZoom: Bool? = nil
+    var doublePages: Bool? = nil
+
+    var seamlessEnabled: Bool { seamlessChapters ?? false }
+    var inlineZoomEnabled: Bool { inlineStripZoom ?? false }
+    var spreadsEnabled: Bool { doublePages ?? false }
 
     var rtl: Bool { direction == "rtl" }
     var widthFactor: CGFloat { CGFloat(min(max(stripWidth.isFinite ? stripWidth : 100, 50), 100) / 100) }

@@ -6,14 +6,16 @@ final class MangaStripLayout: UICollectionViewLayout {
     private var ratios: [CGFloat] = []
     private var factor: CGFloat = 1
     private var gap: CGFloat = 0
+    private var zoom: CGFloat = 1
     private var dirty = true
     private(set) var viewport: CGSize = .zero
     private(set) var geometry = ReaderStripGeometry(ratios: [], viewport: .zero, widthFactor: 1, gap: 0)
 
-    func configure(ratios: [CGFloat], factor: CGFloat, gap: CGFloat) {
+    func configure(ratios: [CGFloat], factor: CGFloat, gap: CGFloat, zoom: CGFloat = 1) {
         self.ratios = ratios
         self.factor = factor
         self.gap = gap
+        self.zoom = zoom
         dirty = true
         invalidateLayout()
     }
@@ -24,7 +26,7 @@ final class MangaStripLayout: UICollectionViewLayout {
         let span = ReaderDiagnostics.begin("StripLayoutPrepare")
         defer { ReaderDiagnostics.end("StripLayoutPrepare", span) }
         viewport = size
-        geometry = ReaderStripGeometry(ratios: ratios, viewport: size, widthFactor: factor, gap: gap)
+        geometry = ReaderStripGeometry(ratios: ratios, viewport: size, widthFactor: factor, gap: gap, zoom: zoom)
         dirty = false
     }
 
@@ -46,13 +48,15 @@ final class MangaStripLayout: UICollectionViewLayout {
 /// One native vertical scroll view; no horizontal pager or nested image scroll.
 struct MangaStrip: UIViewRepresentable {
     let pages: [MangaPage]
+    let keys: [ReaderStripKey]
     let position: MangaStripPosition
     let jump: Int
     let autoBG: Bool
     let options: MangaReaderOptions
     let onTap: (CGFloat) -> Void
     let onZoom: (MangaPage) -> Void
-    let onPosition: (MangaStripPosition, Bool) -> Void
+    let onZoomInteraction: () -> Void
+    let onPosition: (ReaderStripKey, Double, Bool) -> Void
     let onScrollView: (UIScrollView?) -> Void
     let end: AnyView
 
@@ -61,6 +65,7 @@ struct MangaStrip: UIViewRepresentable {
         var beforeLayout: (() -> Void)?
         var afterLayout: (() -> Void)?
         var snapshot: (() -> MangaStripPosition?)?
+        var snapshotKey: (() -> (ReaderStripKey, Double)?)?
         override func didMoveToWindow() {
             super.didMoveToWindow()
             windowChanged?()
@@ -89,11 +94,17 @@ struct MangaStrip: UIViewRepresentable {
         view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "end")
         view.dataSource = context.coordinator
         view.delegate = context.coordinator
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinch(_:)))
+        pinch.delegate = context.coordinator
+        pinch.isEnabled = options.inlineZoomEnabled
+        view.addGestureRecognizer(pinch)
+        context.coordinator.pinchRecognizer = pinch
         context.coordinator.view = view
         view.windowChanged = { [weak c = context.coordinator] in c?.windowChanged() }
         view.beforeLayout = { [weak c = context.coordinator] in c?.beforeLayout() }
         view.afterLayout = { [weak c = context.coordinator] in c?.layoutReady() }
         view.snapshot = { [weak c = context.coordinator] in c?.snapshot() }
+        view.snapshotKey = { [weak c = context.coordinator] in c?.snapshotKey() }
         return view
     }
 
@@ -105,11 +116,12 @@ struct MangaStrip: UIViewRepresentable {
         view.beforeLayout = nil
         view.afterLayout = nil
         view.snapshot = nil
+        view.snapshotKey = nil
         view.delegate = nil
         view.dataSource = nil
     }
 
-    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate, UIGestureRecognizerDelegate {
         var parent: MangaStrip
         weak var view: StripView?
         private var pending: ReaderStripGeometry.Anchor?
@@ -127,6 +139,12 @@ struct MangaStrip: UIViewRepresentable {
         private var deliveryScheduled = false
         private var announcedView = false
         private var lastViewport: CGSize = .zero
+        var pinchRecognizer: UIPinchGestureRecognizer?
+        private var zoomScale: CGFloat = 1
+        private var pinchStartZoom: CGFloat = 1
+        private var pinchPoint: (ReaderStripGeometry.Anchor, CGFloat)?
+        private var pendingFocal: (CGFloat, CGPoint)?
+        private var pinching = false
         private var layout: MangaStripLayout? { view?.collectionViewLayout as? MangaStripLayout }
 
         init(_ parent: MangaStrip) {
@@ -139,34 +157,113 @@ struct MangaStrip: UIViewRepresentable {
 
         func update(_ value: MangaStrip) {
             let old = parent
-            let geometryChanged = old.options.widthFactor != value.options.widthFactor || old.options.gap != value.options.gap
-            let pagesChanged = old.pages != value.pages
+            let zoomChanged = old.options.inlineZoomEnabled != value.options.inlineZoomEnabled
+            let geometryChanged = old.options.widthFactor != value.options.widthFactor || old.options.gap != value.options.gap || zoomChanged
+            let pagesChanged = old.keys != value.keys || old.pages != value.pages
             if geometryChanged || pagesChanged {
                 pending = currentAnchor()
+                pendingFocal = nil
                 invalidateReport()
             }
             parent = value
             if pagesChanged {
-                // A new collection normally receives a new SwiftUI identity;
-                // also handle in-place replacement safely.
-                ratios = value.pages.map(\.ratio)
+                let prior = Dictionary(zip(old.keys, ratios), uniquingKeysWith: { first, _ in first })
+                ratios = zip(value.keys, value.pages).map { prior[$0.0] ?? $0.1.ratio }
+                if let anchor = pending {
+                    pending = ReaderChapterWindow.rebase(anchor, old: old.keys, new: value.keys, fallback: value.position)
+                }
                 learned.removeAll()
-                view?.reloadData()
-                pending = .page(value.position)
             }
-            if geometryChanged || pagesChanged { configureLayout() }
+            if zoomChanged {
+                pinchRecognizer?.isEnabled = value.options.inlineZoomEnabled
+                if !value.options.inlineZoomEnabled { zoomScale = 1 }
+            }
+            if pagesChanged || geometryChanged {
+                if pinching { pinching = false; pinchPoint = nil; view?.panGestureRecognizer.isEnabled = true }
+                configureLayout()
+                if pagesChanged { view?.reloadData() }
+            }
             if old.jump != value.jump {
                 pending = .page(value.position)
+                pendingFocal = nil
                 invalidateReport()
                 view?.setNeedsLayout()
             }
-            if old.autoBG != value.autoBG || old.options.doubleTap != value.options.doubleTap {
+            // The terminal card may describe a newly appended chapter.
+            if pagesChanged, let view, let cell = view.cellForItem(at: IndexPath(item: value.pages.count, section: 0)) {
+                if !(cell is MangaStripCell) { cell.contentConfiguration = UIHostingConfiguration { value.end }.margins(.all, 0) }
+            }
+            if old.autoBG != value.autoBG || old.options.doubleTap != value.options.doubleTap || zoomChanged {
                 for cell in view?.visibleCells ?? [] {
                     if let cell = cell as? MangaStripCell, let path = view?.indexPath(for: cell) {
                         configure(cell, path: path)
                     }
                 }
             }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            gestureRecognizer === pinchRecognizer && other === view?.panGestureRecognizer
+        }
+
+        private func focalPoint(in view: StripView, at point: CGPoint) -> (ReaderStripGeometry.Anchor, CGFloat) {
+            guard let geometry = layout?.geometry else { return (currentAnchor(), 0.5) }
+            let anchor = geometry.anchor(at: view.bounds.minY + point.y)
+            let i: Int
+            switch anchor {
+            case .page(let pos): i = pos.page
+            case .end: i = geometry.pageCount
+            }
+            let frame = geometry.frames[i]
+            return (anchor, min(max((view.bounds.minX + point.x - frame.minX) / max(frame.width, 1), 0), 1))
+        }
+
+        private func setZoom(_ zoom: CGFloat, anchor: ReaderStripGeometry.Anchor, x: CGFloat, focal: CGPoint) {
+            let value = min(max(zoom, 1), 4)
+            guard abs(value - zoomScale) > 0.005 else { return }
+            zoomScale = value
+            pending = anchor
+            pendingFocal = (x, focal)
+            invalidateReport()
+            configureLayout()
+            view?.layoutIfNeeded()
+        }
+
+        @objc func pinch(_ recognizer: UIPinchGestureRecognizer) {
+            guard mounted, parent.options.inlineZoomEnabled, let view else { return }
+            let p = recognizer.location(in: view)
+            let focal = CGPoint(x: p.x - view.bounds.minX, y: p.y - view.bounds.minY)
+            switch recognizer.state {
+            case .began:
+                guard pending == nil else { return }
+                parent.onZoomInteraction()
+                pinching = true
+                pinchStartZoom = zoomScale
+                pinchPoint = focalPoint(in: view, at: focal)
+                view.panGestureRecognizer.isEnabled = false
+            case .changed:
+                if let (anchor, x) = pinchPoint { setZoom(pinchStartZoom * recognizer.scale, anchor: anchor, x: x, focal: focal) }
+            case .ended, .cancelled, .failed:
+                pinchPoint = nil
+                pinching = false
+                view.panGestureRecognizer.isEnabled = true
+                if !learned.isEmpty { applyRatios() }
+                report(force: true)
+            default: break
+            }
+        }
+
+        private func toggleZoom(at point: CGPoint?, cell: MangaStripCell?) {
+            guard let view, pending == nil, !pinching else { return }
+            parent.onZoomInteraction()
+            let focal: CGPoint
+            if let point, let cell {
+                let p = cell.contentView.convert(point, to: view)
+                focal = CGPoint(x: p.x - view.bounds.minX, y: p.y - view.bounds.minY)
+            } else { focal = CGPoint(x: view.bounds.width / 2, y: view.bounds.height / 2) }
+            let (anchor, x) = focalPoint(in: view, at: focal)
+            setZoom(zoomScale > 1.05 ? 1 : parent.options.zoom, anchor: anchor, x: x, focal: focal)
+            report(force: true)
         }
 
         private func invalidateReport() {
@@ -176,6 +273,7 @@ struct MangaStrip: UIViewRepresentable {
 
         func stop() {
             mounted = false
+            pinchRecognizer?.delegate = nil
             invalidateReport()
             for cell in view?.visibleCells ?? [] { (cell as? MangaStripCell)?.stop() }
             learned.removeAll()
@@ -183,7 +281,8 @@ struct MangaStrip: UIViewRepresentable {
         }
 
         private func configureLayout() {
-            layout?.configure(ratios: ratios, factor: parent.options.widthFactor, gap: parent.options.gap)
+            layout?.configure(ratios: ratios, factor: parent.options.widthFactor, gap: parent.options.gap, zoom: zoomScale)
+            view?.isDirectionalLockEnabled = zoomScale <= 1.05
             view?.setNeedsLayout()
         }
 
@@ -206,13 +305,18 @@ struct MangaStrip: UIViewRepresentable {
         private func configure(_ cell: MangaStripCell, path: IndexPath) {
             guard parent.pages.indices.contains(path.item) else { return }
             let page = parent.pages[path.item]
+            let key = parent.keys[path.item]
             cell.configure(page: page, autoBG: parent.autoBG, zoom: parent.options.doubleTap,
                            allowsTap: { [weak self] in
                                guard let self, let view = self.view else { return false }
-                               return !view.isDragging && !view.isDecelerating && self.pending == nil
+                               return !view.isDragging && !view.isDecelerating && self.pending == nil && !self.pinching
                            }, onTap: { [weak self] in self?.parent.onTap(0.5) },
-                           onZoom: { [weak self] in self?.parent.onZoom(page) },
-                           onRatio: { [weak self] ratio in self?.learnRatio(path.item, page: page, ratio: ratio) })
+                           onZoom: { [weak self, weak cell] point in
+                               guard let self else { return }
+                               if self.parent.options.inlineZoomEnabled { self.toggleZoom(at: point, cell: cell) }
+                               else { self.parent.onZoom(page) }
+                           },
+                           onRatio: { [weak self] ratio in self?.learnRatio(key, page: page, ratio: ratio) })
         }
 
         func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
@@ -251,8 +355,13 @@ struct MangaStrip: UIViewRepresentable {
             }
         }
 
-        private func learnRatio(_ index: Int, page: MangaPage, ratio: CGFloat) {
-            guard mounted, parent.pages.indices.contains(index), parent.pages[index] == page,
+        func snapshotKey() -> (ReaderStripKey, Double)? {
+            guard let pos = snapshot(), parent.keys.indices.contains(pos.page) else { return nil }
+            return (parent.keys[pos.page], pos.fraction)
+        }
+
+        private func learnRatio(_ key: ReaderStripKey, page: MangaPage, ratio: CGFloat) {
+            guard mounted, let index = parent.keys.firstIndex(of: key), parent.pages.indices.contains(index), parent.pages[index] == page,
                   ReaderStripGeometry.shouldLearn(old: learned[index] ?? ratios[index], new: ratio) else { return }
             learned[index] = ratio
             guard !ratioScheduled else { return }
@@ -263,6 +372,7 @@ struct MangaStrip: UIViewRepresentable {
         private func applyRatios() {
             ratioScheduled = false
             guard mounted, !learned.isEmpty else { return }
+            if pinching { return }
             pending = currentAnchor()
             invalidateReport()
             for (index, ratio) in learned where ratios.indices.contains(index) { ratios[index] = ratio }
@@ -291,11 +401,19 @@ struct MangaStrip: UIViewRepresentable {
             defer { busy = false }
             let restoring = pending != nil
             if let anchor = pending, !parent.pages.isEmpty {
-                let y = layout.geometry.offset(for: anchor, viewportHeight: view.bounds.height)
-                if abs(view.contentOffset.y - y) > 0.25 || abs(view.contentOffset.x) > 0.25 {
-                    view.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+                let offset: CGPoint
+                if let (fraction, focal) = pendingFocal {
+                    offset = layout.geometry.zoomOffset(for: anchor, horizontalFraction: fraction, focal: focal, viewport: view.bounds.size)
+                } else {
+                    let y = layout.geometry.offset(for: anchor, viewportHeight: view.bounds.height)
+                    let x = min(max(0, view.contentOffset.x), max(0, layout.geometry.size.width - view.bounds.width))
+                    offset = CGPoint(x: x, y: y)
+                }
+                if abs(view.contentOffset.y - offset.y) > 0.25 || abs(view.contentOffset.x - offset.x) > 0.25 {
+                    view.setContentOffset(offset, animated: false)
                 }
                 pending = nil
+                pendingFocal = nil
             }
             lastViewport = view.bounds.size
             updateStatuses()
@@ -310,7 +428,7 @@ struct MangaStrip: UIViewRepresentable {
         }
 
         private func report(force: Bool) {
-            guard mounted, pending == nil, !parent.pages.isEmpty, let view, let layout,
+            guard mounted, pending == nil, !pinching, !parent.pages.isEmpty, let view, let layout,
                   layout.viewport == view.bounds.size, lastViewport == view.bounds.size else { return }
             let anchor = layout.geometry.anchor(at: view.contentOffset.y)
             lastAnchor = anchor
@@ -329,7 +447,8 @@ struct MangaStrip: UIViewRepresentable {
                 guard let (position, end, generation) = self.queuedReport else { return }
                 self.queuedReport = nil
                 guard self.mounted, generation == self.reportGeneration, self.view?.window != nil else { return }
-                self.parent.onPosition(position, end)
+                guard self.parent.keys.indices.contains(position.page) else { return }
+                self.parent.onPosition(self.parent.keys[position.page], position.fraction, end)
             }
         }
 
