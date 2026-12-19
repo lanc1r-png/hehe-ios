@@ -79,3 +79,7 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - CI 50424351893: предыдущие три набора тестов пройдены, новый не скомпилировался из-за отсутствия явного import CoreGraphics на macOS. Исправлено в geometry и тесте; также обеспечен первый отчёт после появления view в окне. Повторный CI требуется.
 
 - 2026-12-19: CI [50424467706](https://github.com/lanc1r-png/hehe-ios/actions/runs/50424467706) для кодового коммита `4848b822bacf74d01f43231098d7c3407418f1dd` — success: четыре набора Swift-тестов, XcodeGen, Release iphoneos, упаковка и upload IPA. Реальная прокрутка, крупные полотна, VoiceOver, офлайн, пик RAM и hitch rate требуют ручной проверки на iPhone. Этап 05 не начат.
+
+## Reader Engine 2.0 — 2026-12-19, этап 05
+- База 9645168, design/accessibility-final / PR #23. ReaderGesturePolicy.swift + App.swift (FitScrollView, ZoomableImageView, AutoScroller, MangaReaderView), MangaPager.swift, MangaStripCell.swift, MangaStrip.swift: zoom/pan/tap arбитраж, только видимый host выполняет tap, VoiceOver zoom/fade, явная остановка автохода при взаимодействии/фоне, hard pause отдельно от image timeout, clock-based end dwell без Task. Без изменения форматов, кэша, анимаций/стилей, источников, структуры комментариев.
+- Tests/ReaderGesturePolicyTests.swift и общий runner, план/QA обновлены. Локально bash -n успешен, swiftc/Xcode нет. CI и ручные проверки ожидаются. Этап 06 не начат.

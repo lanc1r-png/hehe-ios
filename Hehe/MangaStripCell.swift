@@ -3,7 +3,7 @@ import UIKit
 
 /// A reusable native cell; the image store remains the sole owner of caching
 /// and decoding policy. No hosting controller or per-page scroll view is needed.
-final class MangaStripCell: UICollectionViewCell {
+final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     private let picture = UIImageView()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let retryButton = UIButton(type: .system)
@@ -19,6 +19,7 @@ final class MangaStripCell: UICollectionViewCell {
     private var displaying = false
     private var visibleRegion: CGRect?
     private var failed = false
+    private var allowsTap: (() -> Bool)?
     private var onTap: (() -> Void)?
     private var onZoom: (() -> Void)?
     private var onRatio: ((CGFloat) -> Void)?
@@ -46,6 +47,8 @@ final class MangaStripCell: UICollectionViewCell {
         doubleTap = UITapGestureRecognizer(target: self, action: #selector(zoom))
         doubleTap.numberOfTapsRequired = 2
         singleTap.require(toFail: doubleTap)
+        singleTap.delegate = self
+        doubleTap.delegate = self
         singleTap.cancelsTouchesInView = false
         doubleTap.cancelsTouchesInView = false
         contentView.addGestureRecognizer(singleTap)
@@ -75,7 +78,7 @@ final class MangaStripCell: UICollectionViewCell {
         retryButton.frame = CGRect(x: region.midX - width / 2, y: region.midY - height / 2, width: width, height: height)
     }
 
-    func configure(page: MangaPage, autoBG: Bool, zoom: Bool, onTap: @escaping () -> Void,
+    func configure(page: MangaPage, autoBG: Bool, zoom: Bool, allowsTap: @escaping () -> Bool, onTap: @escaping () -> Void,
                    onZoom: @escaping () -> Void, onRatio: @escaping (CGFloat) -> Void) {
         if self.page != page {
             stop()
@@ -83,6 +86,7 @@ final class MangaStripCell: UICollectionViewCell {
             picture.image = ReaderPageCache.cachedImage(page)
             failed = false
         }
+        self.allowsTap = allowsTap
         self.onTap = onTap
         self.onZoom = onZoom
         self.onRatio = onRatio
@@ -124,7 +128,7 @@ final class MangaStripCell: UICollectionViewCell {
         super.prepareForReuse()
         stop()
         page = nil
-        onTap = nil; onZoom = nil; onRatio = nil
+        allowsTap = nil; onTap = nil; onZoom = nil; onRatio = nil
         accessibilityCustomActions = nil
         accessibilityLabel = nil
     }
@@ -179,6 +183,13 @@ final class MangaStripCell: UICollectionViewCell {
             self.contentView.backgroundColor = color.map { UIColor($0) } ?? .black
             self.colorTask = nil
         }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        displaying && (allowsTap?() ?? false) && picture.image != nil
+    }
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        displaying && (allowsTap?() ?? false) && picture.image != nil
     }
 
     @objc private func retry() { if failed { load() } }

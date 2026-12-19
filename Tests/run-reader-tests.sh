@@ -12,3 +12,5 @@ swiftc Hehe/ReaderPagerState.swift Tests/ReaderPagerStateTests.swift -o "$temp/r
 "$temp/reader-pager-tests"
 swiftc Hehe/ReadingPosition.swift Hehe/ReaderStripGeometry.swift Tests/ReaderStripGeometryTests.swift -o "$temp/reader-strip-tests"
 "$temp/reader-strip-tests"
+swiftc Hehe/ReaderGesturePolicy.swift Tests/ReaderGesturePolicyTests.swift -o "$temp/reader-gesture-tests"
+"$temp/reader-gesture-tests"

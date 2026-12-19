@@ -207,7 +207,10 @@ struct MangaStrip: UIViewRepresentable {
             guard parent.pages.indices.contains(path.item) else { return }
             let page = parent.pages[path.item]
             cell.configure(page: page, autoBG: parent.autoBG, zoom: parent.options.doubleTap,
-                           onTap: { [weak self] in self?.parent.onTap(0.5) },
+                           allowsTap: { [weak self] in
+                               guard let self, let view = self.view else { return false }
+                               return !view.isDragging && !view.isDecelerating && self.pending == nil
+                           }, onTap: { [weak self] in self?.parent.onTap(0.5) },
                            onZoom: { [weak self] in self?.parent.onZoom(page) },
                            onRatio: { [weak self] ratio in self?.learnRatio(path.item, page: page, ratio: ratio) })
         }

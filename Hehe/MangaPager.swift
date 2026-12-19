@@ -10,7 +10,8 @@ struct MangaPager: UIViewControllerRepresentable {
     let mode: ReaderPagerMode
     let reduceMotion: Bool
     let options: MangaReaderOptions
-    let content: (Int, @escaping (Bool) -> Void) -> AnyView
+    let onTap: (CGFloat) -> Void
+    let content: (Int, @escaping (Bool) -> Void, @escaping (CGFloat) -> Void) -> AnyView
 
     final class Host: UIHostingController<AnyView> {
         let index: Int
@@ -22,10 +23,18 @@ struct MangaPager: UIViewControllerRepresentable {
         @MainActor required dynamic init?(coder aDecoder: NSCoder) { fatalError("init(coder:) is not supported") }
     }
 
+    final class PagerSurface: UIView {
+        var onAccessibilityScroll: ((UIAccessibilityScrollDirection) -> Bool)?
+        override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+            if onAccessibilityScroll?(direction) == true { return true }
+            return super.accessibilityScroll(direction)
+        }
+    }
+
     final class Container: UIViewController {
         var native: UIPageViewController?
         override func loadView() {
-            view = UIView()
+            view = PagerSurface()
             view.backgroundColor = .black
         }
 
@@ -56,6 +65,7 @@ struct MangaPager: UIViewControllerRepresentable {
         private var fadeTarget: Host?
         private var fadeForward = true
         private var fadeAnimator: UIViewPropertyAnimator?
+        private var accessibilityTarget: Int?
 
         init(_ parent: MangaPager) {
             self.parent = parent
@@ -64,11 +74,15 @@ struct MangaPager: UIViewControllerRepresentable {
         }
 
         private func configure(_ host: Host) {
-            host.rootView = parent.content(host.index) { [weak self, weak host] blocked in
+            host.rootView = parent.content(host.index, { [weak self, weak host] blocked in
                 guard let self, let host else { return }
                 host.blocksPaging = blocked
                 if self.state.shown == host.index, self.state.flight == nil { self.updateGestureAvailability() }
-            }
+            }, { [weak self, weak host] x in
+                guard let self, let host, self.mounted, self.state.flight == nil,
+                      self.state.shown == host.index, self.parent.current == host.index else { return }
+                self.parent.onTap(ReaderGesturePolicy.tapX(x, blocksPaging: host.blocksPaging))
+            })
         }
 
         private func host(_ index: Int) -> Host? {
@@ -99,6 +113,9 @@ struct MangaPager: UIViewControllerRepresentable {
                 pan.maximumNumberOfTouches = 1
                 container.view.addGestureRecognizer(pan)
                 fadePan = pan
+                (container.view as? PagerSurface)?.onAccessibilityScroll = { [weak self] direction in
+                    self?.accessibilityScroll(direction) ?? false
+                }
             } else {
                 let pvc = UIPageViewController(transitionStyle: parent.mode == .book ? .pageCurl : .scroll,
                                                navigationOrientation: .horizontal)
@@ -133,6 +150,7 @@ struct MangaPager: UIViewControllerRepresentable {
             container?.native?.delegate = nil
             container?.native?.dataSource = nil
             fadePan?.delegate = nil
+            (container?.view as? PagerSurface)?.onAccessibilityScroll = nil
             hosts.removeAll()
             fadeTarget = nil
             container = nil
@@ -146,7 +164,11 @@ struct MangaPager: UIViewControllerRepresentable {
                 let scrollPans = native.view.subviews.compactMap { ($0 as? UIScrollView)?.panGestureRecognizer }
                 for g in native.gestureRecognizers + scrollPans {
                     if g is UITapGestureRecognizer, g.isEnabled { g.isEnabled = false }
-                    else if g is UIPanGestureRecognizer, g.isEnabled != enabled { g.isEnabled = enabled }
+                    else if let pan = g as? UIPanGestureRecognizer {
+                        // Preserve UIKit's own delegate/interactive animation.
+                        if pan.minimumNumberOfTouches == 1, pan.maximumNumberOfTouches != 1 { pan.maximumNumberOfTouches = 1 }
+                        if pan.isEnabled != enabled { pan.isEnabled = enabled }
+                    }
                 }
             }
             if let fadePan, fadePan.isEnabled != enabled { fadePan.isEnabled = enabled }
@@ -178,6 +200,13 @@ struct MangaPager: UIViewControllerRepresentable {
         private func completeProgrammatic(_ actual: Int) {
             guard mounted else { return }
             state.finishProgrammatic(actual: actual)
+            if let target = accessibilityTarget {
+                accessibilityTarget = nil
+                if actual == target, UIAccessibility.isVoiceOverRunning {
+                    let message = actual == parent.count - 1 ? "Конец главы" : "Страница \(actual + 1)"
+                    UIAccessibility.post(notification: .pageScrolled, argument: message)
+                }
+            }
             ReaderDiagnostics.event("PagerProgrammaticEnd")
             prepareWindow()
             updateGestureAvailability()
@@ -219,11 +248,29 @@ struct MangaPager: UIViewControllerRepresentable {
             completeInteractive(actual: actual, completed: completed)
         }
 
+        private func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+            guard mounted, state.flight == nil, parent.current == state.shown,
+                  !(hosts[state.shown]?.blocksPaging ?? false) else { return false }
+            let target: Int?
+            switch direction {
+            case .left: target = ReaderPagerState.neighbor(of: state.shown, forward: true, rtl: parent.rtl, count: parent.count)
+            case .right: target = ReaderPagerState.neighbor(of: state.shown, forward: false, rtl: parent.rtl, count: parent.count)
+            case .next: target = ReaderPagerState.neighbor(of: state.shown, forward: !parent.rtl, rtl: parent.rtl, count: parent.count)
+            case .previous: target = ReaderPagerState.neighbor(of: state.shown, forward: parent.rtl, rtl: parent.rtl, count: parent.count)
+            default: return false
+            }
+            guard let target else { return false }
+            accessibilityTarget = target
+            parent.current = target
+            reconcile()
+            return true
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let container,
                   state.flight == nil, !(hosts[state.shown]?.blocksPaging ?? false) else { return false }
             let v = pan.velocity(in: container.view)
-            guard abs(v.x) > abs(v.y) * 1.5 else { return false }
+            guard ReaderGesturePolicy.horizontalSwipe(v) else { return false }
             return ReaderPagerState.neighbor(of: state.shown, forward: v.x < 0, rtl: parent.rtl, count: parent.count) != nil
         }
 

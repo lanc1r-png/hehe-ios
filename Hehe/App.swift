@@ -12886,10 +12886,8 @@ struct MangaPageView: View {
     @ViewBuilder
     private func content(_ size: CGSize) -> some View {
         if let image = image ?? ReaderPageCache.cachedImage(page) {
-            ZoomableImageView(image: options.crop ? (cropped ?? image) : image, dim: dim, onTap: onTap, options: options, onPagingBlocked: onPagingBlocked)
+            ZoomableImageView(image: options.crop ? (cropped ?? image) : image, dim: dim, onTap: onTap, options: options, onPagingBlocked: onPagingBlocked, readerPageLabel: "Страница \(page.commentPage)")
                 .frame(width: size.width, height: size.height)
-                .accessibilityLabel("Страница \(page.commentPage)")
-                .accessibilityAction(named: Text("Показать или скрыть меню")) { onTap(0.5) }
         } else if failed {
             Button { failed = false; attempt += 1 } label: {
                 VStack(spacing: 10) {
@@ -12962,11 +12960,38 @@ final class FitScrollView: UIScrollView {
     var onPagingBlocked: ((Bool) -> Void)?
     private var lastPagingBlock: Bool?
     var zoomGestureActive = false
+    var onAccessibleTap: (() -> Void)?
+
+    var pagingBlocked: Bool {
+        ReaderGesturePolicy.blocksPaging(zoom: zoomScale, minimum: minimumZoomScale,
+                                         zooming: zoomGestureActive || isZooming,
+                                         content: contentSize, viewport: bounds.size)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer {
+            guard ReaderGesturePolicy.imageOwnsPan(velocity: panGestureRecognizer.velocity(in: self),
+                    zoom: zoomScale, minimum: minimumZoomScale, zooming: zoomGestureActive || isZooming,
+                    content: contentSize, viewport: bounds.size) else { return false }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard let onAccessibleTap else { return super.accessibilityActivate() }
+        onAccessibleTap()
+        return true
+    }
+
+    func reservePagingForZoom() {
+        guard onPagingBlocked != nil, lastPagingBlock != true else { return }
+        lastPagingBlock = true
+        onPagingBlocked?(true)
+    }
 
     func reportPagingBlock() {
         guard onPagingBlocked != nil, bounds.width > 1 else { return }
-        let blocked = zoomGestureActive || isZooming || zoomScale > minimumZoomScale + 0.05 ||
-            contentSize.width > bounds.width + 1
+        let blocked = pagingBlocked
         guard lastPagingBlock != blocked else { return }
         lastPagingBlock = blocked
         onPagingBlocked?(blocked)
@@ -13020,6 +13045,7 @@ struct ZoomableImageView: UIViewRepresentable {
     var options = MangaReaderOptions()
     var startZoom = false
     var onPagingBlocked: ((Bool) -> Void)? = nil
+    var readerPageLabel: String? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -13047,18 +13073,28 @@ struct ZoomableImageView: UIViewRepresentable {
         }
 
         @objc func single(_ g: UITapGestureRecognizer) {
-            guard let s = g.view as? UIScrollView else { return }
-            let x = g.location(in: s).x - s.contentOffset.x
-            onTap?(x / max(s.bounds.width, 1))
+            guard let s = g.view as? FitScrollView,
+                  !s.isDragging, !s.isDecelerating, !s.zoomGestureActive, !s.isZooming else { return }
+            let x = (g.location(in: s).x - s.contentOffset.x) / max(s.bounds.width, 1)
+            onTap?(ReaderGesturePolicy.tapX(x, blocksPaging: s.pagingBlocked))
         }
 
         @objc func double(_ g: UITapGestureRecognizer) {
-            guard let s = g.view as? FitScrollView else { return }
+            guard let s = g.view as? FitScrollView, !s.isDragging, !s.isDecelerating,
+                  !s.zoomGestureActive, !s.isZooming else { return }
+            toggleZoom(s, at: g.location(in: s.imageView))
+        }
+
+        func toggleZoom(_ s: FitScrollView, at point: CGPoint) {
+            guard s.imageView.image != nil, s.bounds.width > 1, s.bounds.height > 1 else { return }
             if s.zoomScale > s.minimumZoomScale + 0.05 {
                 s.setZoomScale(s.minimumZoomScale, animated: !reduceMotion)
             } else {
                 let target = zoomTarget
-                let p = g.location(in: s.imageView)
+                let p = CGPoint(x: min(max(0, point.x), s.imageView.bounds.width),
+                                y: min(max(0, point.y), s.imageView.bounds.height))
+                // Reserve the page recognizer before the first animated zoom frame.
+                s.reservePagingForZoom()
                 let w = s.bounds.width / target
                 let h = s.bounds.height / target
                 s.zoom(to: CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), animated: !reduceMotion)
@@ -13102,6 +13138,19 @@ struct ZoomableImageView: UIViewRepresentable {
             s.setNeedsLayout()
         }
         s.imageView.alpha = dim
+        s.isAccessibilityElement = true
+        s.accessibilityLabel = readerPageLabel ?? "Изображение"
+        s.accessibilityTraits = readerPageLabel == nil ? [.image] : [.image, .button]
+        s.accessibilityHint = readerPageLabel == nil ? nil : "Показать или скрыть меню"
+        s.onAccessibleTap = readerPageLabel == nil ? nil : { [weak coordinator = context.coordinator] in coordinator?.onTap?(0.5) }
+        s.accessibilityCustomActions = options.doubleTap ? [
+            UIAccessibilityCustomAction(name: "Увеличить или вернуть масштаб") { [weak s, weak coordinator = context.coordinator] _ in
+                guard let s, let coordinator else { return false }
+                let center = s.convert(CGPoint(x: s.bounds.midX, y: s.bounds.midY), to: s.imageView)
+                coordinator.toggleZoom(s, at: center)
+                return true
+            }
+        ] : nil
     }
 }
 
@@ -13663,29 +13712,31 @@ struct ScrollFinder: UIViewRepresentable {
 final class AutoScroller {
     weak var scrollView: UIScrollView? {
         didSet {
-            if scrollView !== oldValue { atEnd = false; pos = scrollView?.contentOffset.y ?? 0 }
+            if scrollView !== oldValue {
+                clock.reset()
+                pos = scrollView?.contentOffset.y ?? 0
+            }
         }
     }
     var speed: CGFloat = 60
-    var canAdvance: () -> Bool = { true }
-    /// Возвращает true, если конец главы обработан; иначе проверка повторится.
+    var canRun: () -> Bool = { true }
+    var imagesReady: () -> Bool = { true }
+    /// True if the end of the current chapter was handled.
     var onEnd: () -> Bool = { true }
-    var onBlocked: (Bool) -> Void = { _ in }
-    private var blocked = false
+    var onNote: (ReaderAutoScrollClock.Note) -> Void = { _ in }
+    private var note: ReaderAutoScrollClock.Note = .none
+    private var clock = ReaderAutoScrollClock()
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
-    private var blockedSince: CFTimeInterval = 0
-    private var atEnd = false
     private var pos: CGFloat = 0
 
     func start() {
         guard link == nil else { return }
-        atEnd = false
+        clock.reset()
         last = 0
-        blockedSince = 0
         pos = scrollView?.contentOffset.y ?? 0
+        publish(.none)
         let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        // 60 кадров достаточно для плавного движения; 120 только тратят заряд. Скорость считается по времени, не по кадрам.
         l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         l.add(to: .main, forMode: .common)
         link = l
@@ -13694,42 +13745,53 @@ final class AutoScroller {
     func stop() {
         link?.invalidate()
         link = nil
+        clock.reset()
+        last = 0
+        publish(.none)
     }
 
-    /// Читалка закрыта: отпускаем замыкания, которые держат её экран (иначе экран не освобождается).
     func detach() {
-        canAdvance = { false }
+        canRun = { false }
+        imagesReady = { false }
         onEnd = { true }
-        onBlocked = { _ in }
+        onNote = { _ in }
+    }
+
+    private func publish(_ value: ReaderAutoScrollClock.Note) {
+        guard note != value else { return }
+        note = value
+        onNote(value)
     }
 
     @objc private func tick(_ l: CADisplayLink) {
         let now = l.timestamp
-        let dt = last == 0 ? 0 : min(now - last, 0.1)
+        let dt = last == 0 ? 0 : min(max(now - last, 0), 0.1)
         last = now
-        if let cur = scrollView, cur.window == nil { scrollView = nil }
-        guard dt > 0, let sv = scrollView else { return }
-        if sv.isTracking || sv.isDragging || sv.isDecelerating {
+        guard dt > 0 else { return }
+
+        let sv = scrollView
+        let gate: ReaderAutoScrollClock.Gate
+        if !canRun() { gate = .suspended }
+        else if sv?.window == nil { gate = .detached }
+        else if let sv, sv.isTracking || sv.isDragging || sv.isDecelerating { gate = .manual }
+        else { gate = imagesReady() ? .ready : .waitingForImage }
+
+        let maxY = sv.map { max(0, $0.contentSize.height - $0.bounds.height + $0.adjustedContentInset.bottom) } ?? 0
+        let atEnd = maxY > 0 && (sv?.contentOffset.y ?? 0) >= maxY - 1
+        let decision = clock.step(delta: dt, gate: gate, atEnd: atEnd)
+        publish(decision.note)
+        guard let sv else { return }
+        switch decision.motion {
+        case .hold:
+            // Resync while the reader is manually scrolling or the geometry changes.
             pos = sv.contentOffset.y
-            return
+        case .finish:
+            if !onEnd() { clock.retryEnd() }
+        case .advance:
+            if abs(sv.contentOffset.y - pos) > 1 { pos = sv.contentOffset.y }
+            pos = min(maxY, max(0, pos + speed * CGFloat(dt)))
+            sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: pos), animated: false)
         }
-        if canAdvance() {
-            blockedSince = 0
-            if blocked { blocked = false; onBlocked(false) }
-        } else {
-            if blockedSince == 0 { blockedSince = now }
-            if !blocked { blocked = true; onBlocked(true) }
-            if now - blockedSince < 3 { return }
-        }
-        let maxY = sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom
-        if sv.contentSize.height > sv.bounds.height, sv.contentOffset.y >= maxY - 1 {
-            if !atEnd, onEnd() { atEnd = true }
-            return
-        }
-        atEnd = false
-        if abs(sv.contentOffset.y - pos) > 3 { pos = sv.contentOffset.y }
-        pos = min(pos + speed * CGFloat(dt), max(maxY, 0))
-        sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: pos), animated: false)
     }
 }
 
@@ -13933,44 +13995,58 @@ struct MangaReaderView: View {
         return true
     }
 
+    private var autoMayRun: Bool {
+        autoOn && vertical && !loading && loadedChapterID == chapter?.id && !pages.isEmpty &&
+        chromeHidden && !sliding && !showSettings && !showComments && !showChapters &&
+        !showBookmarks && liveTextPage == nil && zoomPage == nil
+    }
+
     private func setAuto(_ on: Bool) {
+        if on && (!vertical || loading || pages.isEmpty || scenePhase != .active) { return }
         autoOn = on
         if on {
             scroller.speed = CGFloat(effSpeed)
-            scroller.canAdvance = { !showSettings && !showComments && !showChapters && pagesReady() }
+            scroller.canRun = { autoMayRun }
+            scroller.imagesReady = { pagesReady() }
             scroller.onEnd = {
-                guard reachedEnd else { return false }
-                let endingChapter = index
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    guard autoOn, index == endingChapter, reachedEnd else { return }
-                    if effAutoNext && index + 1 < chapters.count {
-                        Haptics.tap()
-                        changeChapter(index + 1, keepAuto: true)
-                    } else {
-                        setAuto(false)
-                        chromeHidden = false
-                    }
+                guard autoMayRun, reachedEnd else { return false }
+                if effAutoNext && index + 1 < chapters.count {
+                    Haptics.tap()
+                    changeChapter(index + 1, keepAuto: true)
+                } else {
+                    setAuto(false)
+                    chromeHidden = false
                 }
                 return true
             }
-            scroller.onBlocked = { b in autoNote = b ? "Жду загрузки страниц…" : "" }
+            scroller.onNote = { note in
+                switch note {
+                case .none: autoNote = ""
+                case .image: autoNote = "Жду загрузки страниц…"
+                case .view: autoNote = "Не нашёл ленту для прокрутки"
+                }
+            }
             autoNote = ""
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden = true }
             scroller.start()
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                if autoOn && scroller.scrollView == nil { autoNote = "Не нашёл ленту для прокрутки" }
-            }
         } else {
             scroller.stop()
             autoNote = ""
         }
     }
 
+    /// The reader keeps its source anchor when an overlay or explicit seek opens.
+    private func pauseForInteraction() {
+        if autoOn { setAuto(false) }
+        if let scroll = scroller.scrollView {
+            scroll.setContentOffset(scroll.contentOffset, animated: false)
+        }
+        persistPos(snapshot: true)
+    }
+
     private func handleTap(_ x: CGFloat) {
         if vertical && autoOn {
-            setAuto(false)
+            pauseForInteraction()
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden = false }
             return
         }
@@ -14037,17 +14113,17 @@ struct MangaReaderView: View {
     private var pagedView: some View {
         MangaPager(count: pages.count + 1, current: $current, rtl: options.rtl,
                    mode: ReaderPagerMode(setting: effAnim, reduceMotion: reduceMotion),
-                   reduceMotion: reduceMotion, options: options) { i, onPagingBlocked in
+                   reduceMotion: reduceMotion, options: options, onTap: handleTap) { i, onPagingBlocked, onTap in
             if i < pages.count {
                 return AnyView(MangaPageView(page: pages[i], dim: effAnim == "book" ? 0.9 : 1,
-                                             autoBG: effAutoBG, onTap: handleTap, options: options,
+                                             autoBG: effAutoBG, onTap: onTap, options: options,
                                              onPagingBlocked: onPagingBlocked))
             }
-            return AnyView(endCard)
+            return AnyView(endCard(onTap: onTap))
         }
     }
 
-    private var endCard: some View {
+    private func endCard(onTap: @escaping (CGFloat) -> Void) -> some View {
         VStack(spacing: 14) {
             Text(index + 1 < chapters.count ? "Глава закончилась" : "Это последняя глава")
                 .font(.subheadline).foregroundStyle(.white.opacity(0.7))
@@ -14066,7 +14142,7 @@ struct MangaReaderView: View {
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-        .onTapGesture { handleTap(0.5) }
+        .onTapGesture { onTap(0.5) }
     }
 
     private var topBar: some View {
@@ -14088,12 +14164,12 @@ struct MangaReaderView: View {
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
             .mangaReaderGlass(Capsule())
             HStack(spacing: 0) {
-                Button { if autoOn { setAuto(false) }; showSettings = true } label: {
+                Button { pauseForInteraction(); showSettings = true } label: {
                     Image(systemName: "slider.horizontal.3")
                         .frame(width: 44, height: 46)
                 }
                 .accessibilityLabel("Настройки читалки")
-                Button { if autoOn { setAuto(false) }; showChapters = true } label: {
+                Button { pauseForInteraction(); showChapters = true } label: {
                     Image(systemName: "list.bullet").frame(width: 44, height: 46)
                 }
                 .accessibilityLabel("Список глав")
@@ -14111,6 +14187,7 @@ struct MangaReaderView: View {
     }
 
     private func seek(_ p: Int) {
+        if autoOn { pauseForInteraction() }
         let n = min(max(p, 0), max(pages.count - 1, 0))
         if vertical {
             stripPosition = MangaStripPosition(page: n)
@@ -14187,7 +14264,7 @@ struct MangaReaderView: View {
                     Label(pageBookmark == nil ? "Добавить закладку" : "Удалить закладку",
                           systemImage: pageBookmark == nil ? "bookmark" : "bookmark.slash")
                 }.disabled(activePage == nil)
-                Button { if autoOn { setAuto(false) }; showBookmarks = true } label: {
+                Button { pauseForInteraction(); showBookmarks = true } label: {
                     Label("Все закладки", systemImage: "book.closed")
                 }
             } label: {
@@ -14197,8 +14274,7 @@ struct MangaReaderView: View {
             }
             .accessibilityLabel("Закладки")
             Button {
-                if autoOn { setAuto(false) }
-                if let scroll = scroller.scrollView { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+                pauseForInteraction()
                 if vertical, !pages.isEmpty {
                     let p = min(max(measuredStripPosition.page, 0), pages.count - 1)
                     liveTextPage = pages[p]
@@ -14245,6 +14321,7 @@ struct MangaReaderView: View {
             }
             if pages.count > 1 {
                 Slider(value: $sliderValue, in: 0...Double(pages.count - 1), step: 1) { editing in
+                    if editing { pauseForInteraction() }
                     sliding = editing
                     if !editing { seek(Int(sliderValue)) }
                 }
@@ -14298,14 +14375,13 @@ struct MangaReaderView: View {
                 if vertical {
                     MangaStrip(pages: pages, position: stripPosition, jump: jumpTick, autoBG: effAutoBG, options: options,
                                onTap: handleTap, onZoom: { page in
-                                   if autoOn { setAuto(false) }
-                                   if let scroll = scroller.scrollView { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+                                   pauseForInteraction()
                                    zoomPage = page
                                }, onPosition: { [chapterID = loadedChapterID] pos, end in
                                    guard chapterID == loadedChapterID else { return }
                                    updateStrip(pos, end: end)
                                },
-                               onScrollView: { scroller.scrollView = $0 }, end: AnyView(endCard))
+                               onScrollView: { scroller.scrollView = $0 }, end: AnyView(endCard(onTap: handleTap)))
                         .id("v\(index)")
                         .modifier(MangaImmersiveLayout(enabled: options.immersive))
                 } else {
@@ -14351,7 +14427,11 @@ struct MangaReaderView: View {
         }
         .onChange(of: shown) { _ in if !vertical { persistPos() } }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { persistPos(snapshot: true); ReadPosStore.shared.flush() }
+            if phase != .active {
+                if autoOn { pauseForInteraction(); chromeHidden = false }
+                persistPos(snapshot: true)
+                ReadPosStore.shared.flush()
+            }
             else { MangaOrientationDelegate.apply(options.orientation) }
         }
         .statusBarHidden(chromeHidden && options.immersive)
@@ -14438,6 +14518,7 @@ struct MangaReaderView: View {
             MangaOrientationDelegate.apply("auto")
             preloadTask?.cancel()
             historyTask?.cancel()
+            autoOn = false
             scroller.stop()
             scroller.detach()
         }
@@ -14446,9 +14527,7 @@ struct MangaReaderView: View {
     /// Only the visible lower control opens comments; freeze the source page while the sheet is open.
     private func openComments(page: Int) {
         guard !chromeHidden, !showComments, !loading, loadedChapterID == chapter?.id else { return }
-        if autoOn { setAuto(false) }
-        if let scroll = scroller.scrollView { scroll.setContentOffset(scroll.contentOffset, animated: false) }
-        persistPos(snapshot: true)
+        pauseForInteraction()
         commentsPage = page
         Haptics.tap()
         showComments = true
