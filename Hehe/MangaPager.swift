@@ -114,7 +114,7 @@ struct MangaPager: UIViewControllerRepresentable {
                 container.view.addGestureRecognizer(pan)
                 fadePan = pan
                 (container.view as? PagerSurface)?.onAccessibilityScroll = { [weak self] direction in
-                    self?.accessibilityScroll(direction) ?? false
+                    self?.handleAccessibilityScroll(direction) ?? false
                 }
             } else {
                 let pvc = UIPageViewController(transitionStyle: parent.mode == .book ? .pageCurl : .scroll,
@@ -248,7 +248,7 @@ struct MangaPager: UIViewControllerRepresentable {
             completeInteractive(actual: actual, completed: completed)
         }
 
-        private func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        private func handleAccessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
             guard mounted, state.flight == nil, parent.current == state.shown,
                   !(hosts[state.shown]?.blocksPaging ?? false) else { return false }
             let target: Int?
