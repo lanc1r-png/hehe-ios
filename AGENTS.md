@@ -133,3 +133,8 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - Tests/ReaderChromePolicyTests.swift + runner, план/QA/checklist. CI success, визуальная/аппаратная приемка не выполнена. Следующий шаг — ручная проверка G04a–G04f.
 
 - 2026-12-19: CI [50492000208](https://github.com/lanc1r-png/hehe-ios/actions/runs/50492000208) для `b556fd5b8b8af0281ccb5b0af47b1e53f8452e09` — success: 12 Swift-наборов, XcodeGen, Release iphoneos, упаковка и upload IPA (Hehe-unsigned-ipa, artifact 17311287221). Локально bash -n runner success, Swift/Xcode нет. Визуальный контраст, доступность, iOS 16 runtime, iPhone 17/iOS 27.3 и Instruments требуют ручной проверки. Этап 05 вне задачи.
+
+
+## Reader Engine 2.1 — этап 05, 2026-12-19
+- design/accessibility-final / PR #23 draft; база a53fa2d. MangaReaderSettings.swift + ReaderSettingsPresentation.swift: собственные плитки режимов/анимаций, нативные контролы, адаптивные карточки, подразделы и визуальная схема tap zones. Все прежние bindings, поля, ключи, ограничения и reset сохранены; App.swift/engine/settings models не изменены.
+- Tests/ReaderSettingsPresentationTests.swift + runner, план/QA/checklist. Локально bash -n success, Swift/Xcode нет; CI pending, iPhone не проверен. Следующий шаг — CI и ручная проверка S05a–S05f. Этап 06 вне текущей задачи.

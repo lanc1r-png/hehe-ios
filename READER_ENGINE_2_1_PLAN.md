@@ -1,7 +1,7 @@
 # Yume Reader Engine 2.1 — постоянный план
 Дата: 2026-12-19. Ветка design/accessibility-final, PR #23 (draft).
 База: f6a22eaf99ffc7dcaee6f87fff0e7f16fbea053e (код 2a09ec377917fd14f534a90b96de4d9409c4d304, CI 50435753789 success).
-Сравнение: 3b615d2 и 285129fc31906ec4deb745613db2701216267b6d до 2.0. Этапы 01–03 реализованы; текущая задача — этап 04.
+Сравнение: 3b615d2 и 285129fc31906ec4deb745613db2701216267b6d до 2.0. Этапы 01–04 реализованы; текущая задача — этап 05.
 
 ## Этапы
 | № | Содержание | Критерий приёмки | Статус |
@@ -10,7 +10,7 @@
 | 02 | Нативное интерактивное книжное перелистывание | Curl только полотна, поля и панели неподвижны, отмена, LTR/RTL, zoom, spreads, Reduce Motion, slide/fade сохранены | Реализован, CI success; iPhone pending |
 | 03 | Комментарии | Системный sheet без скачков текста/высоты, закрытие без сдвига, нижняя кнопка, post_page, все комментарии/сортировка/ответы/реакции | Реализован, CI success; iPhone pending |
 | 04 | Liquid Glass | Нативный нейтральный материал, контраст, темы, акценты, Reduce Transparency | Реализован, CI success; iPhone pending |
-| 05 | Оригинальный редизайн настроек | Плитки режимов/анимаций, карточки, системные контролы, все параметры, global/title, accessibility | Не начат |
+| 05 | Оригинальный редизайн настроек | Плитки режимов/анимаций, карточки, системные контролы, все параметры, global/title, accessibility | Реализован, CI pending; iPhone pending |
 | 06 | Интеграция и приёмка | CI, регрессионные тесты, аппаратная матрица/замеры и команда сборки | Не начат |
 
 ## Контракт
@@ -66,3 +66,11 @@
 - ReaderChromePolicyTests: все восемь комбинаций поддержки native Glass, Reduce Transparency и Increase Contrast, neutral fallback и отсутствие дополнительного контура для native. Это pure Swift, не проверяет визуальный рендеринг/контраст/VoiceOver на устройстве. 12-й набор в общем runner.
 
 - 2026-12-19: CI [50492000208](https://github.com/lanc1r-png/hehe-ios/actions/runs/50492000208) для `b556fd5b8b8af0281ccb5b0af47b1e53f8452e09` — success: 12 Swift-наборов, XcodeGen, Release iphoneos, упаковка и upload IPA (Hehe-unsigned-ipa, artifact 17311287221). Локально bash -n runner success, Swift/Xcode нет. Визуальный контраст, доступность, iOS 16 runtime, iPhone 17/iOS 27.3 и Instruments требуют ручной проверки. Этап 05 вне задачи.
+
+## Этап 05 — настройки чтения (2026-12-19)
+База a53fa2dd81f51438913ccabc7b014795fe181104, CI этапа 04 и документации [50492364812](https://github.com/lanc1r-png/hehe-ios/actions/runs/50492364812) success.
+- Сравнение с 3b615d2: прежние card/tiles/color iconBox более выразительны, но не содержали все возможности 2.0. Текущий Form заменён оригинальной native SwiftUI композицией с NavigationStack, системными сгруппированными фонами, карточками и цветными SF Symbols, не копированием Aidoku/Mihon. Никаких внешних изображений/зависимостей; миниатюры — лёгкие статические SwiftUI-схемы, не имитация настоящего pager.
+- Первый экран: две области применения, три плитки режима (auto/pages/scroll), постранично — три карточки анимации (slide/fade/book), компактные навигационные карточки «Изображение», «Жесты», «Экран», «Автоматическое чтение» (лента), «Производительность». Сброс индивидуальных настроек с прежним подтверждением; закладки/Live Text остаются в нижней панели. В ленте сохраняется прежний запуск автохода нижней кнопкой; настройки скорости/autoNext/seamless — в подразделе.
+- Все 24 прежние поля интерфейса (anim, own, autoBG, autoNext, crop, dim, direction, doublePages, doubleTap, doubleTapScale, fit, gray, immersive, inlineStripZoom, keepAwake, orientation, prefetch, seamlessChapters, showProgress, speed, stripGap, stripWidth, tapMode, warm) плюс global/title mode сохранены. Сравнение bindings выполнено; anim и own теперь записываются через визуальные кнопки, опциональные поля через прежние bindings. Строковые persisted keys, MangaReaderOptions/MangaTitlePrefs, App.swift и engine не менялись. Контекстное отображение, global/title semantics, границы и шаги ползунков прежние.
+- Нативные Toggle/Slider/Picker, adaptive layout на больших Dynamic Type, семантические primary/secondary, checkmark и accessibility selected, подписи/hints, 44 pt, Reduce Motion отключает анимацию выбора и custom selection haptic, Haptics учитывает общую настройку приложения. Схема зон показывает 30/40% края или всю область меню, физические стороны и RTL соответствуют tapDelta. Системные поверхности непрозрачны, Liquid Glass применяется ОС к навигации; редизайн этапа 04 сохранён.
+- ReaderSettingsPresentationTests: persisted mode/animation keys, global/title запись, auto mode detection, контекстные подразделы и соответствие диаграммы реальному tapDelta для LTR/RTL/edges/wide/center. 13-й набор Swift; не UI-тест. Волновой feedback, VoiceOver, Dynamic Type, контраст, анимации и реальная сохранность настроек после рестарта проверяются на iPhone. Этап 06 вне текущей задачи.

@@ -28,3 +28,5 @@ swiftc Hehe/ReaderCommentSelection.swift Tests/ReaderCommentSelectionTests.swift
 "$temp/reader-comment-tests"
 swiftc Hehe/ReaderChromePolicy.swift Tests/ReaderChromePolicyTests.swift -o "$temp/reader-chrome-tests"
 "$temp/reader-chrome-tests"
+swiftc Hehe/MangaReaderPreferences.swift Hehe/ReaderSettingsPresentation.swift Tests/ReaderSettingsPresentationTests.swift -o "$temp/reader-settings-tests"
+"$temp/reader-settings-tests"
