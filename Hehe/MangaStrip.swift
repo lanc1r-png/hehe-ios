@@ -31,12 +31,24 @@ final class MangaStripLayout: UICollectionViewLayout {
     }
 
     override var collectionViewContentSize: CGSize { geometry.size }
-    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool { newBounds.size != viewport }
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+        if newBounds.size != viewport { return true }
+        guard zoom > 1, let old = collectionView?.bounds, old.minX != newBounds.minX,
+              let card = geometry.frames.last else { return false }
+        return newBounds.maxY > card.minY && newBounds.minY < card.maxY
+    }
 
     override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
         guard indexPath.section == 0, geometry.frames.indices.contains(indexPath.item) else { return nil }
         let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
         attr.frame = geometry.frames[indexPath.item]
+        // Keep the chapter-end button reachable even at the horizontal edge
+        // of a zoomed strip. Page geometry and source anchors remain unchanged.
+        if indexPath.item == geometry.pageCount, zoom > 1, let bounds = collectionView?.bounds {
+            var frame = attr.frame
+            frame.origin.x = min(max(0, bounds.midX - frame.width / 2), max(0, geometry.size.width - frame.width))
+            attr.frame = frame
+        }
         return attr
     }
 
