@@ -26,7 +26,7 @@ struct ReaderBookGeometryTests {
         precondition(frame([portrait, landscape]) == frame([landscape, portrait]))
         for viewport in [v, CGSize(width: 800, height: 400), CGSize(width: 393, height: 852)] {
             for fit in ["screen", "width", "height", "original"] {
-                for sizes in [[portrait], [landscape], [.zero], [portrait, landscape], [CGSize(width: .nan, height: 10)], [CGSize(width: 1, height: 16000)]] as [[CGSize]] {
+                for sizes in [[portrait], [landscape], [.zero], [portrait, landscape], [CGSize(width: CGFloat.nan, height: 10)], [CGSize(width: 1, height: 16000)]] as [[CGSize]] {
                     let r = frame(sizes, fit, viewport)
                     precondition(r.width > 0 && r.height > 0 && r.width <= viewport.width && r.height <= viewport.height)
                     precondition(abs(r.midX - viewport.width / 2) < 0.00001 && abs(r.midY - viewport.height / 2) < 0.00001)
