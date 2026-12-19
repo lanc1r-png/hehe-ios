@@ -14234,6 +14234,104 @@ struct MangaReaderView: View {
         })
     }
 
+    private var pagedView: some View {
+        let plan = spreadPlan
+        let selection = Binding<Int>(get: { plan.slot(for: current) }, set: { current = plan.source(for: $0) })
+        return MangaPager(count: plan.terminal + 1, current: selection, rtl: options.rtl,
+                          mode: ReaderPagerMode(setting: effAnim, reduceMotion: reduceMotion),
+                          reduceMotion: reduceMotion, options: options, onTap: handleTap) { i, onPagingBlocked, onTap in
+            if plan.slots.indices.contains(i) {
+                let images = plan.slots[i].map { pages[$0] }
+                if images.count == 2 {
+                    return AnyView(MangaSpreadView(pages: images, options: options, dim: effAnim == "book" ? 0.9 : 1,
+                                                   autoBG: effAutoBG, onTap: onTap, onPagingBlocked: onPagingBlocked))
+                }
+                return AnyView(MangaPageView(page: images[0], dim: effAnim == "book" ? 0.9 : 1,
+                                             autoBG: effAutoBG, onTap: onTap, options: options,
+                                             onPagingBlocked: onPagingBlocked))
+            }
+            return AnyView(endCard(onTap: onTap))
+        }
+    }
+
+    private func endCard(onTap: @escaping (CGFloat) -> Void, chapterIndex: Int? = nil) -> some View {
+        let endIndex = chapterIndex ?? index
+        return VStack(spacing: 14) {
+            Text(endIndex + 1 < chapters.count ? "Глава закончилась" : "Это последняя глава")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.7))
+            if endIndex + 1 < chapters.count {
+                Button { Haptics.tap(); changeChapter(endIndex + 1) } label: {
+                    Label("Следующая глава", systemImage: "chevron.right.circle.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.pressable)
+            }
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { onTap(0.5) }
+    }
+
+    private var topBar: some View {
+        GlassGroup(spacing: 10) {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
+                    .frame(width: 46, height: 46)
+                    .mangaReaderGlass(Circle())
+                    .accessibilityLabel("Закрыть читалку")
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(novel.displayTitle).font(.footnote.bold()).lineLimit(1)
+                if let c = chapter {
+                    Text("Том \(c.volume) · Глава \(c.number)").font(.caption2).opacity(0.7)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+            .mangaReaderGlass(Capsule())
+            HStack(spacing: 0) {
+                Button { pauseForInteraction(); showSettings = true } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .frame(width: 44, height: 46)
+                }
+                .accessibilityLabel("Настройки читалки")
+                Button { pauseForInteraction(); showChapters = true } label: {
+                    Image(systemName: "list.bullet").frame(width: 44, height: 46)
+                }
+                .accessibilityLabel("Список глав")
+            }
+            .padding(.horizontal, 4)
+            .mangaReaderGlass(Capsule())
+        }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+    }
+
+    private func seek(_ p: Int) {
+        if autoOn { pauseForInteraction() }
+        let n = min(max(p, 0), max(pages.count - 1, 0))
+        if vertical {
+            stripPosition = MangaStripPosition(page: n)
+            current = n
+            scrollPage = n
+            reachedEnd = false
+            jumpTick += 1
+        } else {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { current = n }
+        }
+    }
+
     @ViewBuilder private var commentControl: some View {
         if let c = chapter, loadedChapterID == c.id, !pages.isEmpty, !loading {
             let sources = visibleSourceIndices.map { pages[$0].commentPage }
