@@ -30,3 +30,8 @@ swiftc Hehe/ReaderChromePolicy.swift Tests/ReaderChromePolicyTests.swift -o "$te
 "$temp/reader-chrome-tests"
 swiftc Hehe/MangaReaderPreferences.swift Hehe/ReaderSettingsPresentation.swift Tests/ReaderSettingsPresentationTests.swift -o "$temp/reader-settings-tests"
 "$temp/reader-settings-tests"
+swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderStripGeometry.swift \
+    Hehe/ReaderAdvancedLayout.swift Hehe/ReaderPagerState.swift Hehe/ReaderResourcePolicy.swift \
+    Hehe/ReaderImageFetchPolicy.swift Hehe/ReaderBookGeometry.swift Hehe/ReaderCommentSelection.swift \
+    Hehe/ReaderChromePolicy.swift Hehe/ReaderSettingsPresentation.swift Tests/ReaderEngine21IntegrationTests.swift -o "$temp/reader-21-integration-tests"
+"$temp/reader-21-integration-tests"

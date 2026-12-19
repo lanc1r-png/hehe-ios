@@ -23,6 +23,12 @@ struct ReaderSettingsPresentation {
         ReaderSettingsMode(rawValue: own ? title : global) ?? .auto
     }
 
+    /// Auto stays in strip for an active seamless session, even if a neighbor
+    /// has short pages. Both reader and settings use the same effective policy.
+    static func automaticStrip(detectedStrip: Bool, seamlessEnabled: Bool, seamlessSession: Bool) -> Bool {
+        detectedStrip || (seamlessEnabled && seamlessSession)
+    }
+
     static func isStrip(mode: ReaderSettingsMode, detectedStrip: Bool) -> Bool {
         mode == .scroll || (mode == .auto && detectedStrip)
     }

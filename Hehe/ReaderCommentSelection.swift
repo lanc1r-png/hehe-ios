@@ -37,10 +37,23 @@ struct ReaderCommentSelection: Equatable {
                       + (i > 0 ? [numbers[i - 1]] : [])
     }
 
+    /// Refresh both the selected page and the reader's original counter after sending.
+    var refreshPages: [Int] {
+        page == context.initialPage ? [page] : [page, context.initialPage]
+    }
+
     mutating func setWholeChapter(_ value: Bool) { wholeChapter = value }
 
     mutating func move(by offset: Int) {
         guard (offset == -1 && canGoPrevious) || (offset == 1 && canGoNext) else { return }
         page = context.pageNumbers[pageIndex + offset]
     }
+}
+
+/// Invalidates in-flight results and their loading flags when a cache is reset.
+struct ReaderCommentGeneration {
+    private(set) var ticket: UInt64 = 0
+
+    mutating func advance() { ticket &+= 1 }
+    func matches(_ candidate: UInt64) -> Bool { ticket == candidate }
 }

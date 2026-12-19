@@ -1,7 +1,7 @@
 # Yume Reader Engine 2.1 — постоянный план
 Дата: 2026-12-19. Ветка design/accessibility-final, PR #23 (draft).
 База: f6a22eaf99ffc7dcaee6f87fff0e7f16fbea053e (код 2a09ec377917fd14f534a90b96de4d9409c4d304, CI 50435753789 success).
-Сравнение: 3b615d2 и 285129fc31906ec4deb745613db2701216267b6d до 2.0. Этапы 01–04 реализованы; текущая задача — этап 05.
+Сравнение: 3b615d2 и 285129fc31906ec4deb745613db2701216267b6d до 2.0. Этапы 01–05 реализованы; текущая задача — финальная интеграция 06.
 
 ## Этапы
 | № | Содержание | Критерий приёмки | Статус |
@@ -11,7 +11,7 @@
 | 03 | Комментарии | Системный sheet без скачков текста/высоты, закрытие без сдвига, нижняя кнопка, post_page, все комментарии/сортировка/ответы/реакции | Реализован, CI success; iPhone pending |
 | 04 | Liquid Glass | Нативный нейтральный материал, контраст, темы, акценты, Reduce Transparency | Реализован, CI success; iPhone pending |
 | 05 | Оригинальный редизайн настроек | Плитки режимов/анимаций, карточки, системные контролы, все параметры, global/title, accessibility | Реализован, CI success; iPhone pending |
-| 06 | Интеграция и приёмка | CI, регрессионные тесты, аппаратная матрица/замеры и команда сборки | Не начат |
+| 06 | Интеграция и приёмка | CI, регрессионные тесты, аппаратная матрица/замеры и команда сборки | Интеграция реализована, CI pending; iPhone pending |
 
 ## Контракт
 Сохранить iOS 16+, SwiftUI/UIKit, собственные решения Yume, все три анимации, LTR/RTL, обрезку, зум/двойной тап, tap-зоны, ориентацию, запрет сна, ширину/зазоры, immersive, прогресс, предзагрузку, Live Text, закладки, бесшовность, развороты, автоход, историю, бэкап, скачанное, sourcePage/post_page, индивидуальные и глобальные настройки, динамическую ресурсную политику. HentaiLib 404 снята владельцем (разлогин); API/авторизацию не менять. Никаких новых зависимостей. Не объединять PR; один этап за раз, в пределах текущей задачи. Реализовано не означает принято на устройстве.
@@ -76,3 +76,11 @@
 - ReaderSettingsPresentationTests: persisted mode/animation keys, global/title запись, auto mode detection, контекстные подразделы и соответствие диаграммы реальному tapDelta для LTR/RTL/edges/wide/center. 13-й набор Swift; не UI-тест. Волновой feedback, VoiceOver, Dynamic Type, контраст, анимации и реальная сохранность настроек после рестарта проверяются на iPhone. Этап 06 вне текущей задачи.
 
 - 2026-12-19: CI [50493968998](https://github.com/lanc1r-png/hehe-ios/actions/runs/50493968998) для `e49cd1387bc40d9503ce16ea2cff1b267a19e16c` — success: 13 Swift-наборов, XcodeGen, Release iphoneos, упаковка и upload IPA (Hehe-unsigned-ipa, artifact 17312147869). Локально bash -n runner success, Swift/Xcode нет. Внешний вид, VoiceOver/Dynamic Type, iOS 16 runtime, сохранения на устройстве и Instruments требуют ручной проверки. Этап 06 вне текущей задачи.
+
+## Этап 06 — финальная интеграция (2026-12-19)
+- Стартовый HEAD f93030c70d2f2d073dd4693f3cf1e9fe5d946dd5, PR #23 draft; CI документации этапа 05 [50494402780](https://github.com/lanc1r-png/hehe-ios/actions/runs/50494402780) success. Сверены актуальные исходники/контракты всех пяти этапов, offline localPages, source IDs, native curl/slide/fade, resource windows, sheets, settings storage и runner.
+- Найдено два конкретных несоответствия: CommentsViewModel.reload очищал items, но оставлял pageIDs/partialPages, из-за чего после отправки возможны пустые или устаревшие page comments; и настройки детектировали auto только по типу/пропорциям, игнорируя действующую seamless session. Это вывод по коду, не воспроизведённые на iPhone сбои.
+- Исправлено: reload инвалидирует поколение запросов, очищает page IDs/partial/loading и replies одновременно с items; просроченные completion не записывают данные/не сбрасывают флаги нового запроса. После send/reply перечитываются текущая выбранная и исходная страница reader (без дубля), параллельно с первым запросом главы; постраничный post_page, API, cache chapter IDs, sheet и позиции неизменны. Общие комментарии используют тот же безопасный reload без sourcePages.
+- Единая ReaderSettingsPresentation.automaticStrip для режима reader и отображения settings: auto остаётся лентой при активной бесшовной сессии даже в короткой соседней главе, явный pages/scroll имеет прежний приоритет. Никаких изменений persisted keys, форматов, качества изображений, загрузчика, Glass, анимаций, SDK min iOS 16 или зависимостей.
+- Добавлен ReaderEngine21IntegrationTests, 14-й набор: 2304 комбинации auto/pages/scroll, detected/seamless/session/scope, RTL, анимация, Reduce Motion, spreads, Reduce Transparency; в каждом случае четыре ресурсных профиля. Проверяются sparse source restore, rebase и incremental edits, local-first URL ordering, HTTP budget, pager cancel, curl bounds/freeze, контекст post_page, generation invalidation, chrome policy и неизменность options. Это deterministic Swift, не network/UI tests.
+- Все 13 предыдущих наборов сохранены. Bash syntax локально; Swift/Xcode и физический iPhone недоступны. CI и аппаратная приёмка отдельно. Не считать пройденными реальную сеть, 60/120 Гц, Instruments, батарею, UI, VoiceOver и iOS 16 runtime без измерений. HentaiLib API/auth не изменялись. PR не объединять.

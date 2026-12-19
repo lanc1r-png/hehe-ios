@@ -7861,6 +7861,7 @@ final class CommentsViewModel: ObservableObject {
     var type: String { types.first ?? "anime" }
     private var page = 1
     private var finished = false
+    private var generation = ReaderCommentGeneration()
 
     init(animeID: Int, slug: String, postType: String? = nil, alternatives: [String] = []) {
         self.animeID = animeID
@@ -7906,13 +7907,16 @@ final class CommentsViewModel: ObservableObject {
     /// вместо перебора всех комментариев главы (раньше к дальним страницам они могли не дойти).
     func loadPostPage(_ pp: Int) async {
         guard pageIDs[pp] == nil, !loadingPages.contains(pp) else { return }
+        let ticket = generation.ticket
         loadingPages.insert(pp)
-        defer { loadingPages.remove(pp) }
+        defer { if generation.matches(ticket) { loadingPages.remove(pp) } }
         var ids = Set<Int>()
         var pg = 1
         var complete = false
         while pg <= 5 {
-            guard !Task.isCancelled, let (list, hasNext) = try? await fetch(page: pg, postPage: pp) else { return }
+            guard !Task.isCancelled, generation.matches(ticket),
+                  let (list, hasNext) = try? await fetch(page: pg, postPage: pp),
+                  !Task.isCancelled, generation.matches(ticket) else { return }
             let known = Set(items.map { $0.id })
             items += list.filter { !known.contains($0.id) }
             ids.formUnion(list.map { $0.id })
@@ -7920,6 +7924,7 @@ final class CommentsViewModel: ObservableObject {
             if hasNext == nil { break }
             pg += 1
         }
+        guard generation.matches(ticket) else { return }
         if !complete { partialPages.insert(pp) }
         pageIDs[pp] = ids
     }
@@ -7971,10 +7976,12 @@ final class CommentsViewModel: ObservableObject {
 
     func loadMore() async {
         guard !isLoading, !finished else { return }
+        let ticket = generation.ticket
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation.matches(ticket) { isLoading = false } }
         do {
             let (list, hasNext) = try await fetch(page: page)
+            guard generation.matches(ticket), !Task.isCancelled else { return }
             let known = Set(items.map { $0.id })
             let fresh = list.filter { !known.contains($0.id) }
             items += fresh
@@ -7983,13 +7990,16 @@ final class CommentsViewModel: ObservableObject {
             if hasNext == false || list.isEmpty || (fresh.isEmpty && (type != "chapter" || hasNext == nil)) { finished = true }
             error = nil
             if items.isEmpty {
-                debug = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery())
+                let diagnostic = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery())
+                if generation.matches(ticket) { debug = diagnostic }
             }
         } catch {
+            guard generation.matches(ticket), !Task.isCancelled else { return }
             finished = true
             if items.isEmpty {
                 self.error = error.localizedDescription
-                debug = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery())
+                let diagnostic = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery())
+                if generation.matches(ticket) { debug = diagnostic }
             }
         }
     }
@@ -8007,12 +8017,31 @@ final class CommentsViewModel: ObservableObject {
         }
     }
 
-    func reload() async {
+    func reload(sourcePages: [Int] = []) async {
+        // A send/reply invalidates the page-ID cache together with its items.
+        // Old in-flight page, chapter or reply responses must not refill it.
+        generation.advance()
+        let ticket = generation.ticket
         items = []
         repliesLoaded = [:]
+        loadingReplies = []
+        pageIDs = [:]
+        loadingPages = []
+        partialPages = []
         page = 1
         finished = false
-        await loadMore()
+        isLoading = false
+        error = nil
+        debug = ""
+        let chapterLoad = Task {
+            guard generation.matches(ticket) else { return }
+            await loadMore()
+        }
+        for source in sourcePages {
+            guard generation.matches(ticket), !Task.isCancelled else { break }
+            await loadPostPage(source)
+        }
+        await chapterLoad.value
     }
 
     /// Возвращает текст ошибки или nil при успехе.
@@ -8073,17 +8102,22 @@ final class CommentsViewModel: ObservableObject {
     }
 
     func loadReplies(_ c: CommentItem) async {
+        guard !loadingReplies.contains(c.id) else { return }
+        let ticket = generation.ticket
         loadingReplies.insert(c.id)
-        defer { loadingReplies.remove(c.id) }
+        defer { if generation.matches(ticket) { loadingReplies.remove(c.id) } }
         let known = Set(items.map { $0.id })
         for key in ["parent_comment", "parent_id", "parent_comment_id"] {
+            guard generation.matches(ticket), !Task.isCancelled else { return }
             let query = [q("post_id", String(animeID)), q("post_type", type), q(key, String(c.id))]
             if let data = try? await AnimelibAPI.shared.rawData("/comments", query: query, token: AuthStore.shared.token),
                let root = J.obj(data) {
+                guard generation.matches(ticket), !Task.isCancelled else { return }
                 let list = CommentParser.parse(root).filter { $0.id != c.id && !known.contains($0.id) }
                 if !list.isEmpty { repliesLoaded[c.id] = list; return }
             }
         }
+        guard generation.matches(ticket), !Task.isCancelled else { return }
         repliesLoaded[c.id] = []
     }
 }
@@ -8259,17 +8293,24 @@ struct CommentsList: View {
 }
 
 extension View {
-    func commentSheets(_ vm: CommentsViewModel, showCompose: Binding<Bool>) -> some View {
+    func commentSheets(_ vm: CommentsViewModel, showCompose: Binding<Bool>,
+                       refreshPages: @escaping () -> [Int] = { [] }) -> some View {
         self
             .sheet(isPresented: showCompose) {
                 ComposeSheet(title: "Новый комментарий",
                              send: { await vm.send($0, parent: nil) },
-                             onSent: { Task { await vm.reload() } })
+                             onSent: {
+                                let pages = refreshPages()
+                                Task { await vm.reload(sourcePages: pages) }
+                             })
             }
             .sheet(item: Binding(get: { vm.replyTarget }, set: { vm.replyTarget = $0 })) { target in
                 ComposeSheet(title: "Ответ для \(target.username)",
                              send: { await vm.send($0, parent: target.id) },
-                             onSent: { Task { await vm.reload() } })
+                             onSent: {
+                                let pages = refreshPages()
+                                Task { await vm.reload(sourcePages: pages) }
+                             })
             }
     }
 }
@@ -13362,7 +13403,7 @@ struct ChapterCommentsView: View {
                     .accessibilityLabel("Новый комментарий")
                 }
             }
-            .commentSheets(vm, showCompose: $showCompose)
+            .commentSheets(vm, showCompose: $showCompose, refreshPages: { selection.refreshPages })
             .task {
                 syncPostPage()
                 loadAround()
@@ -14145,12 +14186,15 @@ struct MangaReaderView: View {
         loadEpoch += 1
     }
 
+    private var automaticStrip: Bool {
+        ReaderSettingsPresentation.automaticStrip(detectedStrip: autoVertical,
+                                                  seamlessEnabled: options.seamlessEnabled,
+                                                  seamlessSession: seamlessSession)
+    }
+
     private var vertical: Bool {
-        switch own ? titleMode : defaultMode {
-        case "scroll": return true
-        case "pages": return false
-        default: return autoVertical || (options.seamlessEnabled && seamlessSession)
-        }
+        let mode = ReaderSettingsPresentation.mode(own: own, title: titleMode, global: defaultMode)
+        return ReaderSettingsPresentation.isStrip(mode: mode, detectedStrip: automaticStrip)
     }
 
     private func go(_ delta: Int) {
@@ -14810,7 +14854,7 @@ struct MangaReaderView: View {
                                 anim: bind(\.anim, $anim), autoBG: bind(\.autoBG, $gAutoBG),
                                 autoNext: bind(\.autoNext, $autoNext), speed: bind(\.speed, $autoSpeed),
                                 dim: bind(\.dim, $gDim), warm: bind(\.warm, $gWarm), gray: bind(\.gray, $gGray),
-                                options: advancedBinding, detected: autoVertical ? "лента" : "страницы", resetTitle: resetTitleSettings)
+                                options: advancedBinding, detected: automaticStrip ? "лента" : "страницы", resetTitle: resetTitleSettings)
         }
         .sheet(isPresented: $showChapters) {
             MangaChapterPicker(chapters: chapters, current: index, readKey: novel.readKey) { i in
