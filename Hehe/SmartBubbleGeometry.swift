@@ -22,6 +22,28 @@ enum SmartBubbleGeometry {
                       width: w, height: h).integral.intersection(CGRect(origin: .zero, size: size))
     }
 
+    /// Immediate original-pixel crop centered on the user's actual tap.
+    static func previewRegion(size: CGSize, point: CGPoint) -> CGRect {
+        let w = min(size.width, max(1, size.width * 0.30))
+        let h = min(size.height, max(1, size.width * 0.31))
+        return centeredRegion(size: size, point: point, width: w, height: h)
+    }
+
+    static func outlineRegion(size: CGSize, point: CGPoint) -> CGRect {
+        centeredRegion(size: size, point: point, width: min(size.width, 2000, size.width * 0.65),
+                       height: min(size.height, 2000, size.width * 0.72))
+    }
+
+    private static func centeredRegion(size: CGSize, point: CGPoint, width: CGFloat, height: CGFloat) -> CGRect {
+        CGRect(x: min(max(0, point.x * size.width - width / 2), size.width - width),
+               y: min(max(0, point.y * size.height - height / 2), size.height - height),
+               width: width, height: height).integral.intersection(CGRect(origin: .zero, size: size))
+    }
+
+    static func allowsRefinement(elapsed: TimeInterval) -> Bool {
+        elapsed.isFinite && elapsed >= 0 && elapsed <= 1.5
+    }
+
     static func pixelRect(_ vision: CGRect, size: CGSize) -> CGRect {
         CGRect(x: vision.minX * size.width, y: (1 - vision.maxY) * size.height,
                width: vision.width * size.width, height: vision.height * size.height)

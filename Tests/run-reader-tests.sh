@@ -40,5 +40,5 @@ swiftc Hehe/AnimePlaybackPolicy.swift Tests/AnimePlaybackPolicyTests.swift -o "$
 swiftc Hehe/TitleMetadata.swift Tests/TitleMetadataTests.swift -o "$temp/title-metadata-tests"
 "$temp/title-metadata-tests"
 
-swiftc Hehe/SmartBubbleGeometry.swift Hehe/MangaReaderPreferences.swift Tests/SmartBubbleGeometryTests.swift -o "$temp/smart-bubble-tests"
+swiftc Hehe/SmartBubbleGeometry.swift Hehe/SmartBubbleRaster.swift Hehe/MangaReaderPreferences.swift Tests/SmartBubbleGeometryTests.swift -o "$temp/smart-bubble-tests"
 "$temp/smart-bubble-tests"
