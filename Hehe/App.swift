@@ -259,6 +259,15 @@ struct TitleHero: View {
     let title: String
     let subtitle: String?
     let pills: [(String, String)]
+    var alternateCovers: [URL] = []
+    @State private var showCover = false
+
+    private func openCover() {
+        guard cover != nil else { return }
+        Haptics.tap()
+        showCover = true
+    }
+
     var body: some View {
         VStack(spacing: 14) {
             RemoteImage(url: cover, maxPixel: 700)
@@ -266,7 +275,22 @@ struct TitleHero: View {
                 .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.7))
                 .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
+                .onTapGesture(count: 2) { openCover() }
                 .accessibilityHidden(true)
+                .overlay(alignment: .bottomTrailing) {
+                    if cover != nil {
+                        Button(action: openCover) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(.black.opacity(0.55), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Открыть обложку в полном размере")
+                        .padding(6)
+                    }
+                }
             VStack(spacing: 5) {
                 Text(title)
                     .font(.title2.weight(.bold))
@@ -289,6 +313,10 @@ struct TitleHero: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 4)
+        .fullScreenCover(isPresented: $showCover) {
+            TitleCoverViewer(title: title, urls: [cover].compactMap { $0 } + alternateCovers,
+                             referer: LibSite.current.referer)
+        }
     }
 }
 
@@ -6554,7 +6582,8 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
-                          pills: animePills)
+                          pills: animePills,
+                          alternateCovers: [vm.anime.posterURL, vm.anime.imageURL].compactMap { $0 })
 
                 if !vm.episodes.isEmpty {
                     PrimaryActionButton(icon: "play.fill", title: continueTitle) { openContinue() }
@@ -6963,6 +6992,7 @@ struct WebPlayerView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.allowsInlineMediaPlayback = true
+        cfg.allowsAirPlayForMediaPlayback = true
         cfg.userContentController.add(context.coordinator, name: "hehe")
         cfg.userContentController.addUserScript(
             WKUserScript(source: Self.sniffer, injectionTime: .atDocumentStart, forMainFrameOnly: false))
@@ -7031,6 +7061,7 @@ struct FullscreenPlayer: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let c = AVPlayerViewController()
         c.player = player
+        player?.allowsExternalPlayback = true
         c.allowsPictureInPicturePlayback = true
         c.canStartPictureInPictureAutomaticallyFromInline = true
         c.delegate = context.coordinator
@@ -7039,6 +7070,7 @@ struct FullscreenPlayer: UIViewControllerRepresentable {
 
     func updateUIViewController(_ c: AVPlayerViewController, context: Context) {
         context.coordinator.parent = self
+        if c.player !== player { c.player = player }
     }
 }
 
@@ -7058,6 +7090,8 @@ final class PlayerViewModel: ObservableObject {
     @Published var sourceNote = ""
     @Published var playbackError: String?
     @Published var showNative = false
+    @Published private(set) var externalPlayback = false
+    @Published private(set) var usesLegacyPlaybackHeaders = false
     var fsPlayer: AVPlayer?
     /// Наблюдатель прерываний звука (звонок, будильник): после них видео продолжается само, если iOS это разрешает.
     private var interruptObs: NSObjectProtocol?
@@ -7069,6 +7103,9 @@ final class PlayerViewModel: ObservableObject {
     private var attemptIndex = 0
     private var attemptLog: [String] = []
     private var statusObs: NSKeyValueObservation?
+    private var routeObs: NSKeyValueObservation?
+    private var fsStatusObs: NSKeyValueObservation?
+    private var failureObserver: NSObjectProtocol?
     private var lastQualityTitle: String?
     var autoNative = true
     var onEnd: (() -> Void)?
@@ -7097,6 +7134,7 @@ final class PlayerViewModel: ObservableObject {
         variants = []; current = nil; qualities = []; currentQuality = nil
         showWeb = false; note = nil; debug = ""; sourceNote = ""
         playbackError = nil; lastWebStream = nil; statusObs = nil
+        externalPlayback = false; usesLegacyPlaybackHeaders = false
         stopped = false
         watchedFired = false
         self.episodeID = episodeID
@@ -7122,9 +7160,11 @@ final class PlayerViewModel: ObservableObject {
 
     func select(_ v: PlayableVariant) {
         note = nil
+        playbackError = nil
+        statusObs = nil
         showWeb = false
         autoNative = Settings.bool("set.autoNative", true)
-        qualities = []
+        qualities = []; currentQuality = nil
         current = v
         if v.kodik {
             savePosition(); detachObserver()
@@ -7143,7 +7183,7 @@ final class PlayerViewModel: ObservableObject {
                 ?? v.options[0]
             pickQuality(q)
         } else {
-            startAV(v.url, headers: AnimelibAPI.shared.playbackHeaders)
+            playNative(v)
         }
     }
 
@@ -7166,27 +7206,35 @@ final class PlayerViewModel: ObservableObject {
         currentQuality = q.id
         lastQualityTitle = q.title
         if current?.isWeb == true {
-            startAV(q.url, headers: ["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua])
+            playNative(q, fallbackHeaders: [["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua]])
         } else {
             playNative(q)
         }
     }
 
     /// Родной плеер Animelib: пробуем разные серверы и заголовки, пока видео не откроется.
-    private func playNative(_ q: PlayableVariant) {
-        let sets: [[String: String]] = [
+    private func playNative(_ q: PlayableVariant, fallbackHeaders: [[String: String]]? = nil) {
+        let sets = fallbackHeaders ?? [
             AnimelibAPI.shared.playbackHeaders,
-            ["Referer": "https://animelib.org/", "Origin": "https://animelib.org"],
-            [:]
+            ["Referer": "https://animelib.org/", "Origin": "https://animelib.org"]
         ]
-        attempts = []
-        for u in [q.url] + q.alts {
-            for h in sets { attempts.append((u, h)) }
-        }
+        // Prefer URLs that AVFoundation can hand off without private header
+        // options. Preserve the existing source-specific local fallback.
+        attempts = AnimePlaybackPolicy.attempts(urls: [q.url] + q.alts, fallbackHeaders: sets)
+            .map { ($0.url, $0.headers) }
         attemptIndex = 0
         attemptLog = []
         playbackError = nil
         runAttempt()
+    }
+
+    func retryNative() {
+        guard !usesWeb, let current else { return }
+        if let quality = qualities.first(where: { $0.id == currentQuality }) {
+            pickQuality(quality)
+        } else {
+            playNative(current)
+        }
     }
 
     private func runAttempt() {
@@ -7194,7 +7242,7 @@ final class PlayerViewModel: ObservableObject {
         let (u, h) = attempts[attemptIndex]
         startAV(u, headers: h)
         guard let item = player?.currentItem else { return }
-        statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
+        statusObs = item.observe(\.status, options: [.initial, .new]) { [weak self] it, _ in
             Task { @MainActor in self?.itemStatus(it) }
         }
     }
@@ -7207,8 +7255,13 @@ final class PlayerViewModel: ObservableObject {
             return
         }
         guard item.status == .failed else { return }
+        itemFailed(item, reason: item.error?.localizedDescription)
+    }
+
+    private func itemFailed(_ item: AVPlayerItem, reason: String?) {
+        guard !stopped, item === player?.currentItem, attemptIndex < attempts.count else { return }
         let code = item.errorLog()?.events.last?.errorStatusCode ?? 0
-        let msg = item.error?.localizedDescription ?? "неизвестная ошибка"
+        let msg = reason ?? "неизвестная ошибка"
         let host = attempts[attemptIndex].0.host ?? "?"
         attemptLog.append("\(host): \(code > 0 ? "HTTP \(code)" : msg)")
         attemptIndex += 1
@@ -7217,7 +7270,9 @@ final class PlayerViewModel: ObservableObject {
         } else {
             var seen: [String] = []
             for l in attemptLog where !seen.contains(l) { seen.append(l) }
-            playbackError = "Видео не открылось.\n" + seen.joined(separator: "\n")
+            playbackError = (externalPlayback
+                ? "Не удалось воспроизвести на AirPlay. Попробуй другую озвучку или отключи AirPlay и включи повтор экрана."
+                : "Видео не открылось.") + "\n" + seen.joined(separator: "\n")
         }
     }
 
@@ -7226,7 +7281,8 @@ final class PlayerViewModel: ObservableObject {
         Task { @MainActor [weak self, weak item] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard let self, let item, item === self.player?.currentItem,
-                  item.status == .readyToPlay, item.presentationSize == .zero else { return }
+                  item.status == .readyToPlay, self.player?.isExternalPlaybackActive == false,
+                  item.presentationSize == .zero else { return }
             self.lowerQuality()
         }
     }
@@ -7248,10 +7304,24 @@ final class PlayerViewModel: ObservableObject {
             return
         }
         let headers = ["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua]
-        let asset = AVURLAsset(url: stream, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-        let p = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        let direct = AVPlayerItem(url: stream)
+        let p = AVPlayer(playerItem: direct)
+        p.allowsExternalPlayback = true
         if time > 1 { p.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
         fsPlayer = p
+        // Same direct-first handoff for a web player's native fullscreen.
+        // Fall back once to the existing custom-header source if required.
+        fsStatusObs = direct.observe(\.status, options: [.initial, .new]) { [weak self, weak p, weak direct] _, _ in
+            Task { @MainActor in
+                guard let self, let p, let direct, !self.stopped, self.fsPlayer === p,
+                      p.currentItem === direct, direct.status == .failed else { return }
+                self.fsStatusObs = nil
+                let asset = AVURLAsset(url: stream, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+                p.replaceCurrentItem(with: AVPlayerItem(asset: asset))
+                if time > 1 { p.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
+                p.play()
+            }
+        }
         showNative = true
         Haptics.tap()
         p.play()
@@ -7284,6 +7354,7 @@ final class PlayerViewModel: ObservableObject {
             if t.isFinite, d.isFinite, d > 0 { ProgressStore.shared.update(episodeID, position: t, duration: d) }
             if p !== player { p.pause() }
         }
+        fsStatusObs = nil
         fsPlayer = nil
     }
 
@@ -7299,11 +7370,20 @@ final class PlayerViewModel: ObservableObject {
             if t.isFinite { markWatched(t) }
             if p !== player { p.pause() }
         }
+        fsStatusObs = nil
         fsPlayer = nil
         showNative = false
     }
 
-    func forceWeb() { autoNative = false; showWeb = true; note = nil }
+    func forceWeb() {
+        savePosition()
+        detachObserver()
+        statusObs = nil
+        player?.pause(); player = nil
+        externalPlayback = false; usesLegacyPlaybackHeaders = false
+        playbackError = nil
+        autoNative = false; showWeb = true; note = nil
+    }
 
     /// Веб-плеер Kodik отдал адрес потока: запоминаем его для полноэкранного режима.
     func webStream(_ u: URL) {
@@ -7340,19 +7420,45 @@ final class PlayerViewModel: ObservableObject {
         }
         savePosition()
         if let t = player?.currentTime(), t.isValid, t.seconds > 1 { lastPosition = t.seconds }
-        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-        let p = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-        if lastPosition > 1 { p.seek(to: CMTime(seconds: lastPosition, preferredTimescale: 600)) }
+        let asset = headers.isEmpty ? AVURLAsset(url: url)
+            : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+        // Keep the same AVPlayer while changing quality or retrying a server:
+        // a new player would lose the selected external playback route.
+        let p: AVPlayer
+        if let existing = player, existing.status != .failed { p = existing }
+        else { p = AVPlayer() }
         detachObserver()
         player?.pause()
+        p.pause()
+        p.allowsExternalPlayback = true
+        p.replaceCurrentItem(with: item)
+        if lastPosition > 1 { p.seek(to: CMTime(seconds: lastPosition, preferredTimescale: 600)) }
+        if let fullscreen = fsPlayer, fullscreen === player { fsPlayer = p }
         player = p
+        usesLegacyPlaybackHeaders = !headers.isEmpty
+        externalPlayback = p.isExternalPlaybackActive
+        routeObs = p.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self, weak p] _, _ in
+            Task { @MainActor in
+                guard let self, let p, self.player === p, !self.stopped else { return }
+                self.externalPlayback = p.isExternalPlaybackActive
+            }
+        }
+        failureObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] notification in
+            let reason = (notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
+            Task { @MainActor in
+                guard let self, let item else { return }
+                self.itemFailed(item, reason: reason)
+            }
+        }
         let id = episodeID
-        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self, weak p] t in
-            let dur = p?.currentItem?.duration.seconds ?? 0
+        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self, weak p, weak item] t in
+            let dur = item?.duration.seconds ?? 0
             let pos = t.seconds
             Task { @MainActor in
-                guard let self, let p, !self.stopped, self.player === p, self.episodeID == id,
-                      pos.isFinite, pos > 1 else { return }
+                guard let self, let p, let item, !self.stopped, self.player === p,
+                      p.currentItem === item, self.episodeID == id, pos.isFinite, pos > 1 else { return }
                 self.lastPosition = pos
                 ProgressStore.shared.update(id, position: pos, duration: dur.isFinite ? dur : 0)
                 self.markWatched(pos)
@@ -7361,9 +7467,10 @@ final class PlayerViewModel: ObservableObject {
         observedPlayer = p
         if let o = endObserver { NotificationCenter.default.removeObserver(o) }
         endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { [weak self, weak p] _ in
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak p, weak item] _ in
             Task { @MainActor in
-                guard let self, let p, self.player === p, self.episodeID == id else { return }
+                guard let self, let p, let item, self.player === p,
+                      p.currentItem === item, self.episodeID == id else { return }
                 self.finishedPlaying()
             }
         }
@@ -7382,6 +7489,9 @@ final class PlayerViewModel: ObservableObject {
         if let o = timeObserver, let p = observedPlayer { p.removeTimeObserver(o) }
         timeObserver = nil; observedPlayer = nil
         if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
+        if let o = failureObserver { NotificationCenter.default.removeObserver(o); failureObserver = nil }
+        routeObs = nil
+        externalPlayback = false
     }
 
     private func savePosition() {
@@ -7407,6 +7517,7 @@ final class PlayerViewModel: ObservableObject {
         if let o = interruptObs { NotificationCenter.default.removeObserver(o); interruptObs = nil }
         if let o = rateObs { NotificationCenter.default.removeObserver(o); rateObs = nil }
         pausedByInterruption = false
+        usesLegacyPlaybackHeaders = false
         // Замыкания держат экран серии, а экран держит этот объект: разрываем кольцо, иначе он не освобождается.
         onEnd = nil
         onWatched = nil
@@ -7446,27 +7557,129 @@ struct PlayerScreen: View {
         current = ep
     }
 
-    private func pill(_ text: String) -> some View {
-        HStack(spacing: 6) {
-            Text(text).font(.subheadline.weight(.medium)).lineLimit(1)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private func selectorLabel(_ title: String, value: String, icon: String, selectable: Bool = true) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 34, height: 34)
+                .background(Theme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(value).font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(.secondary)
+            if selectable {
+                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
         }
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 
-    private func arrow(_ name: String, _ ep: EpisodeShort?) -> some View {
+    private func episodeArrow(_ icon: String, _ ep: EpisodeShort?, label: String) -> some View {
         Button { go(ep) } label: {
-            Image(systemName: name)
-                .font(.headline)
-                .frame(width: 42, height: 40)
-                .background(.ultraThinMaterial, in: Circle())
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(.primary)
+                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.pressable)
         .disabled(ep == nil)
         .opacity(ep == nil ? 0.35 : 1)
+        .accessibilityLabel(label)
+        .accessibilityHint(ep?.title ?? "")
+    }
+
+    private var episodeNavigation: some View {
+        HStack(spacing: 10) {
+            episodeArrow("chevron.left", prevEpisode, label: "Предыдущая серия")
+            if !episodes.isEmpty {
+                Menu {
+                    ForEach(episodes) { ep in
+                        Button { if ep.id != current.id { go(ep) } } label: {
+                            if ep.id == current.id { Label(ep.title, systemImage: "checkmark") }
+                            else { Text(ep.title) }
+                        }
+                    }
+                } label: {
+                    VStack(spacing: 3) {
+                        HStack(spacing: 5) {
+                            Text(current.number.map { "Серия \($0)" } ?? current.title)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        if let index { Text("\(index + 1) из \(episodes.count)").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .accessibilityLabel("Выбрать серию")
+                .accessibilityValue(current.title)
+            } else {
+                Text(current.title).font(.headline).frame(maxWidth: .infinity)
+            }
+            episodeArrow("chevron.right", nextEpisode, label: "Следующая серия")
+        }
+    }
+
+    private var voiceMenu: some View {
+        Menu {
+            ForEach(sourceNames, id: \.self) { n in
+                Section(n) {
+                    ForEach(vm.variants.filter { ($0.player.isEmpty ? "Другие" : $0.player) == n }) { v in
+                        Button { Haptics.select(); vm.select(v) } label: {
+                            if v.id == vm.current?.id { Label(v.title, systemImage: "checkmark") }
+                            else { Text(v.title) }
+                        }
+                    }
+                }
+            }
+            if let v = vm.current, v.isWeb {
+                Divider()
+                if v.kodik && !vm.showWeb {
+                    Button { vm.forceWeb() } label: { Label("Веб-плеер вместо прямого", systemImage: "globe") }
+                }
+                Link(destination: v.url) { Label("Открыть в Safari", systemImage: "safari") }
+            }
+        } label: {
+            selectorLabel("Озвучка", value: vm.current?.title ?? (vm.isLoading ? "Загрузка…" : "Нет вариантов"),
+                          icon: "waveform", selectable: !vm.variants.isEmpty)
+        }
+        .disabled(vm.variants.isEmpty)
+    }
+
+    @ViewBuilder private var qualityMenu: some View {
+        let value = vm.qualities.first(where: { $0.id == vm.currentQuality })?.title
+            ?? (vm.usesWeb ? "В плеере" : "Авто")
+        if vm.qualities.count > 1 {
+            Menu {
+                ForEach(vm.qualities) { q in
+                    Button { Haptics.select(); vm.pickQuality(q) } label: {
+                        if q.id == vm.currentQuality { Label(q.title, systemImage: "checkmark") }
+                        else { Text(q.title) }
+                    }
+                }
+            } label: {
+                selectorLabel("Качество", value: value, icon: "display")
+            }
+        } else {
+            selectorLabel("Качество", value: value, icon: "display", selectable: false)
+        }
     }
 
     private var sourceNames: [String] {
@@ -7479,56 +7692,52 @@ struct PlayerScreen: View {
     }
 
     private var controls: some View {
-        VStack(spacing: 4) {
-        HStack(spacing: 8) {
-            arrow("chevron.left", prevEpisode)
-            Menu {
-                ForEach(sourceNames, id: \.self) { n in
-                    Section(n) {
-                        ForEach(vm.variants.filter { ($0.player.isEmpty ? "Другие" : $0.player) == n }) { v in
-                            Button { vm.select(v) } label: {
-                                if v.id == vm.current?.id { Label(v.title, systemImage: "checkmark") }
-                                else { Text(v.title) }
-                            }
-                        }
-                    }
-                }
-                if let v = vm.current, v.isWeb {
-                    Divider()
-                    if v.kodik && !vm.showWeb {
-                        Button { vm.forceWeb() } label: { Label("Веб-плеер вместо прямого", systemImage: "globe") }
-                    }
-                    Link(destination: v.url) { Label("Открыть в Safari", systemImage: "safari") }
-                }
-            } label: {
-                pill(vm.current?.title ?? (vm.isLoading ? "Загрузка…" : "Озвучка"))
+        VStack(alignment: .leading, spacing: 12) {
+            episodeNavigation
+            Divider()
+            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                voiceMenu.layoutPriority(1)
+                qualityMenu
             }
-            .disabled(vm.variants.isEmpty)
-            if vm.qualities.count > 1 {
-                Menu {
-                    ForEach(vm.qualities) { q in
-                        Button { vm.pickQuality(q) } label: {
-                            if q.id == vm.currentQuality { Label(q.title, systemImage: "checkmark") }
-                            else { Text(q.title) }
-                        }
+            if vm.player != nil && !vm.usesWeb {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("AirPlay").font(.subheadline.weight(.semibold))
+                        Text(vm.externalPlayback ? "Выбран внешний экран" : "Выбрать экран")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                } label: {
-                    pill(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Качество")
-                        .frame(maxWidth: 110)
+                    Spacer()
+                    AnimeVideoRoutePicker()
+                        .frame(width: 44, height: 44)
+                }
+                if vm.externalPlayback || vm.playbackError != nil {
+                    Button { vm.retryNative() } label: {
+                        Label("Повторить воспроизведение", systemImage: "arrow.clockwise")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
+                }
+                if vm.externalPlayback && vm.usesLegacyPlaybackHeaders {
+                    Text("Этот источник требует дополнительных заголовков. Если на внешнем экране нет видео, попробуй другую озвучку или повтор экрана.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            arrow("chevron.right", nextEpisode)
+            if let note = vm.note {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !vm.sourceNote.isEmpty {
+                Text(vm.sourceNote).font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
         }
-        if !vm.sourceNote.isEmpty {
-            Text(vm.sourceNote)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-        }
-        }
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(12)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
     }
 
     var body: some View {
@@ -7548,9 +7757,10 @@ struct PlayerScreen: View {
                                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                                         .font(.footnote.weight(.semibold))
                                         .foregroundStyle(.white)
-                                        .frame(width: 34, height: 34)
-                                        .background(.ultraThinMaterial, in: Circle())
+                                        .frame(width: 44, height: 44)
+                                        .background(reduceTransparency ? AnyShapeStyle(Color.black.opacity(0.85)) : AnyShapeStyle(Material.ultraThinMaterial), in: Circle())
                                 }
+                                .accessibilityLabel("Полноэкранный режим")
                                 .padding(8)
                             }
                     } else if vm.isLoading || vm.isResolving {
@@ -7573,10 +7783,9 @@ struct PlayerScreen: View {
                 }
                 .aspectRatio(16/9, contentMode: .fit)
 
-                controls
-
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        controls
                         if !vm.debug.isEmpty {
                             Text(vm.debug)
                                 .font(.system(size: 9, design: .monospaced))
@@ -7586,15 +7795,22 @@ struct PlayerScreen: View {
                             .id(current.id)
                     }
                     .padding(.horizontal, 14)
+                    .padding(.top, 12)
                     .padding(.bottom, 20)
                 }
+                .id(current.id)
             }
-            .background(AppBackground())
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle(current.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Закрыть") { vm.stop(); dismiss() }
+                    Button { vm.stop(); dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.body.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Закрыть плеер")
                 }
             }
         }
@@ -8126,6 +8342,8 @@ struct CommentRow: View {
     let c: CommentItem
     var depth = 0
     @ObservedObject var vm: CommentsViewModel
+    var episodeStyle = false
+    @Environment(\.dynamicTypeSize) private var commentTypeSize
     @State private var expanded = false
     @State private var liked = false
     @State private var note: String?
@@ -8141,14 +8359,30 @@ struct CommentRow: View {
                     .frame(width: 38, height: 38)
                     .clipShape(Circle())
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        Text(c.username).font(.subheadline.bold())
-                        Text(c.date).font(.caption).foregroundStyle(.secondary)
+                    if episodeStyle {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text(c.username).font(.subheadline.bold()).fixedSize()
+                                Text(c.date).font(.caption).foregroundStyle(.secondary).fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(c.username).font(.subheadline.bold())
+                                Text(c.date).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            Text(c.username).font(.subheadline.bold())
+                            Text(c.date).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Text(c.text)
                         .font(.subheadline)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 16) {
+                    let actionLayout = episodeStyle
+                        ? (commentTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(FlowLayout(spacing: 10)))
+                        : AnyLayout(HStackLayout(spacing: 16))
+                    actionLayout {
                         Button {
                             Task {
                                 if let e = await vm.like(c.id) { note = e } else { liked = true; note = nil; Haptics.tap() }
@@ -8157,7 +8391,11 @@ struct CommentRow: View {
                             Label("\(c.up + (liked ? 1 : 0))", systemImage: liked ? "hand.thumbsup.fill" : "hand.thumbsup")
                                 .font(.caption)
                                 .foregroundStyle(liked ? Theme.accent : Color.secondary)
+                                .frame(minWidth: episodeStyle ? 44 : nil, minHeight: episodeStyle ? 44 : nil)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("Нравится")
+                        .accessibilityValue("\(c.up + (liked ? 1 : 0))")
                         .buttonStyle(.pressable)
                         if c.down > 0 {
                             Label("\(c.down)", systemImage: "hand.thumbsdown").font(.caption)
@@ -8165,6 +8403,8 @@ struct CommentRow: View {
                         if AuthStore.shared.token != nil {
                             Button { vm.replyTarget = c } label: {
                                 Text("Ответить").font(.caption.bold()).foregroundStyle(Theme.accent)
+                                    .frame(minHeight: episodeStyle ? 44 : nil)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.pressable)
                         }
@@ -8176,6 +8416,8 @@ struct CommentRow: View {
                                 Text(expanded ? "Скрыть ответы" : "Ответы (\(c.replyCount))")
                                     .font(.caption.bold())
                                     .foregroundStyle(Theme.accent)
+                                    .frame(minHeight: episodeStyle ? 44 : nil)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.pressable)
                         }
@@ -8191,13 +8433,14 @@ struct CommentRow: View {
             if expanded {
                 if vm.loadingReplies.contains(c.id) { ProgressView() }
                 ForEach(children) { r in
-                    CommentRow(c: r, depth: depth + 1, vm: vm)
+                    CommentRow(c: r, depth: depth + 1, vm: vm, episodeStyle: episodeStyle)
                 }
                 .padding(.leading, depth < 2 ? 18 : 0)
             }
         }
         .padding(12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .background(episodeStyle ? Color(uiColor: .secondarySystemGroupedBackground) : Theme.card,
+                    in: RoundedRectangle(cornerRadius: episodeStyle ? 18 : 14))
     }
 }
 
@@ -8264,11 +8507,12 @@ struct CommentsList: View {
     @ObservedObject var vm: CommentsViewModel
     var filter: ((CommentItem) -> Bool)? = nil
     var showsChapterStatus = true
+    var episodeStyle = false
 
     var body: some View {
         LazyVStack(spacing: 10) {
             ForEach(filter.map { vm.sorted.filter($0) } ?? vm.sorted) { c in
-                CommentRow(c: c, vm: vm)
+                CommentRow(c: c, vm: vm, episodeStyle: episodeStyle)
                     .onAppear {
                         if showsChapterStatus && c.id == vm.items.last?.id { Task { await vm.loadMore() } }
                     }
@@ -8328,18 +8572,38 @@ struct CommentsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Комментарии").font(.headline)
-                Spacer()
-                CommentSortMenu(vm: vm)
-                Button { showCompose = true } label: { Image(systemName: "square.and.pencil") }
-                    .padding(.leading, 8)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text("Комментарии").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 4)
+                    commentActions
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Комментарии").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    commentActions
+                }
             }
-            CommentsList(vm: vm)
+            CommentsList(vm: vm, episodeStyle: true)
         }
         .padding(.top, 4)
         .commentSheets(vm, showCompose: $showCompose)
         .task { await vm.loadMore() }
+    }
+
+    private var commentActions: some View {
+        HStack(spacing: 6) {
+            CommentSortMenu(vm: vm)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 8)
+            Button { showCompose = true } label: {
+                Image(systemName: "square.and.pencil")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel("Написать комментарий")
+        }
     }
 }
 
@@ -12556,7 +12820,8 @@ struct NovelDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
-                          pills: novelPills)
+                          pills: novelPills,
+                          alternateCovers: [vm.anime.posterURL, vm.anime.imageURL].compactMap { $0 })
 
                 if !vm.chapters.isEmpty {
                     PrimaryActionButton(icon: "book.fill",

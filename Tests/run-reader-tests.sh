@@ -35,3 +35,5 @@ swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderS
     Hehe/ReaderImageFetchPolicy.swift Hehe/ReaderBookGeometry.swift Hehe/ReaderCommentSelection.swift \
     Hehe/ReaderChromePolicy.swift Hehe/ReaderSettingsPresentation.swift Tests/ReaderEngine21IntegrationTests.swift -o "$temp/reader-21-integration-tests"
 "$temp/reader-21-integration-tests"
+swiftc Hehe/AnimePlaybackPolicy.swift Tests/AnimePlaybackPolicyTests.swift -o "$temp/anime-playback-tests"
+"$temp/anime-playback-tests"
