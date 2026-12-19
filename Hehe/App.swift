@@ -12778,6 +12778,7 @@ struct MangaPageView: View {
     var options = MangaReaderOptions()
     var onZoom: (() -> Void)? = nil
     var onPagingBlocked: ((Bool) -> Void)? = nil
+    var onBookImageSize: ((CGSize) -> Void)? = nil
     @State private var cropped: UIImage?
     @State private var image: UIImage?
     @State private var failed = false
@@ -12886,8 +12887,11 @@ struct MangaPageView: View {
     @ViewBuilder
     private func content(_ size: CGSize) -> some View {
         if let image = image ?? ReaderPageCache.cachedImage(page) {
-            ZoomableImageView(image: options.crop ? (cropped ?? image) : image, dim: dim, onTap: onTap, options: options, onPagingBlocked: onPagingBlocked, readerPageLabel: "Страница \(page.commentPage)")
+            let displayed = options.crop ? (cropped ?? image) : image
+            ZoomableImageView(image: displayed, dim: dim, onTap: onTap, options: options, onPagingBlocked: onPagingBlocked, readerPageLabel: "Страница \(page.commentPage)")
                 .frame(width: size.width, height: size.height)
+                .onAppear { onBookImageSize?(displayed.size) }
+                .onChange(of: displayed.size) { onBookImageSize?($0) }
         } else if failed {
             Button { failed = false; attempt += 1 } label: {
                 VStack(spacing: 10) {
@@ -14237,18 +14241,28 @@ struct MangaReaderView: View {
     private var pagedView: some View {
         let plan = spreadPlan
         let selection = Binding<Int>(get: { plan.slot(for: current) }, set: { current = plan.source(for: $0) })
+        let mode = ReaderPagerMode(setting: effAnim, reduceMotion: reduceMotion)
         return MangaPager(count: plan.terminal + 1, current: selection, rtl: options.rtl,
-                          mode: ReaderPagerMode(setting: effAnim, reduceMotion: reduceMotion),
-                          reduceMotion: reduceMotion, options: options, onTap: handleTap) { i, onPagingBlocked, onTap in
+                          mode: mode, reduceMotion: reduceMotion, options: options, onTap: handleTap,
+                          bookPageSizes: { i in
+            guard plan.slots.indices.contains(i) else { return [] }
+            let images = plan.slots[i].map { pages[$0] }
+            let physical = options.rtl ? Array(images.reversed()) : images
+            return physical.map { page in
+                ReaderPageCache.cachedImage(page)?.size ?? (options.fit == "original" ? .zero : CGSize(width: page.width, height: page.height))
+            }
+        }) { i, onPagingBlocked, onTap, reportBookSize in
             if plan.slots.indices.contains(i) {
                 let images = plan.slots[i].map { pages[$0] }
                 if images.count == 2 {
                     return AnyView(MangaSpreadView(pages: images, options: options, dim: effAnim == "book" ? 0.9 : 1,
-                                                   autoBG: effAutoBG, onTap: onTap, onPagingBlocked: onPagingBlocked))
+                                                   autoBG: effAutoBG, onTap: onTap, onPagingBlocked: onPagingBlocked,
+                                                   bookSurface: mode == .book, onBookImageSize: reportBookSize))
                 }
                 return AnyView(MangaPageView(page: images[0], dim: effAnim == "book" ? 0.9 : 1,
                                              autoBG: effAutoBG, onTap: onTap, options: options,
-                                             onPagingBlocked: onPagingBlocked))
+                                             onPagingBlocked: onPagingBlocked,
+                                             onBookImageSize: mode == .book ? { reportBookSize(0, $0) } : nil))
             }
             return AnyView(endCard(onTap: onTap))
         }

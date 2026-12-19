@@ -95,3 +95,7 @@
 - Новый standalone набор ReaderImageFetchTests — policy/window/edit тесты, не реальные URLSession/CDN или UIKit. CI после commit, физическая приёмка ожидается. Подробнее READER_ENGINE_2_1_PLAN.md.
 
 - 2026-12-19: CI [50451241745](https://github.com/lanc1r-png/hehe-ios/actions/runs/50451241745) для e59e66baaa8396304900cb81394f540757b635de завершён success: девять Swift-наборов, XcodeGen, Release iphoneos, упаковка IPA и artifact upload. Физическая приёмка/сеть/память/плавность не подтверждены. Этап 02 не начат.
+
+## Reader Engine 2.1 — этап 02
+- Книжный curl: медленно потянуть страницу за каждый край/угол, отменить, перелистнуть быстро туда/обратно; чёрные внешние поля и chrome не загибаются. Портрет/ландшафт, страницы разной пропорции; входящий кадр может иметь временные внутренние поля до завершения нативного перехода. После commit/cancel корректный размер и source page, slider/закладка во время свайпа сохраняют последнюю команду. Terminal card и следующая глава доступны.
+- Все fit modes, crop, double tap/pinch, pan и zoom reset внутри рамки; меню тапом по внешним полям; RTL/LTR; screen-fit spread разных пропорций, обложка, wide/odd, оригинальные комментарии/закладки/Live Text обоих листов; VoiceOver, Reduce Motion, offline. Slide/fade и ранобэ без регрессий, этап 01 перепроверить A01/A06/B08. Новые pure geometry tests не заменяют реальный UIKit; CI pending.

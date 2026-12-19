@@ -11,11 +11,14 @@ struct MangaPager: UIViewControllerRepresentable {
     let reduceMotion: Bool
     let options: MangaReaderOptions
     let onTap: (CGFloat) -> Void
-    let content: (Int, @escaping (Bool) -> Void, @escaping (CGFloat) -> Void) -> AnyView
+    let bookPageSizes: (Int) -> [CGSize]
+    let content: (Int, @escaping (Bool) -> Void, @escaping (CGFloat) -> Void, @escaping (Int, CGSize) -> Void) -> AnyView
 
     final class Host: UIHostingController<AnyView> {
         let index: Int
         var blocksPaging = false
+        var bookSizes: [CGSize] = []
+        var measuredBookSides = Set<Int>()
         init(index: Int) {
             self.index = index
             super.init(rootView: AnyView(EmptyView()))
@@ -33,16 +36,22 @@ struct MangaPager: UIViewControllerRepresentable {
 
     final class Container: UIViewController {
         var native: UIPageViewController?
+        var onContainerLayout: (() -> Void)?
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            onContainerLayout?()
+        }
         override func loadView() {
             view = PagerSurface()
             view.backgroundColor = .black
         }
 
-        func attach(_ child: UIViewController) {
+        func attach(_ child: UIViewController, fillsBounds: Bool = true) {
             guard child.parent == nil else { return }
             addChild(child)
             child.view.frame = view.bounds
-            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            child.view.autoresizingMask = fillsBounds ? [.flexibleWidth, .flexibleHeight] : []
             view.addSubview(child.view)
             child.didMove(toParent: self)
         }
@@ -66,6 +75,8 @@ struct MangaPager: UIViewControllerRepresentable {
         private var fadeForward = true
         private var fadeAnimator: UIViewPropertyAnimator?
         private var accessibilityTarget: Int?
+        private var bookLayout = ReaderBookLayoutState()
+        private var marginTap: UITapGestureRecognizer?
 
         init(_ parent: MangaPager) {
             self.parent = parent
@@ -77,11 +88,21 @@ struct MangaPager: UIViewControllerRepresentable {
             host.rootView = parent.content(host.index, { [weak self, weak host] blocked in
                 guard let self, let host else { return }
                 host.blocksPaging = blocked
-                if self.state.shown == host.index, self.state.flight == nil { self.updateGestureAvailability() }
+                if self.state.shown == host.index, self.state.flight == nil {
+                    self.updateGestureAvailability()
+                    if !blocked { self.scheduleBookLayout() }
+                }
             }, { [weak self, weak host] x in
                 guard let self, let host, self.mounted, self.state.flight == nil,
                       self.state.shown == host.index, self.parent.current == host.index else { return }
                 self.parent.onTap(ReaderGesturePolicy.tapX(x, blocksPaging: host.blocksPaging))
+            }, { [weak self, weak host] side, size in
+                guard let self, let host, self.mounted, self.parent.mode == .book,
+                      host.bookSizes.indices.contains(side), ReaderBookGeometry.valid(size) else { return }
+                let first = host.measuredBookSides.insert(side).inserted
+                guard first || host.bookSizes[side] != size else { return }
+                host.bookSizes[side] = size
+                if self.state.shown == host.index { self.scheduleBookLayout(force: first) }
             })
         }
 
@@ -89,6 +110,7 @@ struct MangaPager: UIViewControllerRepresentable {
             guard (0..<parent.count).contains(index) else { return nil }
             if let cached = hosts[index] { return cached }
             let h = Host(index: index)
+            if parent.mode == .book { h.bookSizes = parent.bookPageSizes(index) }
             configure(h)
             h.view.backgroundColor = .black
             hosts[index] = h
@@ -124,7 +146,20 @@ struct MangaPager: UIViewControllerRepresentable {
                 pvc.delegate = self
                 pvc.view.backgroundColor = .black
                 container.native = pvc
-                container.attach(pvc)
+                let book = parent.mode == .book
+                container.attach(pvc, fillsBounds: !book)
+                if book {
+                    pvc.view.clipsToBounds = true
+                    container.onContainerLayout = { [weak self] in self?.layoutBook() }
+                    let tap = UITapGestureRecognizer(target: self, action: #selector(tapMargin))
+                    tap.delegate = self
+                    container.view.addGestureRecognizer(tap)
+                    marginTap = tap
+                    for recognizer in pvc.gestureRecognizers where recognizer is UIPanGestureRecognizer {
+                        recognizer.addTarget(self, action: #selector(observeBookPan(_:)))
+                    }
+                    layoutBook(force: true)
+                }
                 pvc.setViewControllers([first], direction: .forward, animated: false)
                 // Tap zones remain owned by the page/reader.
                 for g in pvc.gestureRecognizers where g is UITapGestureRecognizer { g.isEnabled = false }
@@ -140,16 +175,57 @@ struct MangaPager: UIViewControllerRepresentable {
                 for h in hosts.values { configure(h) }
                 if state.flight == nil { prepareWindow() }
             }
+            layoutBook()
             reconcile()
+        }
+
+        private func scheduleBookLayout(force: Bool = false) {
+            guard parent.mode == .book else { return }
+            DispatchQueue.main.async { [weak self] in self?.layoutBook(force: force) }
+        }
+
+        private func layoutBook(force: Bool = false) {
+            guard mounted, parent.mode == .book, let container, let native = container.native,
+                  let host = hosts[state.shown], ReaderBookGeometry.valid(container.view.bounds.size) else { return }
+            let viewport = container.view.bounds.size
+            let proposed = ReaderBookGeometry.surface(viewport: viewport, sizes: host.bookSizes,
+                                                      fit: parent.options.fit,
+                                                      scale: container.view.window?.screen.scale ?? UIScreen.main.scale)
+            let dragging = native.gestureRecognizers.contains { $0 is UIPanGestureRecognizer && ($0.state == .began || $0.state == .changed) }
+            let frame = bookLayout.update(proposed: proposed, viewport: viewport,
+                                         transitioning: state.flight != nil || dragging, blocked: host.blocksPaging, force: force)
+            guard !frame.isEmpty, native.view.frame != frame else { return }
+            UIView.performWithoutAnimation {
+                native.view.frame = frame
+                native.view.setNeedsLayout()
+            }
+        }
+
+        @objc private func observeBookPan(_ recognizer: UIPanGestureRecognizer) {
+            if recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed {
+                scheduleBookLayout()
+            }
+        }
+
+        @objc private func tapMargin() {
+            guard mounted, state.flight == nil, parent.current == state.shown else { return }
+            parent.onTap(0.5)
         }
 
         func dismantle() {
             mounted = false
             fadeAnimator?.stopAnimation(true)
             fadeAnimator = nil
+            if let native = container?.native, parent.mode == .book {
+                for recognizer in native.gestureRecognizers where recognizer is UIPanGestureRecognizer {
+                    recognizer.removeTarget(self, action: #selector(observeBookPan(_:)))
+                }
+            }
             container?.native?.delegate = nil
             container?.native?.dataSource = nil
             fadePan?.delegate = nil
+            marginTap?.delegate = nil
+            container?.onContainerLayout = nil
             (container?.view as? PagerSurface)?.onAccessibilityScroll = nil
             hosts.removeAll()
             fadeTarget = nil
@@ -209,6 +285,7 @@ struct MangaPager: UIViewControllerRepresentable {
             }
             ReaderDiagnostics.event("PagerProgrammaticEnd")
             prepareWindow()
+            layoutBook(force: true)
             updateGestureAvailability()
             // UIKit completion can be synchronous in updateUIViewController.
             // Coalesce the next external request outside that update.
@@ -221,6 +298,7 @@ struct MangaPager: UIViewControllerRepresentable {
             if let selection { parent.current = selection }
             ReaderDiagnostics.event(completed ? "PagerSwipeCommit" : "PagerSwipeCancel")
             prepareWindow()
+            layoutBook(force: true)
             updateGestureAvailability()
             DispatchQueue.main.async { [weak self] in self?.reconcile() }
         }
@@ -266,7 +344,13 @@ struct MangaPager: UIViewControllerRepresentable {
             return true
         }
 
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gestureRecognizer === marginTap { return touch.view === container?.view }
+            return true
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === marginTap { return mounted && state.flight == nil }
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let container,
                   state.flight == nil, !(hosts[state.shown]?.blocksPaging ?? false) else { return false }
             let v = pan.velocity(in: container.view)
