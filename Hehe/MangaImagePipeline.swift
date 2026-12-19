@@ -74,6 +74,7 @@ enum ReaderPageCache {
 
 private struct ReaderImageError: LocalizedError {
     let message: String
+    var retryable = true
     var errorDescription: String? { message }
 }
 
@@ -83,19 +84,30 @@ private struct ReaderImageError: LocalizedError {
 actor MangaImageStore {
     static let shared = MangaImageStore()
     private static let pages = ReaderWorkPool<ReaderPageKey, ReaderImageResult>(limit: 3, backgroundLimit: 1, onJoin: { ReaderDiagnostics.event("JoinedRequest") })
-    private static let bytes = ReaderWorkPool<ReaderRawKey, Data>(limit: 4, backgroundLimit: 2, onJoin: { ReaderDiagnostics.event("JoinedRawRequest") })
+    private static let bytes = ReaderWorkPool<ReaderRawKey, Data>(limit: 4, backgroundLimit: 1, onJoin: { ReaderDiagnostics.event("JoinedRawRequest") })
     private static let decodes = ReaderWorkPool<ReaderPageKey, UIImage?>(limit: 2, backgroundLimit: 1)
 
     /// Retains the existing HTTP cache policy and downloaded chapter layout.
     nonisolated static let diskCache = URLCache(memoryCapacity: 30_000_000, diskCapacity: 400_000_000)
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 25
+        cfg.timeoutIntervalForRequest = ReaderImageFetchPolicy.idleTimeout
+        cfg.timeoutIntervalForResource = ReaderImageFetchPolicy.attemptTimeout
         cfg.httpMaximumConnectionsPerHost = 4
         cfg.urlCache = diskCache
         cfg.requestCachePolicy = .returnCacheDataElseLoad
         return URLSession(configuration: cfg)
     }()
+    private var preferredHosts: [String: String] = [:]
+
+    private func orderedURLs(_ key: ReaderPageKey) -> [URL] {
+        ReaderImageFetchPolicy.ordered(key.urls, preferredHost: preferredHosts[key.referer])
+    }
+
+    private func remember(_ url: URL, referer: String) {
+        if let host = url.host { preferredHosts[referer] = host }
+    }
+
     private static let agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
     private nonisolated static func data(for url: URL, referer: String,
@@ -113,12 +125,33 @@ actor MangaImageStore {
             req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
             req.setValue(agent, forHTTPHeaderField: "User-Agent")
             ReaderDiagnostics.event("URLSessionAttempt")
+            let span = ReaderDiagnostics.begin("ReaderHTTPAttempt")
+            defer { ReaderDiagnostics.end("ReaderHTTPAttempt", span) }
             let (data, response) = try await session.data(for: req)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard (200..<300).contains(code) else {
-                throw ReaderImageError(message: "HTTP \(code) · \(url.host ?? "")")
+                throw ReaderImageError(message: "HTTP \(code) · \(url.host ?? "")", retryable: ReaderImageFetchPolicy.retryHTTP(code))
             }
+            guard !data.isEmpty else { throw ReaderImageError(message: "Пустой ответ сервера", retryable: false) }
             return data
+        }
+    }
+
+    /// Race the subscriber (not the shared transport) against its remaining budget.
+    /// Cancellation removes only that subscriber; other visible pages can keep the request.
+    private nonisolated static func boundedData(for url: URL, referer: String,
+                                                 priority: ReaderWorkPriority, seconds: TimeInterval) async throws -> Data {
+        if url.isFileURL { return try await data(for: url, referer: referer, priority: priority) }
+        guard seconds > 0 else { throw ReaderImageError(message: "Истекло время загрузки", retryable: false) }
+        return try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask { try await data(for: url, referer: referer, priority: priority) }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw ReaderImageError(message: "Истекло время ожидания сервера")
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
         }
     }
 
@@ -165,14 +198,20 @@ actor MangaImageStore {
                 let work = ReaderDiagnostics.begin("ImageWork")
                 defer { ReaderDiagnostics.end("ImageWork", work) }
                 var note = ""
+                let urls = await self.orderedURLs(key)
+                let start = ProcessInfo.processInfo.systemUptime
+                var retry = Set<URL>()
                 for round in 0..<2 {
-                    for url in key.urls {
+                    for url in urls where round == 0 || retry.contains(url) {
+                        if !url.isFileURL && ReaderImageFetchPolicy.remaining(start: start, now: ProcessInfo.processInfo.systemUptime) <= 0 { break }
                         try Task.checkCancellation()
                         do {
                             // Even near page jobs need bytes for a decode. Page
                             // admission already reserves capacity for visible work;
                             // disk-only warmers cannot consume all transport slots.
-                            let data = try await Self.data(for: url, referer: key.referer, priority: .visible)
+                            let remaining = ReaderImageFetchPolicy.remaining(start: start, now: ProcessInfo.processInfo.systemUptime)
+                            let data = try await Self.boundedData(for: url, referer: key.referer, priority: .visible,
+                                                                  seconds: min(remaining, ReaderImageFetchPolicy.attemptTimeout))
                             let candidate = ReaderPageKey(urls: [url], referer: key.referer, width: key.width)
                             let decoded = try await Self.decodes.value(for: candidate, priority: .visible) {
                                 try Task.checkCancellation()
@@ -181,6 +220,7 @@ actor MangaImageStore {
                             try Task.checkCancellation()
                             if let decoded {
                                 ReaderPageCache.store(decoded, key: key)
+                                if !url.isFileURL { await self.remember(url, referer: key.referer) }
                                 return ReaderImageResult(image: decoded, note: "")
                             }
                             note = "не удалось разобрать картинку (\(data.count) байт)"
@@ -189,12 +229,16 @@ actor MangaImageStore {
                         } catch {
                             try Task.checkCancellation()
                             note = url.isFileURL ? "файл страницы не читается" : error.localizedDescription
+                            if !url.isFileURL, (error as? ReaderImageError)?.retryable != false { retry.insert(url) }
                         }
                     }
-                    if round == 0 { try await Task.sleep(nanoseconds: 700_000_000) }
+                    if round == 0 {
+                        guard !retry.isEmpty, ReaderImageFetchPolicy.remaining(start: start, now: ProcessInfo.processInfo.systemUptime) > 0.7 else { break }
+                        try await Task.sleep(nanoseconds: 700_000_000)
+                    }
                 }
                 ReaderDiagnostics.event("ImageFailure")
-                return ReaderImageResult(image: nil, note: note + "\n" + (key.urls.first?.absoluteString ?? ""))
+                return ReaderImageResult(image: nil, note: note.isEmpty ? "Не удалось загрузить страницу" : note)
             }
         } catch {
             if Task.isCancelled || error is CancellationError {
@@ -212,10 +256,15 @@ actor MangaImageStore {
         defer { ReaderDiagnostics.end("DiskWarm", span) }
         let key = await ReaderPageCache.key(for: page)
         guard !Task.isCancelled, ReaderPageCache.image(key) == nil else { return }
-        for url in key.urls {
+        let start = ProcessInfo.processInfo.systemUptime
+        let urls = await orderedURLs(key)
+        for url in urls {
             if Task.isCancelled || url.isFileURL { return }
+            let remaining = ReaderImageFetchPolicy.remaining(start: start, now: ProcessInfo.processInfo.systemUptime)
+            guard remaining > 0 else { return }
             do {
-                _ = try await Self.data(for: url, referer: key.referer, priority: .warm)
+                _ = try await Self.boundedData(for: url, referer: key.referer, priority: .warm,
+                                               seconds: min(remaining, ReaderImageFetchPolicy.attemptTimeout))
                 return
             } catch {
                 if Task.isCancelled || error is CancellationError { return }

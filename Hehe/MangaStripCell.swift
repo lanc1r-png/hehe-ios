@@ -80,6 +80,7 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
 
     func configure(page: MangaPage, autoBG: Bool, zoom: Bool, allowsTap: @escaping () -> Bool, onTap: @escaping () -> Void,
                    onZoom: @escaping (CGPoint?) -> Void, onRatio: @escaping (CGFloat) -> Void) {
+        let restart = displaying && self.page != page
         if self.page != page {
             stop()
             self.page = page
@@ -97,10 +98,12 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
             updateColor()
         }
         updateAccessibility()
+        if restart { start() }
     }
 
     func start() {
-        guard !displaying, let page else { return }
+        guard let page else { return }
+        if displaying, picture.image != nil || loadTask != nil || failed { return }
         displaying = true
         if let image = picture.image ?? ReaderPageCache.cachedImage(page) {
             assign(image)
@@ -141,6 +144,7 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         failed = false
         retryButton.isHidden = true
         spinner.startAnimating()
+        layoutStatus(visible: visibleRegion ?? contentView.bounds)
         updateAccessibility()
         loadTask = Task { @MainActor [weak self] in
             let result = await MangaImageStore.shared.result(for: page)
@@ -186,29 +190,33 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        displaying && (allowsTap?() ?? false) && picture.image != nil
+        guard displaying, allowsTap?() == true else { return false }
+        if let view = touch.view, view === retryButton || view.isDescendant(of: retryButton) { return false }
+        return gestureRecognizer !== doubleTap || picture.image != nil
     }
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        displaying && (allowsTap?() ?? false) && picture.image != nil
+        displaying && (allowsTap?() ?? false) && (gestureRecognizer !== doubleTap || picture.image != nil)
     }
 
     @objc private func retry() { if failed { load() } }
-    @objc private func tap() { if picture.image != nil { onTap?() } }
+    @objc private func tap() { onTap?() }
     @objc private func zoom(_ gesture: UITapGestureRecognizer) { if zoomEnabled, picture.image != nil { onZoom?(gesture.location(in: contentView)) } }
 
     private func updateAccessibility() {
         accessibilityLabel = page.map { "Страница \($0.commentPage)" }
         accessibilityValue = failed ? "Не загрузилась" : (picture.image == nil ? "Загрузка" : nil)
-        accessibilityTraits = (failed || picture.image != nil) ? [.button, .image] : [.image]
-        accessibilityHint = failed ? "Повторить загрузку" : (picture.image != nil ? "Показать или скрыть меню" : nil)
-        accessibilityCustomActions = zoomEnabled && picture.image != nil
-            ? [UIAccessibilityCustomAction(name: "Увеличить", target: self, selector: #selector(accessibilityZoom))] : nil
+        accessibilityTraits = [.button, .image]
+        accessibilityHint = failed ? "Повторить загрузку" : "Показать или скрыть меню"
+        var actions: [UIAccessibilityCustomAction] = []
+        if failed { actions.append(UIAccessibilityCustomAction(name: "Меню читалки", target: self, selector: #selector(accessibilityMenu))) }
+        if zoomEnabled && picture.image != nil { actions.append(UIAccessibilityCustomAction(name: "Увеличить", target: self, selector: #selector(accessibilityZoom))) }
+        accessibilityCustomActions = actions
     }
     override func accessibilityActivate() -> Bool {
         if failed { retry(); return true }
-        guard picture.image != nil else { return false }
         tap(); return true
     }
+    @objc private func accessibilityMenu() -> Bool { tap(); return true }
     @objc private func accessibilityZoom() -> Bool {
         guard zoomEnabled, picture.image != nil else { return false }
         onZoom?(nil); return true

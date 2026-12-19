@@ -192,8 +192,28 @@ struct MangaStrip: UIViewRepresentable {
             }
             if pagesChanged || geometryChanged {
                 if pinching { pinching = false; pinchPoint = nil; view?.panGestureRecognizer.isEnabled = true }
-                configureLayout()
-                if pagesChanged { view?.reloadData() }
+                // Preserve visible cells and requests when neighboring chapters change.
+                if pagesChanged, let view, view.window != nil,
+                   view.numberOfItems(inSection: 0) == old.pages.count + 1,
+                   let edits = ReaderStripEdits.between(old: old.keys, new: value.keys),
+                   !edits.removed.isEmpty || !edits.inserted.isEmpty,
+                   zip(old.keys, old.pages).allSatisfy({ pair in
+                       guard let next = value.keys.firstIndex(of: pair.0) else { return true }
+                       return value.pages[next] == pair.1
+                   }) {
+                    UIView.performWithoutAnimation {
+                        view.performBatchUpdates {
+                            self.configureLayout()
+                            view.deleteItems(at: edits.removed.map { IndexPath(item: $0, section: 0) })
+                            view.insertItems(at: edits.inserted.map { IndexPath(item: $0, section: 0) })
+                        } completion: { [weak self] _ in
+                            self?.view?.setNeedsLayout()
+                        }
+                    }
+                } else {
+                    configureLayout()
+                    if pagesChanged { view?.reloadData() }
+                }
             }
             if old.jump != value.jump {
                 pending = .page(value.position)
@@ -341,6 +361,7 @@ struct MangaStrip: UIViewRepresentable {
             // A reconfigured/reused cell must not be stopped by an older callback.
             if let current = collectionView.indexPath(for: cell), current != indexPath { return }
             cell.stop()
+            collectionView.setNeedsLayout()
             ReaderDiagnostics.event("StripCellHidden")
         }
 
@@ -428,6 +449,8 @@ struct MangaStrip: UIViewRepresentable {
                 pendingFocal = nil
             }
             lastViewport = view.bounds.size
+            // Recover visible cells after reuse; start is idempotent and preserves errors.
+            for cell in view.visibleCells { (cell as? MangaStripCell)?.start() }
             updateStatuses()
             report(force: restoring || !announcedView)
             if !announcedView, view.window != nil {

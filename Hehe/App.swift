@@ -13849,7 +13849,7 @@ struct MangaReaderView: View {
     @State private var showComments = false
     /// Комментарии глав подгружаются заранее, чтобы открывались сразу
     @State private var commentsCache = ChapterCommentsCache()
-    @State private var preloadTask: Task<Void, Never>?
+    @State private var prefetchWindow = ReaderPrefetchWindow<MangaPage>()
     // Read thermalState before SwiftUI subscribes to the change notification.
     @State private var resourceBudget = ReaderResourcePolicy.system(memoryWarning: false)
     // A warning stays sticky until this reader is dismissed. No oscillation
@@ -14133,7 +14133,7 @@ struct MangaReaderView: View {
         scroller.applyBudget(next, reduceMotion: reduceMotion)
         if changed { ReaderDiagnostics.event("ReaderResourceBudgetChanged") }
         if changed || restartPreload {
-            preloadTask?.cancel()
+            prefetchWindow.cancel()
             if scenePhase == .active, !loading, loadedChapterID == chapter?.id { preload(from: shown) }
         }
     }
@@ -14216,149 +14216,22 @@ struct MangaReaderView: View {
     /// Фоновая подгрузка. Декодируются (занимают память) только страницы рядом с текущей:
     /// одна назад и три вперёд. Остальные страницы главы лишь скачиваются в дисковый кэш.
     private func preload(from start: Int) {
-        preloadTask?.cancel()
         let list = pages
-        guard scenePhase == .active, !list.isEmpty else { return }
+        guard scenePhase == .active, !list.isEmpty else { prefetchWindow.cancel(); return }
         let first = min(max(start, 0), list.count - 1)
-        let cellular = DownloadManager.shared.expensive
-        let isStrip = vertical
-        let policy = options
-        let budget = resourceBudget
-        preloadTask = Task {
-            let span = ReaderDiagnostics.begin("PreloadWindow")
-            defer { ReaderDiagnostics.end("PreloadWindow", span) }
-            // 1. Текущая страница, затем соседние: готовые картинки в памяти.
-            guard !Task.isCancelled else { return }
-            _ = await MangaImageStore.shared.image(for: list[first])
-            guard !Task.isCancelled else { return }
-            let window = budget.prefetchWindow(current: first, count: list.count,
-                                               requestedDecoded: policy.decodedAhead(strip: isStrip),
-                                               requestedDisk: policy.diskAhead(cellular: cellular, count: list.count),
-                                               backwardWarm: !cellular && policy.prefetch == "extended")
-            let near = window.near
-            if isStrip || budget.level != .normal {
-                for id in near {
-                    guard !Task.isCancelled else { return }
-                    _ = await MangaImageStore.shared.image(for: list[id], priority: .near)
-                }
-            } else {
-                await withTaskGroup(of: Void.self) { group in
-                    for id in near { group.addTask { _ = await MangaImageStore.shared.image(for: list[id], priority: .near) } }
-                }
-            }
-            // 2. Дальше по главе только скачиваем, по три за раз: сначала вперёд, потом назад.
-            //    По мобильной сети — только ~10 страниц вперёд: модем чаще отдыхает, заряд и трафик экономятся.
-            //    Окно сдвигается вместе с чтением, поэтому следующие страницы всё равно успевают подгрузиться.
-            guard !Task.isCancelled else { return }
-            let rest = window.disk
-            var i = 0
-            while i < rest.count {
-                if Task.isCancelled { return }
-                let chunk = Array(rest[i..<min(i + window.batchSize, rest.count)])
-                i += chunk.count
-                await withTaskGroup(of: Void.self) { group in
-                    for id in chunk { group.addTask { await MangaImageStore.shared.warm(list[id]) } }
-                }
-            }
-        }
-    }
-
-    private var pagedView: some View {
-        let plan = spreadPlan
-        let selection = Binding<Int>(get: { plan.slot(for: current) }, set: { current = plan.source(for: $0) })
-        return MangaPager(count: plan.terminal + 1, current: selection, rtl: options.rtl,
-                          mode: ReaderPagerMode(setting: effAnim, reduceMotion: reduceMotion),
-                          reduceMotion: reduceMotion, options: options, onTap: handleTap) { i, onPagingBlocked, onTap in
-            if plan.slots.indices.contains(i) {
-                let images = plan.slots[i].map { pages[$0] }
-                if images.count == 2 {
-                    return AnyView(MangaSpreadView(pages: images, options: options, dim: effAnim == "book" ? 0.9 : 1,
-                                                   autoBG: effAutoBG, onTap: onTap, onPagingBlocked: onPagingBlocked))
-                }
-                return AnyView(MangaPageView(page: images[0], dim: effAnim == "book" ? 0.9 : 1,
-                                             autoBG: effAutoBG, onTap: onTap, options: options,
-                                             onPagingBlocked: onPagingBlocked))
-            }
-            return AnyView(endCard(onTap: onTap))
-        }
-    }
-
-    private func endCard(onTap: @escaping (CGFloat) -> Void, chapterIndex: Int? = nil) -> some View {
-        let endIndex = chapterIndex ?? index
-        return VStack(spacing: 14) {
-            Text(endIndex + 1 < chapters.count ? "Глава закончилась" : "Это последняя глава")
-                .font(.subheadline).foregroundStyle(.white.opacity(0.7))
-            if endIndex + 1 < chapters.count {
-                Button { Haptics.tap(); changeChapter(endIndex + 1) } label: {
-                    Label("Следующая глава", systemImage: "chevron.right.circle.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.pressable)
-            }
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .onTapGesture { onTap(0.5) }
-    }
-
-    private var topBar: some View {
-        GlassGroup(spacing: 10) {
-        HStack(spacing: 10) {
-            Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
-                    .frame(width: 46, height: 46)
-                    .mangaReaderGlass(Circle())
-                    .accessibilityLabel("Закрыть читалку")
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(novel.displayTitle).font(.footnote.bold()).lineLimit(1)
-                if let c = chapter {
-                    Text("Том \(c.volume) · Глава \(c.number)").font(.caption2).opacity(0.7)
-                }
-            }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .mangaReaderGlass(Capsule())
-            HStack(spacing: 0) {
-                Button { pauseForInteraction(); showSettings = true } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .frame(width: 44, height: 46)
-                }
-                .accessibilityLabel("Настройки читалки")
-                Button { pauseForInteraction(); showChapters = true } label: {
-                    Image(systemName: "list.bullet").frame(width: 44, height: 46)
-                }
-                .accessibilityLabel("Список глав")
-            }
-            .padding(.horizontal, 4)
-            .mangaReaderGlass(Capsule())
-        }
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-    }
-
-    private func seek(_ p: Int) {
-        if autoOn { pauseForInteraction() }
-        let n = min(max(p, 0), max(pages.count - 1, 0))
-        if vertical {
-            stripPosition = MangaStripPosition(page: n)
-            current = n
-            scrollPage = n
-            reachedEnd = false
-            jumpTick += 1
-        } else {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { current = n }
-        }
+        let window = resourceBudget.prefetchWindow(current: first, count: list.count,
+                                                 requestedDecoded: options.decodedAhead(strip: vertical),
+                                                 requestedDisk: options.diskAhead(cellular: DownloadManager.shared.expensive, count: list.count),
+                                                 backwardWarm: !DownloadManager.shared.expensive && options.prefetch == "extended")
+        // The visible cell/pager owns the current request. Keep overlapping
+        // speculative subscriptions rather than cancelling the whole queue.
+        prefetchWindow.update(near: window.near.map { list[$0] },
+                              disk: window.disk.map { list[$0] }, batch: window.batchSize,
+                              decode: { page in
+            _ = await MangaImageStore.shared.image(for: page, priority: .near)
+        }, warm: { page in
+            await MangaImageStore.shared.warm(page)
+        })
     }
 
     @ViewBuilder private var commentControl: some View {
@@ -14631,7 +14504,7 @@ struct MangaReaderView: View {
         .onChange(of: shown) { _ in if !vertical { persistPos() } }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
-                preloadTask?.cancel()
+                prefetchWindow.cancel()
                 if autoOn { pauseForInteraction(); chromeHidden = false }
                 persistPos(snapshot: true)
                 ReadPosStore.shared.flush()
@@ -14741,7 +14614,7 @@ struct MangaReaderView: View {
             ReadPosStore.shared.flush()
             UIApplication.shared.isIdleTimerDisabled = false
             MangaOrientationDelegate.apply("auto")
-            preloadTask?.cancel()
+            prefetchWindow.cancel()
             historyTask?.cancel()
             autoOn = false
             scroller.stop()
@@ -14776,7 +14649,7 @@ struct MangaReaderView: View {
         let saved = bookmark.map { ReadPos(c: ch.id, p: $0.position, b: 0, pct: 0, t: 0,
                                             mangaFraction: $0.mangaFraction, mangaSourcePage: $0.mangaSourcePage) }
             ?? chapterPositions[ch.id] ?? ReadPosStore.shared.get(novel.readKey).flatMap { $0.c == ch.id ? $0 : nil }
-        preloadTask?.cancel()
+        prefetchWindow.cancel()
         loading = true
         loadedChapterID = nil
         error = nil
