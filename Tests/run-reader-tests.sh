@@ -24,3 +24,5 @@ swiftc Hehe/ReaderImageFetchPolicy.swift Tests/ReaderImageFetchTests.swift -o "$
 "$temp/reader-image-fetch-tests"
 swiftc Hehe/ReaderBookGeometry.swift Tests/ReaderBookGeometryTests.swift -o "$temp/reader-book-geometry-tests"
 "$temp/reader-book-geometry-tests"
+swiftc Hehe/ReaderCommentSelection.swift Tests/ReaderCommentSelectionTests.swift -o "$temp/reader-comment-tests"
+"$temp/reader-comment-tests"

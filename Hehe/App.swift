@@ -7963,6 +7963,12 @@ final class CommentsViewModel: ObservableObject {
         throw lastError
     }
 
+    /// Page prefetch may populate items before the first chapter-wide request.
+    func loadChapterStartIfNeeded() async {
+        guard page == 1 else { return }
+        await loadMore()
+    }
+
     func loadMore() async {
         guard !isLoading, !finished else { return }
         isLoading = true
@@ -7973,7 +7979,8 @@ final class CommentsViewModel: ObservableObject {
             let fresh = list.filter { !known.contains($0.id) }
             items += fresh
             page += 1
-            if fresh.isEmpty || hasNext == false { finished = true }
+            // A chapter page may overlap prefetched post_page data.
+            if hasNext == false || list.isEmpty || (fresh.isEmpty && (type != "chapter" || hasNext == nil)) { finished = true }
             error = nil
             if items.isEmpty {
                 debug = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery())
@@ -8222,20 +8229,21 @@ struct CommentSortMenu: View {
 struct CommentsList: View {
     @ObservedObject var vm: CommentsViewModel
     var filter: ((CommentItem) -> Bool)? = nil
+    var showsChapterStatus = true
 
     var body: some View {
         LazyVStack(spacing: 10) {
             ForEach(filter.map { vm.sorted.filter($0) } ?? vm.sorted) { c in
                 CommentRow(c: c, vm: vm)
                     .onAppear {
-                        if c.id == vm.items.last?.id { Task { await vm.loadMore() } }
+                        if showsChapterStatus && c.id == vm.items.last?.id { Task { await vm.loadMore() } }
                     }
             }
-            if vm.isLoading { ProgressView().padding() }
-            if let e = vm.error {
+            if showsChapterStatus && vm.isLoading { ProgressView().padding() }
+            if showsChapterStatus, let e = vm.error {
                 Text(e).font(.footnote).foregroundStyle(.red).padding(.top, 30)
             }
-            if vm.items.isEmpty && !vm.isLoading {
+            if showsChapterStatus && vm.items.isEmpty && !vm.isLoading {
                 if vm.error == nil {
                     Text("Комментариев пока нет").foregroundStyle(.secondary).padding(.top, 30)
                 }
@@ -13215,119 +13223,151 @@ struct MangaCommentButton: View {
 }
 
 struct ChapterCommentsView: View {
-    let novel: Anime
     let chapter: NovelChapter
-    let pageNumbers: [Int]
-    @State private var page: Int
-    @State private var wholeChapter = false
+    @State private var selection: ReaderCommentSelection
     @StateObject private var vm: CommentsViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showCompose = false
 
-    init(novel: Anime, chapter: NovelChapter, page: Int, pageNumbers: [Int], vm ready: CommentsViewModel? = nil) {
-        self.novel = novel
+    init(chapter: NovelChapter, context: ReaderCommentContext, vm ready: CommentsViewModel) {
         self.chapter = chapter
-        self.pageNumbers = pageNumbers
-        _page = State(initialValue: max(page, 1))
-        _vm = StateObject(wrappedValue: ready ?? CommentsViewModel(animeID: chapter.id, slug: novel.slugUrl ?? String(novel.id),
-                                                                   postType: "chapter"))
+        _selection = State(initialValue: ReaderCommentSelection(context: context))
+        _vm = StateObject(wrappedValue: ready)
     }
 
-    private var hasPages: Bool { !pageNumbers.isEmpty }
-    private var pageIndex: Int { pageNumbers.firstIndex(of: page) ?? 0 }
-    private var perPage: Bool { !wholeChapter && hasPages }
-    private var onPage: [CommentItem] { vm.items.filter { vm.onPostPage($0, page) } }
-    private var pageLoading: Bool { vm.loadingPages.contains(page) }
+    private var scope: Binding<Bool> {
+        Binding(get: { selection.wholeChapter }, set: { value in
+            selection.setWholeChapter(value)
+            syncPostPage()
+            if value { Task { await vm.loadChapterStartIfNeeded() } }
+            else { loadAround() }
+        })
+    }
 
-    /// Комментарии текущей страницы + соседних заранее, чтобы перелистывание в окне было мгновенным.
+    private func syncPostPage() { vm.postPage = selection.postPage }
+
+    /// Keep the cached chapter VM and warm the selected source and its neighbors.
     private func loadAround() {
-        let p = page
-        Task { await vm.loadPostPage(p) }
+        let sources = selection.prefetchPages
+        guard let current = sources.first else { return }
+        Task { await vm.loadPostPage(current) }
         Task {
-            guard let i = pageNumbers.firstIndex(of: p) else { return }
-            if pageNumbers.indices.contains(i + 1) { await vm.loadPostPage(pageNumbers[i + 1]) }
-            if i > 0 { await vm.loadPostPage(pageNumbers[i - 1]) }
+            for p in sources.dropFirst() { await vm.loadPostPage(p) }
         }
     }
 
-    private func syncPostPage() { vm.postPage = perPage ? page : nil }
+    private func movePage(by offset: Int) {
+        let previous = selection.page
+        selection.move(by: offset)
+        guard previous != selection.page else { return }
+        syncPostPage()
+        loadAround()
+    }
+
+    private var scopePicker: some View {
+        Picker("Область комментариев", selection: scope) {
+            Text("Эта страница").tag(false)
+            Text("Вся глава").tag(true)
+        }
+    }
 
     private var pageBar: some View {
         VStack(spacing: 8) {
-            Picker("", selection: $wholeChapter) {
-                Text("Эта страница").tag(false)
-                Text("Вся глава").tag(true)
+            if dynamicTypeSize.isAccessibilitySize {
+                scopePicker.pickerStyle(.menu).frame(minHeight: 44)
+            } else {
+                scopePicker.pickerStyle(.segmented).controlSize(.large).frame(minHeight: 44)
             }
-            .pickerStyle(.segmented)
-            if !wholeChapter && hasPages {
-                HStack {
-                    Button { if pageIndex > 0 { page = pageNumbers[pageIndex - 1] } } label: { Image(systemName: "chevron.left").frame(minWidth: 44, minHeight: 44) }
-                        .disabled(pageIndex <= 0)
-                        .accessibilityLabel("Предыдущая страница")
-                    Spacer()
-                    Text("Страница \(page) · \(vm.pageCountLabel(page) ?? "—")")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Button { if pageNumbers.indices.contains(pageIndex + 1) { page = pageNumbers[pageIndex + 1] } } label: { Image(systemName: "chevron.right").frame(minWidth: 44, minHeight: 44) }
-                        .disabled(pageIndex + 1 >= pageNumbers.count)
-                        .accessibilityLabel("Следующая страница")
+            // Keep the row mounted in both scopes. Changing scope must not resize
+            // the header or move the scroll view underneath the navigation bar.
+            HStack(spacing: 8) {
+                Button { movePage(by: -1) } label: {
+                    Image(systemName: "chevron.left").frame(minWidth: 44, minHeight: 44)
                 }
+                .disabled(!selection.canGoPrevious)
+                .accessibilityLabel("Предыдущая страница")
+
+                Spacer(minLength: 0)
+                Text(selection.wholeChapter ? "Все страницы" : "Страница \(selection.page) · \(vm.pageCountLabel(selection.page) ?? "—")")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+
+                Button { movePage(by: 1) } label: {
+                    Image(systemName: "chevron.right").frame(minWidth: 44, minHeight: 44)
+                }
+                .disabled(!selection.canGoNext)
+                .accessibilityLabel("Следующая страница")
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
+        .background(Color(uiColor: .systemBackground))
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 pageBar
-                ScrollView {
-                    VStack(spacing: 10) {
-                        if perPage {
-                            let p = page
-                            CommentsList(vm: vm, filter: { vm.onPostPage($0, p) })
-                            if onPage.isEmpty {
-                                if pageLoading {
+                Divider()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            Color.clear.frame(height: 0).id("comments-top").accessibilityHidden(true)
+                            if let p = selection.postPage {
+                                CommentsList(vm: vm, filter: { vm.onPostPage($0, p) }, showsChapterStatus: false)
+                                if vm.loadingPages.contains(p) {
                                     ProgressView().padding(.top, 30)
-                                } else if vm.pageIDs[page] == nil {
-                                    Button("Не удалось загрузить. Повторить") { Task { await vm.loadPostPage(page) } }.padding(.top, 30)
-                                } else {
-                                    Text("К этой странице комментариев нет").foregroundStyle(.secondary).padding(.top, 30)
+                                } else if vm.pageIDs[p] == nil {
+                                    Button("Не удалось загрузить. Повторить") {
+                                        Task { await vm.loadPostPage(p) }
+                                    }
+                                    .frame(minHeight: 44)
+                                    .padding(.top, 30)
+                                } else if !vm.items.contains(where: { vm.onPostPage($0, p) }) {
+                                    Text("К этой странице комментариев нет")
+                                        .foregroundStyle(.secondary).padding(.top, 30)
                                 }
-                            }
-                        } else {
-                            CommentsList(vm: vm)
-                            if !vm.items.isEmpty && !hasPages && !vm.isLoading {
-                                Text("Сайт не передаёт номера страниц у комментариев, поэтому показана вся глава. Поля комментария: \(vm.sampleKeys)")
-                                    .font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                            } else {
+                                CommentsList(vm: vm)
                             }
                         }
+                        .padding(14)
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(14)
+                    .onChange(of: selection.postPage) { _ in
+                        // Only an explicit scope/page change resets this list's scroll.
+                        // Counts, replies, sorting and network updates do not reset it.
+                        withTransaction(Transaction(animation: nil)) { proxy.scrollTo("comments-top", anchor: .top) }
+                    }
                 }
             }
-            .background(AppBackground())
+            .background(Color(uiColor: .systemBackground))
             .navigationTitle("Глава \(chapter.number)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { dismiss() } }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Закрыть") { dismiss() }.frame(minHeight: 44)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        CommentSortMenu(vm: vm)
-                        Button { syncPostPage(); showCompose = true } label: { Image(systemName: "square.and.pencil") }
+                    CommentSortMenu(vm: vm).frame(minWidth: 44, minHeight: 44)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { syncPostPage(); showCompose = true } label: {
+                        Image(systemName: "square.and.pencil").frame(minWidth: 44, minHeight: 44)
                     }
+                    .accessibilityLabel("Новый комментарий")
                 }
             }
             .commentSheets(vm, showCompose: $showCompose)
             .task {
                 syncPostPage()
-                if hasPages { loadAround() }
-                // вся глава: первая порция сразу, остальное — по мере прокрутки списка
-                if vm.items.isEmpty { await vm.loadMore() }
+                loadAround()
+                await vm.loadChapterStartIfNeeded()
             }
-            .onChange(of: page) { _ in syncPostPage(); loadAround() }
-            .onChange(of: wholeChapter) { _ in syncPostPage() }
         }
     }
 }
@@ -13836,8 +13876,7 @@ struct MangaReaderView: View {
     @State private var chapterWindow: [Int: [MangaPage]] = [:]
     @State private var loadEpoch = 0
     @State private var seamlessSession = false
-    @State private var commentsChapterIndex: Int?
-    @State private var commentsPageNumbers: [Int] = []
+    @State private var commentsContext: ReaderCommentContext?
     @State private var loading = true
     @State private var error: String?
     @State private var chromeHidden = false
@@ -13848,9 +13887,7 @@ struct MangaReaderView: View {
     @State private var stripPosition = MangaStripPosition()
     @State private var loadedChapterID: Int?
     @State private var chapterPositions: [Int: ReadPos] = [:]
-    @State private var commentsPage = 1
     @State private var jumpTick = 0
-    @State private var showComments = false
     /// Комментарии глав подгружаются заранее, чтобы открывались сразу
     @State private var commentsCache = ChapterCommentsCache()
     @State private var prefetchWindow = ReaderPrefetchWindow<MangaPage>()
@@ -14155,7 +14192,7 @@ struct MangaReaderView: View {
 
     private var autoMayRun: Bool {
         autoOn && vertical && !loading && loadedChapterID == chapter?.id && !pages.isEmpty &&
-        chromeHidden && !sliding && !showSettings && !showComments && !showChapters &&
+        chromeHidden && !sliding && !showSettings && commentsContext == nil && !showChapters &&
         !showBookmarks && liveTextPage == nil && zoomPage == nil
     }
 
@@ -14694,13 +14731,12 @@ struct MangaReaderView: View {
                 changeChapter(i)
             }
         }
-        .sheet(isPresented: $showComments) {
-            if let i = commentsChapterIndex, chapters.indices.contains(i) {
-                let c = chapters[i]
-                ChapterCommentsView(novel: novel, chapter: c,
-                                    page: commentsPage, pageNumbers: commentsPageNumbers,
+        .sheet(item: $commentsContext) { context in
+            if let c = chapters.first(where: { $0.id == context.chapterID }) {
+                ChapterCommentsView(chapter: c, context: context,
                                     vm: commentsCache.vm(c, novel: novel))
-                    .presentationDetents([.medium, .large])
+                    // One native detent: list gestures cannot switch sheet height.
+                    .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
             }
         }
@@ -14737,14 +14773,14 @@ struct MangaReaderView: View {
 
     /// Only the visible lower control opens comments; freeze the source page while the sheet is open.
     private func openComments(page: Int, chapterID: Int) {
-        guard !chromeHidden, !showComments, !loading, loadedChapterID == chapterID,
-              chapter?.id == chapterID, pages.contains(where: { $0.commentPage == page }) else { return }
+        guard !chromeHidden, commentsContext == nil, !loading, loadedChapterID == chapterID,
+              chapter?.id == chapterID,
+              let context = ReaderCommentContext(chapterID: chapterID,
+                                                  pageNumbers: pages.map(\.commentPage),
+                                                  initialPage: page) else { return }
         pauseForInteraction()
-        commentsChapterIndex = index
-        commentsPageNumbers = pages.map(\.commentPage)
-        commentsPage = page
         Haptics.tap()
-        showComments = true
+        commentsContext = context
     }
 
     private func scheduleHistory(_ ch: NovelChapter) {
