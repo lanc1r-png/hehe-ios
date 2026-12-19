@@ -416,6 +416,9 @@ struct MangaReaderSettings: View {
                 toggle("Двойное касание", "plus.magnifyingglass", .purple, $options.doubleTap)
                 if options.doubleTap {
                     divider()
+                    toggle("Умное увеличение диалогов", "text.bubble", .purple,
+                           Binding(get: { options.smartBubble ?? false }, set: { options.smartBubble = $0 }))
+                    divider()
                     range("Приближение", "magnifyingglass", .purple, $options.doubleTapScale,
                           bounds: 1.5...4, step: 0.1, formatted: String(format: "%.1f×", options.doubleTapScale))
                 }

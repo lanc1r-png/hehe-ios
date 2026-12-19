@@ -11,6 +11,7 @@ struct MangaSpreadView: View {
     let onPagingBlocked: (Bool) -> Void
     var bookSurface = false
     var onBookImageSize: ((Int, CGSize) -> Void)? = nil
+    var onSmartBubble: SmartBubbleHandler? = nil
     @State private var leftBlocked = false
     @State private var rightBlocked = false
     @State private var bookSizes: [Int: CGSize] = [:]
@@ -58,6 +59,6 @@ struct MangaSpreadView: View {
                                      if bookSizes[side] != size { bookSizes[side] = size }
                                      onBookImageSize?(side, size)
                                  }
-                             } : nil)
+                             } : nil, onSmartBubble: onSmartBubble)
     }
 }
