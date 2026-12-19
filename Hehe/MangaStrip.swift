@@ -1,8 +1,49 @@
 import SwiftUI
 import UIKit
 
-/// A single, vertically scrolling collection. Only the visible image cells are hosted;
-/// the existing image store handles bounded decoded-image caching and disk prefetch.
+/// Cached geometry; no flow-layout sizing or sorting on each scroll tick.
+final class MangaStripLayout: UICollectionViewLayout {
+    private var ratios: [CGFloat] = []
+    private var factor: CGFloat = 1
+    private var gap: CGFloat = 0
+    private var dirty = true
+    private(set) var viewport: CGSize = .zero
+    private(set) var geometry = ReaderStripGeometry(ratios: [], viewport: .zero, widthFactor: 1, gap: 0)
+
+    func configure(ratios: [CGFloat], factor: CGFloat, gap: CGFloat) {
+        self.ratios = ratios
+        self.factor = factor
+        self.gap = gap
+        dirty = true
+        invalidateLayout()
+    }
+
+    override func prepare() {
+        super.prepare()
+        guard let size = collectionView?.bounds.size, dirty || size != viewport else { return }
+        let span = ReaderDiagnostics.begin("StripLayoutPrepare")
+        defer { ReaderDiagnostics.end("StripLayoutPrepare", span) }
+        viewport = size
+        geometry = ReaderStripGeometry(ratios: ratios, viewport: size, widthFactor: factor, gap: gap)
+        dirty = false
+    }
+
+    override var collectionViewContentSize: CGSize { geometry.size }
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool { newBounds.size != viewport }
+
+    override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard indexPath.section == 0, geometry.frames.indices.contains(indexPath.item) else { return nil }
+        let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
+        attr.frame = geometry.frames[indexPath.item]
+        return attr
+    }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        geometry.visible(in: rect).compactMap { layoutAttributesForItem(at: IndexPath(item: $0, section: 0)) }
+    }
+}
+
+/// One native vertical scroll view; no horizontal pager or nested image scroll.
 struct MangaStrip: UIViewRepresentable {
     let pages: [MangaPage]
     let position: MangaStripPosition
@@ -16,9 +57,16 @@ struct MangaStrip: UIViewRepresentable {
     let end: AnyView
 
     final class StripView: UICollectionView {
+        var windowChanged: (() -> Void)?
+        var beforeLayout: (() -> Void)?
         var afterLayout: (() -> Void)?
         var snapshot: (() -> MangaStripPosition?)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            windowChanged?()
+        }
         override func layoutSubviews() {
+            beforeLayout?()
             super.layoutSubviews()
             afterLayout?()
         }
@@ -27,11 +75,8 @@ struct MangaStrip: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> StripView {
-        let layout = UICollectionViewFlowLayout()
-        layout.scrollDirection = .vertical
-        layout.minimumLineSpacing = options.gap
-        layout.minimumInteritemSpacing = 0
-        layout.estimatedItemSize = .zero
+        let layout = MangaStripLayout()
+        layout.configure(ratios: pages.map(\.ratio), factor: options.widthFactor, gap: options.gap)
         let view = StripView(frame: .zero, collectionViewLayout: layout)
         view.backgroundColor = .black
         view.contentInsetAdjustmentBehavior = .never
@@ -39,202 +84,260 @@ struct MangaStrip: UIViewRepresentable {
         view.showsHorizontalScrollIndicator = false
         view.alwaysBounceVertical = true
         view.isDirectionalLockEnabled = true
-        view.isPrefetchingEnabled = false
-        view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "page")
+        view.isPrefetchingEnabled = false // the existing reader pipeline owns prefetch priority
+        view.register(MangaStripCell.self, forCellWithReuseIdentifier: "page")
+        view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "end")
         view.dataSource = context.coordinator
         view.delegate = context.coordinator
         context.coordinator.view = view
-        view.afterLayout = { [weak coordinator = context.coordinator] in coordinator?.layoutReady() }
-        view.snapshot = { [weak coordinator = context.coordinator] in coordinator?.snapshot() }
-        DispatchQueue.main.async { [weak view] in
-            if let view, view.window != nil { context.coordinator.parent.onScrollView(view) }
-        }
+        view.windowChanged = { [weak c = context.coordinator] in c?.windowChanged() }
+        view.beforeLayout = { [weak c = context.coordinator] in c?.beforeLayout() }
+        view.afterLayout = { [weak c = context.coordinator] in c?.layoutReady() }
+        view.snapshot = { [weak c = context.coordinator] in c?.snapshot() }
         return view
     }
 
-    func updateUIView(_ view: StripView, context: Context) {
-        let c = context.coordinator
-        let old = c.parent
-        let geometryChanged = old.options.widthFactor != options.widthFactor || old.options.gap != options.gap
-        let before = geometryChanged ? c.snapshot() : nil
-        c.parent = self
-        if geometryChanged {
-            c.pending = before ?? position
-            c.invalidateReport()
-            (view.collectionViewLayout as? UICollectionViewFlowLayout)?.minimumLineSpacing = options.gap
-            view.collectionViewLayout.invalidateLayout()
-            view.setNeedsLayout()
-        }
-        if old.jump != jump { c.pending = position; c.invalidateReport(); view.setNeedsLayout() }
-        if old.autoBG != autoBG || old.options.doubleTap != options.doubleTap {
-            for path in view.indexPathsForVisibleItems {
-                if let cell = view.cellForItem(at: path) { c.configure(cell, path: path) }
-            }
-        }
-    }
+    func updateUIView(_ view: StripView, context: Context) { context.coordinator.update(self) }
 
     static func dismantleUIView(_ view: StripView, coordinator: Coordinator) {
+        coordinator.stop()
+        view.windowChanged = nil
+        view.beforeLayout = nil
         view.afterLayout = nil
         view.snapshot = nil
         view.delegate = nil
         view.dataSource = nil
     }
 
-    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
         var parent: MangaStrip
         weak var view: StripView?
-        var pending: MangaStripPosition?
-        private var ratios: [Int: CGFloat] = [:]
-        private var width: CGFloat = 0
-        private var height: CGFloat = 0
+        private var pending: ReaderStripGeometry.Anchor?
+        private var ratios: [CGFloat]
+        private var learned: [Int: CGFloat] = [:]
+        private var ratioScheduled = false
+        private var mounted = true
         private var busy = false
+        private var lastAnchor: ReaderStripGeometry.Anchor
         private var lastPosition: MangaStripPosition
         private var lastReport: CFTimeInterval = 0
         private var reportGeneration = 0
         private var lastEnd = false
+        private var queuedReport: (MangaStripPosition, Bool, Int)?
+        private var deliveryScheduled = false
+        private var announcedView = false
+        private var lastViewport: CGSize = .zero
+        private var layout: MangaStripLayout? { view?.collectionViewLayout as? MangaStripLayout }
 
         init(_ parent: MangaStrip) {
             self.parent = parent
-            pending = parent.position
+            ratios = parent.pages.map(\.ratio)
+            pending = .page(parent.position)
+            lastAnchor = .page(parent.position)
             lastPosition = parent.position
         }
 
-        func invalidateReport() { reportGeneration += 1 }
+        func update(_ value: MangaStrip) {
+            let old = parent
+            let geometryChanged = old.options.widthFactor != value.options.widthFactor || old.options.gap != value.options.gap
+            let pagesChanged = old.pages != value.pages
+            if geometryChanged || pagesChanged {
+                pending = currentAnchor()
+                invalidateReport()
+            }
+            parent = value
+            if pagesChanged {
+                // A new collection normally receives a new SwiftUI identity;
+                // also handle in-place replacement safely.
+                ratios = value.pages.map(\.ratio)
+                learned.removeAll()
+                view?.reloadData()
+                pending = .page(value.position)
+            }
+            if geometryChanged || pagesChanged { configureLayout() }
+            if old.jump != value.jump {
+                pending = .page(value.position)
+                invalidateReport()
+                view?.setNeedsLayout()
+            }
+            if old.autoBG != value.autoBG || old.options.doubleTap != value.options.doubleTap {
+                for cell in view?.visibleCells ?? [] {
+                    if let cell = cell as? MangaStripCell, let path = view?.indexPath(for: cell) {
+                        configure(cell, path: path)
+                    }
+                }
+            }
+        }
+
+        private func invalidateReport() {
+            reportGeneration += 1
+            queuedReport = nil
+        }
+
+        func stop() {
+            mounted = false
+            invalidateReport()
+            for cell in view?.visibleCells ?? [] { (cell as? MangaStripCell)?.stop() }
+            learned.removeAll()
+            view = nil
+        }
+
+        private func configureLayout() {
+            layout?.configure(ratios: ratios, factor: parent.options.widthFactor, gap: parent.options.gap)
+            view?.setNeedsLayout()
+        }
 
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
             parent.pages.count + 1
         }
 
         func collectionView(_ collectionView: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
-            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "page", for: path)
+            guard parent.pages.indices.contains(path.item) else {
+                let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "end", for: path)
+                cell.backgroundColor = .black
+                cell.contentConfiguration = UIHostingConfiguration { self.parent.end }.margins(.all, 0)
+                return cell
+            }
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "page", for: path) as! MangaStripCell
             configure(cell, path: path)
             return cell
         }
 
-        func configure(_ cell: UICollectionViewCell, path: IndexPath) {
-            cell.backgroundColor = .black
-            cell.clipsToBounds = true
-            cell.contentConfiguration = UIHostingConfiguration {
-                if self.parent.pages.indices.contains(path.item) {
-                    let page = self.parent.pages[path.item]
-                    MangaPageView(page: page, vertical: true, autoBG: self.parent.autoBG, onTap: { [weak self] x in
-                        self?.parent.onTap(x)
-                    }, onRatio: { [weak self] ratio in self?.learnRatio(page.id, ratio) },
-                                  options: self.parent.options, onZoom: { [weak self] in self?.parent.onZoom(page) })
-                        .id(page.id)
-                        .accessibilityLabel("Страница \(page.commentPage)")
-                } else {
-                    self.parent.end
-                }
-            }.margins(.all, 0)
-        }
-
-        func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
-                            sizeForItemAt path: IndexPath) -> CGSize {
-            let full = max(collectionView.bounds.width, 1)
-            let w = max(1, floor(full * parent.options.widthFactor))
-            guard parent.pages.indices.contains(path.item) else { return CGSize(width: w, height: max(360, collectionView.bounds.height)) }
+        private func configure(_ cell: MangaStripCell, path: IndexPath) {
+            guard parent.pages.indices.contains(path.item) else { return }
             let page = parent.pages[path.item]
-            let ratio = ratios[page.id] ?? (page.ratio > 0 ? page.ratio : 1.5)
-            return CGSize(width: w, height: max(1, w * ratio))
+            cell.configure(page: page, autoBG: parent.autoBG, zoom: parent.options.doubleTap,
+                           onTap: { [weak self] in self?.parent.onTap(0.5) },
+                           onZoom: { [weak self] in self?.parent.onZoom(page) },
+                           onRatio: { [weak self] ratio in self?.learnRatio(path.item, page: page, ratio: ratio) })
         }
 
-        func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
-                            insetForSectionAt section: Int) -> UIEdgeInsets {
-            let full = max(collectionView.bounds.width, 1)
-            let w = max(1, floor(full * parent.options.widthFactor))
-            let side = (full - w) / 2
-            return UIEdgeInsets(top: 0, left: side, bottom: 0, right: side)
+        func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+            (cell as? MangaStripCell)?.start()
+            updateStatus(cell)
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+            guard let cell = cell as? MangaStripCell else { return }
+            // A reconfigured/reused cell must not be stopped by an older callback.
+            if let current = collectionView.indexPath(for: cell), current != indexPath { return }
+            cell.stop()
+            ReaderDiagnostics.event("StripCellHidden")
+        }
+
+        private func updateStatus(_ cell: UICollectionViewCell) {
+            guard let view, let page = cell as? MangaStripCell else { return }
+            page.layoutStatus(visible: page.contentView.convert(view.bounds, from: view))
+        }
+
+        private func updateStatuses() {
+            for cell in view?.visibleCells ?? [] { updateStatus(cell) }
+        }
+
+        private func currentAnchor() -> ReaderStripGeometry.Anchor {
+            guard let view, let layout, layout.viewport.width > 1, !parent.pages.isEmpty else { return pending ?? lastAnchor }
+            if lastViewport != view.bounds.size { return pending ?? lastAnchor }
+            return pending ?? layout.geometry.anchor(at: view.contentOffset.y)
         }
 
         func snapshot() -> MangaStripPosition? {
-            pending ?? measure() ?? lastPosition
+            guard !parent.pages.isEmpty else { return nil }
+            switch currentAnchor() {
+            case .page(let pos): return pos
+            case .end: return .init(page: parent.pages.count - 1, fraction: 1)
+            }
         }
 
-        /// Preserve the image-relative anchor even if a page initially had no dimensions.
-        private func learnRatio(_ id: Int, _ ratio: CGFloat) {
-            guard ratio.isFinite, ratio > 0, parent.pages.indices.contains(id),
-                  parent.pages[id].ratio <= 0, ratios[id] == nil else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let view = self.view, self.ratios[id] == nil else { return }
-                let anchor = self.pending ?? self.measure() ?? self.lastPosition
-                self.ratios[id] = ratio
-                self.pending = anchor
-                self.invalidateReport()
-                view.collectionViewLayout.invalidateLayout()
-                view.setNeedsLayout()
-            }
+        private func learnRatio(_ index: Int, page: MangaPage, ratio: CGFloat) {
+            guard mounted, parent.pages.indices.contains(index), parent.pages[index] == page,
+                  ReaderStripGeometry.shouldLearn(old: learned[index] ?? ratios[index], new: ratio) else { return }
+            learned[index] = ratio
+            guard !ratioScheduled else { return }
+            ratioScheduled = true
+            DispatchQueue.main.async { [weak self] in self?.applyRatios() }
+        }
+
+        private func applyRatios() {
+            ratioScheduled = false
+            guard mounted, !learned.isEmpty else { return }
+            pending = currentAnchor()
+            invalidateReport()
+            for (index, ratio) in learned where ratios.indices.contains(index) { ratios[index] = ratio }
+            learned.removeAll()
+            configureLayout()
+            ReaderDiagnostics.event("StripRatiosApplied")
+        }
+
+        func windowChanged() {
+            if view?.window == nil { announcedView = false }
+            else { view?.setNeedsLayout() }
+        }
+
+        func beforeLayout() {
+            guard mounted, !busy, let view, lastViewport.width > 1,
+                  lastViewport != view.bounds.size, pending == nil else { return }
+            // The previous completed geometry still defines the source anchor.
+            pending = lastAnchor
+            invalidateReport()
         }
 
         func layoutReady() {
-            guard let view, view.bounds.width > 1, view.bounds.height > 1, !busy else { return }
+            guard mounted, !busy, let view, let layout, layout.viewport == view.bounds.size,
+                  view.bounds.width > 1, view.bounds.height > 1 else { return }
             busy = true
             defer { busy = false }
-            if width != view.bounds.width || height != view.bounds.height {
-                if width > 0, pending == nil { pending = lastPosition }
-                width = view.bounds.width
-                height = view.bounds.height
-                view.collectionViewLayout.invalidateLayout()
-                view.layoutIfNeeded()
-            }
             let restoring = pending != nil
-            if let target = pending, !parent.pages.isEmpty {
-                let page = min(max(target.page, 0), parent.pages.count - 1)
-                guard let frame = view.layoutAttributesForItem(at: IndexPath(item: page, section: 0))?.frame else { return }
-                let y = target.offset(start: frame.minY, height: frame.height)
-                let maxY = max(0, view.contentSize.height - view.bounds.height)
-                view.setContentOffset(CGPoint(x: 0, y: min(max(y, 0), maxY)), animated: false)
+            if let anchor = pending, !parent.pages.isEmpty {
+                let y = layout.geometry.offset(for: anchor, viewportHeight: view.bounds.height)
+                if abs(view.contentOffset.y - y) > 0.25 || abs(view.contentOffset.x) > 0.25 {
+                    view.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+                }
                 pending = nil
             }
+            lastViewport = view.bounds.size
+            updateStatuses()
             report(force: restoring)
-            if restoring {
+            if !announcedView, view.window != nil {
+                announcedView = true
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, let view = self.view, view.window != nil else { return }
+                    guard let self, self.mounted, let view = self.view, view.window != nil else { return }
                     self.parent.onScrollView(view)
                 }
             }
         }
 
-        private func measure() -> MangaStripPosition? {
-            guard let view, !parent.pages.isEmpty else { return nil }
-            let y = max(0, view.contentOffset.y)
-            let rect = CGRect(x: 0, y: y, width: view.bounds.width, height: view.bounds.height)
-            let paths = (view.collectionViewLayout.layoutAttributesForElements(in: rect) ?? []).map(\.indexPath).sorted { $0.item < $1.item }
-            for path in paths where parent.pages.indices.contains(path.item) {
-                guard let frame = view.layoutAttributesForItem(at: path)?.frame, frame.maxY > y else { continue }
-                return MangaStripPosition.measure(page: path.item, offset: y, start: frame.minY, height: frame.height)
-            }
-            if paths.contains(where: { $0.item == parent.pages.count }) {
-                return MangaStripPosition(page: parent.pages.count - 1, fraction: 1)
-            }
-            return nil
-        }
-
         private func report(force: Bool) {
-            guard pending == nil, let view, width == view.bounds.width, let pos = measure() else { return }
+            guard mounted, pending == nil, !parent.pages.isEmpty, let view, let layout,
+                  layout.viewport == view.bounds.size, lastViewport == view.bounds.size else { return }
+            let anchor = layout.geometry.anchor(at: view.contentOffset.y)
+            lastAnchor = anchor
+            let pos = layout.geometry.position(anchor)
             let end = view.contentOffset.y >= max(0, view.contentSize.height - view.bounds.height) - 2
             let now = CACurrentMediaTime()
-            // Coalesce updates while gliding, but always report source-page changes and final stops.
             guard force || pos.page != lastPosition.page || end != lastEnd ||
                     (now - lastReport >= 0.15 && pos != lastPosition) else { return }
-            lastPosition = pos
-            lastEnd = end
-            lastReport = now
-            let generation = reportGeneration
+            lastPosition = pos; lastEnd = end; lastReport = now
+            queuedReport = (pos, end, reportGeneration)
+            guard !deliveryScheduled else { return }
+            deliveryScheduled = true
             DispatchQueue.main.async { [weak self] in
-                guard let self, generation == self.reportGeneration, self.view?.window != nil else { return }
-                self.parent.onPosition(pos, end)
-                if let view = self.view { self.parent.onScrollView(view) }
+                guard let self else { return }
+                self.deliveryScheduled = false
+                guard let (position, end, generation) = self.queuedReport else { return }
+                self.queuedReport = nil
+                guard self.mounted, generation == self.reportGeneration, self.view?.window != nil else { return }
+                self.parent.onPosition(position, end)
             }
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            if !busy { report(force: false) }
+            if !busy { updateStatuses(); report(force: false) }
         }
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate: Bool) {
             if !willDecelerate { report(force: true) }
         }
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { report(force: true) }
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { report(force: true) }
     }
 }
 

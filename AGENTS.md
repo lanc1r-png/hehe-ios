@@ -72,3 +72,7 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - Tests/ReaderPagerStateTests.swift и общий runner, дополнительные signposts, план и QA обновлены. Локально Xcode/swiftc отсутствуют; CI и ручная приёмка ожидаются. Изменения вида: curl на весь viewport; Reduce Motion отключает curl. Не заявлять выигрыша FPS без измерений. Этап 04 только после согласования.
 
 - 2026-12-19: CI [50413843829](https://github.com/lanc1r-png/hehe-ios/actions/runs/50413843829) для кодового коммита `1bc2eb1009dd3b398e16f410f8863b5557070c7e` — success: все три набора Swift-тестов, XcodeGen, Release iphoneos, упаковка и upload IPA. Ручная приёмка, реальный hitch rate и peak RAM на iPhone не подтверждены. Этап 04 не начат.
+
+## Reader Engine 2.0 — 2026-12-19, этап 04
+- База 780b40f, design/accessibility-final / PR #23. MangaStripCell.swift (UIImageView, lifecycle, отмена/поколения, видимый retry/status, VoiceOver), MangaStrip.swift (native layout, сохранение якоря, пакет ratio, coalesced callbacks), ReaderStripGeometry.swift (чистая геометрия и бинарный поиск). Terminal card остаётся SwiftUI; App.swift, MangaPager, кэш, форматы и сеть не изменены.
+- Tests/ReaderStripGeometryTests.swift и общий runner, signposts, план и QA обновлены. Локально bash -n успешен, swiftc/Xcode нет. CI, реальные жесты, крупные текстуры, RAM и FPS ещё требуют проверки. Не изменена политика декодирования; tile rendering не вводили. Этап 05 только после согласования.
