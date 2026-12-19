@@ -14607,7 +14607,7 @@ struct MangaReaderView: View {
             if let e = error {
                 VStack(spacing: 10) {
                     Text(e).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
-                    Button("Повторить") { Task { await load() } }
+                    Button("Повторить") { loadEpoch += 1 }
                 }
                 .padding(24)
             }
@@ -14769,6 +14769,7 @@ struct MangaReaderView: View {
 
     private func load() async {
         guard let ch = chapter else { return }
+        let token = ReaderChapterLoadToken(epoch: loadEpoch, chapterID: ch.id)
         let span = ReaderDiagnostics.begin("ChapterLoad")
         defer { ReaderDiagnostics.end("ChapterLoad", span) }
         let bookmark = pendingBookmark?.chapterID == ch.id ? pendingBookmark : nil
@@ -14797,7 +14798,7 @@ struct MangaReaderView: View {
             if let local = MangaService.localPages(novel: novel.id, chapter: ch.id) { result = local }
             else if let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id) }
             else { throw APIError.badURL }
-            if Task.isCancelled || chapter?.id != ch.id { return }
+            guard !Task.isCancelled, token.matches(epoch: loadEpoch, chapterID: chapter?.id) else { return }
             pages = result
             if result.isEmpty {
                 error = "У главы нет страниц или она недоступна."
@@ -14814,9 +14815,10 @@ struct MangaReaderView: View {
                 preload(from: current)
             }
         } catch {
-            if Task.isCancelled { return }
+            guard !Task.isCancelled, token.matches(epoch: loadEpoch, chapterID: chapter?.id) else { return }
             self.error = error.localizedDescription
         }
+        guard !Task.isCancelled, token.matches(epoch: loadEpoch, chapterID: chapter?.id) else { return }
         loading = false
         persistPos()
     }

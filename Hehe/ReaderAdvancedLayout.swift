@@ -70,3 +70,15 @@ enum ReaderChapterWindow {
         }
     }
 }
+
+
+// A retry of the same chapter is also a new request. An async completion
+// may only update the reader if both the source and generation still match.
+struct ReaderChapterLoadToken: Equatable {
+    let epoch: Int
+    let chapterID: Int
+
+    func matches(epoch: Int, chapterID: Int?) -> Bool {
+        self.epoch == epoch && self.chapterID == chapterID
+    }
+}
