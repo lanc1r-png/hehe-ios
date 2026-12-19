@@ -14333,6 +14333,11 @@ struct MangaReaderView: View {
             return physical.map { page in
                 ReaderPageCache.cachedImage(page)?.size ?? (options.fit == "original" ? .zero : CGSize(width: page.width, height: page.height))
             }
+        }, bookBackImages: { i in
+            guard plan.slots.indices.contains(i) else { return [] }
+            let images = plan.slots[i].map { pages[$0] }
+            let physical = options.rtl ? Array(images.reversed()) : images
+            return physical.map { ReaderPageCache.cachedImage($0) }
         }) { i, onPagingBlocked, onTap, reportBookSize in
             if plan.slots.indices.contains(i) {
                 let images = plan.slots[i].map { pages[$0] }

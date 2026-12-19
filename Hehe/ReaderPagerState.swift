@@ -71,3 +71,22 @@ struct ReaderPagerState {
         return travel >= 60 || (travel >= 18 && velocity * sign >= 450)
     }
 }
+
+/// Physical faces alternate in UIKit's forward order. Logical progress and
+/// bookmarks refer exclusively to fronts, including the terminal card.
+enum ReaderBookFace: Equatable {
+    case front(Int)
+    case back(Int)
+
+    func neighbor(forward: Bool, rtl: Bool, count: Int) -> Self? {
+        switch self {
+        case .front(let index):
+            guard let other = ReaderPagerState.neighbor(of: index, forward: forward, rtl: rtl, count: count) else { return nil }
+            return .back(forward ? index : other)
+        case .back(let index):
+            guard (0..<count).contains(index) else { return nil }
+            if !forward { return .front(index) }
+            return ReaderPagerState.neighbor(of: index, forward: true, rtl: rtl, count: count).map { .front($0) }
+        }
+    }
+}

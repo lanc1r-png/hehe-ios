@@ -26,6 +26,27 @@ struct ReaderPagerStateTests {
         precondition(ReaderPagerMode(setting: "unknown", reduceMotion: false) == .slide)
         precondition(ReaderPagerMode(setting: "book", reduceMotion: true) == .fade)
 
+        // Every logical pair must be separated by one physical reverse face,
+        // with no phantom page past either boundary (including the end card).
+        for rtl in [false, true] {
+            for count in 1...8 {
+                for index in 0..<count {
+                    let front = ReaderBookFace.front(index)
+                    for forward in [false, true] {
+                        let next = ReaderPagerState.neighbor(of: index, forward: forward, rtl: rtl, count: count)
+                        let rear = front.neighbor(forward: forward, rtl: rtl, count: count)
+                        if let next {
+                            precondition(rear == .back(forward ? index : next))
+                            precondition(rear?.neighbor(forward: forward, rtl: rtl, count: count) == .front(next))
+                            precondition(rear?.neighbor(forward: !forward, rtl: rtl, count: count) == front)
+                        } else {
+                            precondition(rear == nil)
+                        }
+                    }
+                }
+            }
+        }
+
         var s = ReaderPagerState(shown: 3)
         precondition(s.beginInteractive())
         precondition(!s.beginProgrammatic(target: 4))
