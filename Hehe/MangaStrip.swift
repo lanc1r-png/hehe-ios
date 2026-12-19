@@ -296,7 +296,7 @@ struct MangaStrip: UIViewRepresentable {
             }
             lastViewport = view.bounds.size
             updateStatuses()
-            report(force: restoring)
+            report(force: restoring || !announcedView)
             if !announcedView, view.window != nil {
                 announcedView = true
                 DispatchQueue.main.async { [weak self] in

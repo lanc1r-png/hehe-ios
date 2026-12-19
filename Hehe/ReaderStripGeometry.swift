@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Layout is computed in source order, once per geometry change. A binary search
 /// identifies the visible range even for a chapter with thousands of pages.
