@@ -1,7 +1,7 @@
 # Yume Reader Engine 2.1 — постоянный план
 Дата: 2026-12-19. Ветка design/accessibility-final, PR #23 (draft).
 База: f6a22eaf99ffc7dcaee6f87fff0e7f16fbea053e (код 2a09ec377917fd14f534a90b96de4d9409c4d304, CI 50435753789 success).
-Сравнение: 3b615d2 и 285129fc31906ec4deb745613db2701216267b6d до 2.0. Этапы 01–05 реализованы; текущая задача — финальная интеграция 06.
+Сравнение: 3b615d2 и 285129fc31906ec4deb745613db2701216267b6d до 2.0. Этапы 01–06 реализованы, CI success; аппаратная приёмка ожидается.
 
 ## Этапы
 | № | Содержание | Критерий приёмки | Статус |
@@ -11,7 +11,7 @@
 | 03 | Комментарии | Системный sheet без скачков текста/высоты, закрытие без сдвига, нижняя кнопка, post_page, все комментарии/сортировка/ответы/реакции | Реализован, CI success; iPhone pending |
 | 04 | Liquid Glass | Нативный нейтральный материал, контраст, темы, акценты, Reduce Transparency | Реализован, CI success; iPhone pending |
 | 05 | Оригинальный редизайн настроек | Плитки режимов/анимаций, карточки, системные контролы, все параметры, global/title, accessibility | Реализован, CI success; iPhone pending |
-| 06 | Интеграция и приёмка | CI, регрессионные тесты, аппаратная матрица/замеры и команда сборки | Интеграция реализована, CI pending; iPhone pending |
+| 06 | Интеграция и приёмка | CI, регрессионные тесты, аппаратная матрица/замеры и команда сборки | Интеграция реализована, CI success; iPhone pending |
 
 ## Контракт
 Сохранить iOS 16+, SwiftUI/UIKit, собственные решения Yume, все три анимации, LTR/RTL, обрезку, зум/двойной тап, tap-зоны, ориентацию, запрет сна, ширину/зазоры, immersive, прогресс, предзагрузку, Live Text, закладки, бесшовность, развороты, автоход, историю, бэкап, скачанное, sourcePage/post_page, индивидуальные и глобальные настройки, динамическую ресурсную политику. HentaiLib 404 снята владельцем (разлогин); API/авторизацию не менять. Никаких новых зависимостей. Не объединять PR; один этап за раз, в пределах текущей задачи. Реализовано не означает принято на устройстве.
@@ -84,3 +84,5 @@
 - Единая ReaderSettingsPresentation.automaticStrip для режима reader и отображения settings: auto остаётся лентой при активной бесшовной сессии даже в короткой соседней главе, явный pages/scroll имеет прежний приоритет. Никаких изменений persisted keys, форматов, качества изображений, загрузчика, Glass, анимаций, SDK min iOS 16 или зависимостей.
 - Добавлен ReaderEngine21IntegrationTests, 14-й набор: 2304 комбинации auto/pages/scroll, detected/seamless/session/scope, RTL, анимация, Reduce Motion, spreads, Reduce Transparency; в каждом случае четыре ресурсных профиля. Проверяются sparse source restore, rebase и incremental edits, local-first URL ordering, HTTP budget, pager cancel, curl bounds/freeze, контекст post_page, generation invalidation, chrome policy и неизменность options. Это deterministic Swift, не network/UI tests.
 - Все 13 предыдущих наборов сохранены. Bash syntax локально; Swift/Xcode и физический iPhone недоступны. CI и аппаратная приёмка отдельно. Не считать пройденными реальную сеть, 60/120 Гц, Instruments, батарею, UI, VoiceOver и iOS 16 runtime без измерений. HentaiLib API/auth не изменялись. PR не объединять.
+
+- 2026-12-19: итоговый CI [50502514923](https://github.com/lanc1r-png/hehe-ios/actions/runs/50502514923) для `29909f4dc4b3e9da0b53e1521f428cbe5700531c` — success: все 14 Swift-наборов (включая 4032 прежних и 2304 новых cross-stage cases), XcodeGen, Release iphoneos, упаковка и upload IPA (Hehe-unsigned-ipa, artifact 17315348649). Локально bash -n runner success, Swift/Xcode нет. Все шесть этапов реализации завершены; аппаратная приёмка, сеть, UI/VoiceOver/Dynamic Type, iOS 16 runtime, 60/120 Гц и Instruments не проверены. Кандидат на установку, не окончательно принятая сборка. PR #23 draft, не объединять. Следующий шаг — установить IPA и выполнить READER_DEVICE_CHECKLIST.md.
