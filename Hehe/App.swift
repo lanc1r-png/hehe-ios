@@ -13714,6 +13714,8 @@ final class AutoScroller {
         didSet {
             if scrollView !== oldValue {
                 clock.reset()
+                readiness.reset()
+                updateFrameRange()
                 pos = scrollView?.contentOffset.y ?? 0
             }
         }
@@ -13726,6 +13728,27 @@ final class AutoScroller {
     var onNote: (ReaderAutoScrollClock.Note) -> Void = { _ in }
     private var note: ReaderAutoScrollClock.Note = .none
     private var clock = ReaderAutoScrollClock()
+    private var readiness = ReaderReadinessSampler()
+    private var budget = ReaderResourcePolicy.normal
+    private var reduceMotion = false
+
+    func applyBudget(_ value: ReaderResourcePolicy, reduceMotion: Bool) {
+        budget = value
+        self.reduceMotion = reduceMotion
+        readiness.reset()
+        updateFrameRange()
+    }
+
+    func invalidateReadiness() { readiness.reset() }
+
+    private func updateFrameRange() {
+        guard let link else { return }
+        let screen = scrollView?.window?.screen ?? UIScreen.main
+        let rate = budget.frames(displayMaximum: screen.maximumFramesPerSecond, reduceMotion: reduceMotion)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: Float(rate.minimum),
+                                                        maximum: Float(rate.maximum),
+                                                        preferred: Float(rate.preferred))
+    }
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
     private var pos: CGFloat = 0
@@ -13733,19 +13756,21 @@ final class AutoScroller {
     func start() {
         guard link == nil else { return }
         clock.reset()
+        readiness.reset()
         last = 0
         pos = scrollView?.contentOffset.y ?? 0
         publish(.none)
         let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-        l.add(to: .main, forMode: .common)
         link = l
+        updateFrameRange()
+        l.add(to: .main, forMode: .common)
     }
 
     func stop() {
         link?.invalidate()
         link = nil
         clock.reset()
+        readiness.reset()
         last = 0
         publish(.none)
     }
@@ -13774,7 +13799,11 @@ final class AutoScroller {
         if !canRun() { gate = .suspended }
         else if sv?.window == nil { gate = .detached }
         else if let sv, sv.isTracking || sv.isDragging || sv.isDecelerating { gate = .manual }
-        else { gate = imagesReady() ? .ready : .waitingForImage }
+        else {
+            let probe = imagesReady
+            gate = readiness.value(at: now, probe: probe) ? .ready : .waitingForImage
+        }
+        if gate == .suspended || gate == .detached || gate == .manual { readiness.reset() }
 
         let maxY = sv.map { max(0, $0.contentSize.height - $0.bounds.height + $0.adjustedContentInset.bottom) } ?? 0
         let atEnd = maxY > 0 && (sv?.contentOffset.y ?? 0) >= maxY - 1
@@ -13821,6 +13850,10 @@ struct MangaReaderView: View {
     /// Комментарии глав подгружаются заранее, чтобы открывались сразу
     @State private var commentsCache = ChapterCommentsCache()
     @State private var preloadTask: Task<Void, Never>?
+    @State private var resourceBudget = ReaderResourcePolicy.normal
+    // A warning stays sticky until this reader is dismissed. No oscillation
+    // or immediate refill after a memory eviction.
+    @State private var memoryConstrained = false
     @State private var titleMode: String
     @State private var prefs: MangaTitlePrefs
     @State private var showSettings = false
@@ -13971,17 +14004,17 @@ struct MangaReaderView: View {
     }
 
     private var neighborRequestKey: String {
-        "\(loadEpoch)-\(loadedChapterID ?? -1)-\(index)-\(vertical)-\(options.seamlessEnabled)-\(loading)"
+        "\(loadEpoch)-\(loadedChapterID ?? -1)-\(index)-\(vertical)-\(options.seamlessEnabled)-\(loading)-\(scenePhase == .active)"
     }
 
     private func prepareNeighbors() async {
-        guard options.seamlessEnabled, vertical, !loading,
+        guard scenePhase == .active, options.seamlessEnabled, vertical, !loading,
               loadedChapterID == chapter?.id, !pages.isEmpty else { return }
         let origin = index
         let epoch = loadEpoch
         chapterWindow[origin] = pages
         for i in [origin + 1, origin - 1] where chapters.indices.contains(i) {
-            if Task.isCancelled || index != origin || loadEpoch != epoch { return }
+            if Task.isCancelled || scenePhase != .active || index != origin || loadEpoch != epoch { return }
             if chapterWindow[i] != nil { continue }
             do {
                 let ch = chapters[i]
@@ -13989,7 +14022,7 @@ struct MangaReaderView: View {
                 if let local = MangaService.localPages(novel: novel.id, chapter: ch.id) { result = local }
                 else if let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id) }
                 else { continue }
-                guard !Task.isCancelled, index == origin, loadEpoch == epoch, options.seamlessEnabled else { return }
+                guard !Task.isCancelled, scenePhase == .active, index == origin, loadEpoch == epoch, options.seamlessEnabled else { return }
                 if !result.isEmpty { chapterWindow[i] = result }
             } catch {
                 // A failed neighbor never hides the chapter being read; the
@@ -14091,10 +14124,23 @@ struct MangaReaderView: View {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { current = plan.source(for: n) }
     }
 
+    private func refreshResources(restartPreload: Bool = false) {
+        let next = ReaderResourcePolicy.system(memoryWarning: memoryConstrained)
+        let changed = next != resourceBudget
+        resourceBudget = next
+        ReaderPageCache.apply(next)
+        scroller.applyBudget(next, reduceMotion: reduceMotion)
+        if changed { ReaderDiagnostics.event("ReaderResourceBudgetChanged") }
+        if changed || restartPreload {
+            preloadTask?.cancel()
+            if scenePhase == .active, !loading, loadedChapterID == chapter?.id { preload(from: shown) }
+        }
+    }
+
     private func pagesReady() -> Bool {
         guard !pages.isEmpty else { return false }
         let lo = min(max(scrollPage, 0), pages.count - 1)
-        let hi = min(lo + (options.prefetch == "off" ? 0 : 1), pages.count - 1)
+        let hi = min(lo + (resourceBudget.decodedAhead(requested: options.decodedAhead(strip: true)) > 0 ? 1 : 0), pages.count - 1)
         for k in lo...hi {
             let p = pages[k]
             if !ReaderPageCache.contains(p) { return false }
@@ -14171,24 +14217,26 @@ struct MangaReaderView: View {
     private func preload(from start: Int) {
         preloadTask?.cancel()
         let list = pages
-        guard !list.isEmpty else { return }
+        guard scenePhase == .active, !list.isEmpty else { return }
         let first = min(max(start, 0), list.count - 1)
         let cellular = DownloadManager.shared.expensive
         let isStrip = vertical
         let policy = options
+        let budget = resourceBudget
         preloadTask = Task {
             let span = ReaderDiagnostics.begin("PreloadWindow")
             defer { ReaderDiagnostics.end("PreloadWindow", span) }
             // 1. Текущая страница, затем соседние: готовые картинки в памяти.
+            guard !Task.isCancelled else { return }
             _ = await MangaImageStore.shared.image(for: list[first])
             guard !Task.isCancelled else { return }
             var near: [Int] = []
-            let ahead = policy.decodedAhead(strip: isStrip)
+            let ahead = budget.decodedAhead(requested: policy.decodedAhead(strip: isStrip))
             if ahead > 0 {
                 for k in 1...ahead where first + k < list.count { near.append(first + k) }
                 if first > 0 { near.append(first - 1) }
             }
-            if isStrip {
+            if isStrip || budget.level != .normal {
                 for id in near {
                     guard !Task.isCancelled else { return }
                     _ = await MangaImageStore.shared.image(for: list[id], priority: .near)
@@ -14201,14 +14249,15 @@ struct MangaReaderView: View {
             // 2. Дальше по главе только скачиваем, по три за раз: сначала вперёд, потом назад.
             //    По мобильной сети — только ~10 страниц вперёд: модем чаще отдыхает, заряд и трафик экономятся.
             //    Окно сдвигается вместе с чтением, поэтому следующие страницы всё равно успевают подгрузиться.
-            let aheadEnd = min(first + 1 + policy.diskAhead(cellular: cellular, count: list.count), list.count)
+            guard !Task.isCancelled else { return }
+            let aheadEnd = min(first + 1 + budget.diskAhead(requested: policy.diskAhead(cellular: cellular, count: list.count)), list.count)
             var rest = Array((first + ahead + 1)..<max(first + ahead + 1, aheadEnd))
-            if !cellular && policy.prefetch == "extended" { rest += Array((0..<max(first - 1, 0)).reversed()) }
+            if budget.allowsBackwardWarm && !cellular && policy.prefetch == "extended" { rest += Array((0..<max(first - 1, 0)).reversed()) }
             var i = 0
             while i < rest.count {
                 if Task.isCancelled { return }
-                let chunk = Array(rest[i..<min(i + 3, rest.count)])
-                i += 3
+                let chunk = Array(rest[i..<min(i + budget.diskBatch, rest.count)])
+                i += chunk.count
                 await withTaskGroup(of: Void.self) { group in
                     for id in chunk { group.addTask { await MangaImageStore.shared.warm(list[id]) } }
                 }
@@ -14584,12 +14633,27 @@ struct MangaReaderView: View {
         .onChange(of: shown) { _ in if !vertical { persistPos() } }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
+                preloadTask?.cancel()
                 if autoOn { pauseForInteraction(); chromeHidden = false }
                 persistPos(snapshot: true)
                 ReadPosStore.shared.flush()
             }
-            else { MangaOrientationDelegate.apply(options.orientation) }
+            else {
+                MangaOrientationDelegate.apply(options.orientation)
+                refreshResources(restartPreload: true)
+            }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)) { _ in
+            refreshResources()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification).receive(on: DispatchQueue.main)) { _ in
+            refreshResources()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification).receive(on: DispatchQueue.main)) { _ in
+            memoryConstrained = true
+            refreshResources(restartPreload: true)
+        }
+        .onChange(of: reduceMotion) { _ in scroller.applyBudget(resourceBudget, reduceMotion: reduceMotion) }
         .statusBarHidden(chromeHidden && options.immersive)
         .persistentSystemOverlays(chromeHidden && options.immersive ? .hidden : .visible)
         .task(id: loadEpoch) { await load() }
@@ -14603,6 +14667,7 @@ struct MangaReaderView: View {
             }
         }
         .onChange(of: scrollPage) { v in
+            scroller.invalidateReadiness()
             ReaderDiagnostics.event("StripSelectionChanged")
             if vertical && v < pages.count { preload(from: v) }
         }
@@ -14669,6 +14734,7 @@ struct MangaReaderView: View {
             commentsCache.prefetch(c, novel: novel)
         }
         .onAppear {
+            refreshResources()
             UIApplication.shared.isIdleTimerDisabled = options.keepAwake
             MangaOrientationDelegate.apply(options.orientation)
         }
@@ -14682,6 +14748,7 @@ struct MangaReaderView: View {
             autoOn = false
             scroller.stop()
             scroller.detach()
+            ReaderPageCache.clear()
         }
     }
 

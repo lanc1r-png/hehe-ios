@@ -16,3 +16,5 @@ swiftc Hehe/ReaderGesturePolicy.swift Tests/ReaderGesturePolicyTests.swift -o "$
 "$temp/reader-gesture-tests"
 swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderStripGeometry.swift Hehe/ReaderAdvancedLayout.swift Tests/ReaderAdvancedLayoutTests.swift -o "$temp/reader-layout-tests"
 "$temp/reader-layout-tests"
+swiftc Hehe/ReaderResourcePolicy.swift Tests/ReaderResourcePolicyTests.swift -o "$temp/reader-resource-tests"
+"$temp/reader-resource-tests"

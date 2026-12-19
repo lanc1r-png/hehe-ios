@@ -63,6 +63,12 @@ enum ReaderPageCache {
         cache.setObject(image, forKey: key.memoryKey, cost: cost)
     }
 
+    @MainActor static func apply(_ budget: ReaderResourcePolicy) {
+        _ = warning
+        cache.totalCostLimit = budget.cacheMiB * 1024 * 1024
+        cache.countLimit = budget.cacheCount
+    }
+
     static func clear() { cache.removeAllObjects() }
 }
 

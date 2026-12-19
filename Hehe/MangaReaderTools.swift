@@ -57,6 +57,40 @@ enum MangaPageCrop {
     }
 }
 
+/// Reuse one VisionKit analyzer, never start a second OCR operation while
+/// a cancelled operation is still unwinding. No transcript or image cache.
+@MainActor
+private final class ReaderTextAnalyzer {
+    static let shared = ReaderTextAnalyzer()
+    private let analyzer = ImageAnalyzer()
+    private var active: (id: UUID, task: Task<ImageAnalysis, Error>)?
+
+    func analyze(_ image: UIImage) async throws -> ImageAnalysis {
+        while let previous = active {
+            try Task.checkCancellation()
+            _ = await previous.task.result
+            if active?.id == previous.id { active = nil }
+        }
+        try Task.checkCancellation()
+        let id = UUID()
+        let task = Task { @MainActor in
+            try Task.checkCancellation()
+            let span = ReaderDiagnostics.begin("LiveTextAnalysis")
+            defer { ReaderDiagnostics.end("LiveTextAnalysis", span) }
+            return try await self.analyzer.analyze(image, configuration: ImageAnalyzer.Configuration([.text]))
+        }
+        active = (id, task)
+        defer { if active?.id == id { active = nil } }
+        let result = try await withTaskCancellationHandler(operation: {
+            try await task.value
+        }, onCancel: {
+            task.cancel()
+        })
+        try Task.checkCancellation()
+        return result
+    }
+}
+
 /// A dedicated text-selection sheet avoids installing text recognizers on
 /// every reader cell or interfering with page swipes.
 @MainActor
@@ -66,6 +100,7 @@ final class MangaLiveTextModel: ObservableObject {
     @Published var scanning = true
     @Published var message: String?
     private var transcript = ""
+    private var generation = UUID()
 
     var selectedOrAll: String {
         if #available(iOS 17.0, *) {
@@ -78,18 +113,28 @@ final class MangaLiveTextModel: ObservableObject {
     }
 
     func load(_ page: MangaPage) async {
-        guard let img = await MangaImageStore.shared.image(for: page), !Task.isCancelled else {
-            if !Task.isCancelled { scanning = false; message = "Изображение недоступно." }
+        let token = UUID()
+        generation = token
+        image = nil
+        transcript = ""
+        interaction.analysis = nil
+        scanning = true
+        message = nil
+        defer {
+            if generation == token && !Task.isCancelled { scanning = false }
+        }
+        guard let img = await MangaImageStore.shared.image(for: page), !Task.isCancelled, generation == token else {
+            if !Task.isCancelled && generation == token { message = "Изображение недоступно." }
             return
         }
         image = img
         guard ImageAnalyzer.isSupported else {
-            scanning = false; message = "Live Text не поддерживается этим устройством."
+            message = "Live Text не поддерживается этим устройством."
             return
         }
         do {
-            let analysis = try await ImageAnalyzer().analyze(img, configuration: ImageAnalyzer.Configuration([.text]))
-            guard !Task.isCancelled else { return }
+            let analysis = try await ReaderTextAnalyzer.shared.analyze(img)
+            guard !Task.isCancelled, generation == token else { return }
             transcript = analysis.transcript
             interaction.analysis = analysis
             interaction.preferredInteractionTypes = .textSelection
@@ -97,9 +142,8 @@ final class MangaLiveTextModel: ObservableObject {
                 message = "Текст на изображении не распознан."
             }
         } catch {
-            if !Task.isCancelled { message = "Не удалось распознать текст: \(error.localizedDescription)" }
+            if !Task.isCancelled && generation == token { message = "Не удалось распознать текст: \(error.localizedDescription)" }
         }
-        scanning = false
     }
 }
 
@@ -117,7 +161,16 @@ struct MangaLiveTextImage: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: UIImageView, context: Context) { view.image = image }
+    func updateUIView(_ view: UIImageView, context: Context) {
+        if view.image !== image { view.image = image }
+    }
+
+    static func dismantleUIView(_ view: UIImageView, coordinator: ()) {
+        for interaction in view.interactions where interaction is ImageAnalysisInteraction {
+            view.removeInteraction(interaction)
+        }
+        view.image = nil
+    }
 }
 
 struct MangaLiveTextSheet: View {
