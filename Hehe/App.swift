@@ -15180,15 +15180,19 @@ struct MangaReaderView: View {
                 if !chromeHidden { topBar.transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity)) }
                 Spacer()
                 if !chromeHidden { lowerChrome.transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity)) }
-                else if options.showProgress, !pages.isEmpty {
-                    Text("\(min(shown + 1, pages.count)) / \(pages.count)")
-                        .font(.caption.monospacedDigit().weight(.medium))
+                else if let page = ReaderChromePolicy.hiddenProgressPage(
+                    enabled: options.showProgress, chromeHidden: chromeHidden,
+                    chapterReady: !loading && loadedChapterID == chapter?.id,
+                    index: shown, count: pages.count
+                ) {
+                    Text("\(page) / \(pages.count)")
+                        .font(.caption2.monospacedDigit().weight(.medium))
                         .foregroundStyle(.primary)
-                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
                         .mangaReaderGlass(Capsule())
-                        .padding(.bottom, 8)
+                        .padding(.bottom, 6)
                         .allowsHitTesting(false)
-                        .accessibilityLabel("Страница \(min(shown + 1, pages.count)) из \(pages.count)")
+                        .accessibilityLabel("Страница \(page) из \(pages.count)")
                 }
             }
         }

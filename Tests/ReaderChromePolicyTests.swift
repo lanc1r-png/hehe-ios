@@ -21,6 +21,19 @@ struct ReaderChromePolicyTests {
                 }
             }
         }
+        func progress(_ enabled: Bool = true, _ hidden: Bool = true, _ ready: Bool = true,
+                      _ index: Int = 4, _ count: Int = 20) -> Int? {
+            ReaderChromePolicy.hiddenProgressPage(enabled: enabled, chromeHidden: hidden, chapterReady: ready,
+                                                 index: index, count: count)
+        }
+        precondition(progress() == 5)
+        precondition(progress(false) == nil)
+        precondition(progress(true, false) == nil)
+        precondition(progress(true, true, false) == nil)
+        precondition(progress(true, true, true, 0, 0) == nil)
+        precondition(progress(true, true, true, -1, 20) == 1)
+        precondition(progress(true, true, true, 20, 20) == 20)
+        precondition(progress(true, true, true, 0, 1) == 1)
         print("ReaderChromePolicyTests passed")
     }
 }

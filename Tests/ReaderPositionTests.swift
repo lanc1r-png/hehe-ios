@@ -82,7 +82,7 @@ struct ReaderPositionTests {
 
         let defaults = MangaReaderOptions()
         precondition(defaults.direction == "ltr" && defaults.fit == "screen" && defaults.doubleTap)
-        precondition(!defaults.crop && defaults.keepAwake && defaults.immersive && !defaults.showProgress)
+        precondition(!defaults.crop && defaults.keepAwake && defaults.immersive && defaults.showProgress)
         precondition(defaults.orientation == "auto" && defaults.prefetch == "balanced")
         for (policy, paged, strip, wifi, mobile) in [
             ("off", 0, 0, 0, 0), ("light", 1, 1, 3, 3),
@@ -115,6 +115,12 @@ struct ReaderPositionTests {
                 precondition(setting.tapDelta(0.99) == (mode == "center" ? 0 : sign))
             }
         }
+        // Existing explicitly hidden preferences and backups stay hidden.
+        var hiddenProgress = defaults
+        hiddenProgress.showProgress = false
+        let restoredHidden = try JSONDecoder().decode(MangaReaderOptions.self, from: JSONEncoder().encode(hiddenProgress))
+        precondition(!restoredHidden.showProgress)
+
         // Persist every legacy animation and all advanced fields as a title override.
         var advanced = defaults
         advanced.direction = "rtl"

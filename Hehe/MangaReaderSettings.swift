@@ -439,9 +439,9 @@ struct MangaReaderSettings: View {
                 divider()
                 toggle("Полноэкранный режим", "rectangle.expand.vertical", .blue, $options.immersive)
                 divider()
-                toggle("Индикатор при скрытом меню", "chart.bar.xaxis", .teal, $options.showProgress)
+                toggle("Счётчик страниц при скрытом меню", "textformat.123", .teal, $options.showProgress)
             }
-            note("Полноэкранный режим скрывает системную строку состояния вместе с меню.")
+            note("Полноэкранный режим скрывает строку состояния вместе с меню. Счётчик оставляет небольшую капсулу с номером страницы внизу экрана.")
         }
     }
 

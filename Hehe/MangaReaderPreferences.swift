@@ -14,7 +14,8 @@ struct MangaReaderOptions: Codable, Equatable {
     var stripWidth = 100.0
     var stripGap = 0.0
     var immersive = true
-    var showProgress = false
+    // Compact counter belongs to the default reading experience; persisted opt-outs remain valid.
+    var showProgress = true
     var prefetch = "balanced"
     // Optional keys preserve decoding of existing complete v1 preferences.
     var seamlessChapters: Bool? = nil

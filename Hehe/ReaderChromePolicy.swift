@@ -12,6 +12,14 @@ struct ReaderChromePolicy {
         self.increasedContrast = increasedContrast
     }
 
+    /// One-based chapter-local readout, only with hidden chrome and the current chapter ready.
+    /// Clamp transient pager/end-card indices; the counter never changes reading position.
+    static func hiddenProgressPage(enabled: Bool, chromeHidden: Bool, chapterReady: Bool,
+                                   index: Int, count: Int) -> Int? {
+        guard enabled, chromeHidden, chapterReady, count > 0 else { return nil }
+        return min(max(index, 0), count - 1) + 1
+    }
+
     // Only the legacy material receives a light, neutral backing.
     var legacyNeutralOpacity: Double { surface == .material ? 0.20 : 0 }
     var edgeOpacity: Double {
