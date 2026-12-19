@@ -20,6 +20,9 @@ struct MangaReaderOptions: Codable, Equatable {
     var seamlessChapters: Bool? = nil
     var inlineStripZoom: Bool? = nil
     var doublePages: Bool? = nil
+    var smartBubble: Bool? = nil
+
+    var smartBubbleEnabled: Bool { doubleTap && (smartBubble ?? false) }
 
     var seamlessEnabled: Bool { seamlessChapters ?? false }
     var inlineZoomEnabled: Bool { inlineStripZoom ?? false }

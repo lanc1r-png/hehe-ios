@@ -13233,6 +13233,7 @@ struct MangaPageView: View {
     var onZoom: (() -> Void)? = nil
     var onPagingBlocked: ((Bool) -> Void)? = nil
     var onBookImageSize: ((CGSize) -> Void)? = nil
+    var onSmartBubble: SmartBubbleHandler? = nil
     @State private var cropped: UIImage?
     @State private var image: UIImage?
     @State private var failed = false
@@ -13342,7 +13343,7 @@ struct MangaPageView: View {
     private func content(_ size: CGSize) -> some View {
         if let image = image ?? ReaderPageCache.cachedImage(page) {
             let displayed = options.crop ? (cropped ?? image) : image
-            ZoomableImageView(image: displayed, dim: dim, onTap: onTap, options: options, onPagingBlocked: onPagingBlocked, readerPageLabel: "Страница \(page.commentPage)")
+            ZoomableImageView(image: displayed, dim: dim, onTap: onTap, options: options, onPagingBlocked: onPagingBlocked, readerPageLabel: "Страница \(page.commentPage)", onSmartBubble: onSmartBubble)
                 .frame(width: size.width, height: size.height)
                 .onAppear { onBookImageSize?(displayed.size) }
                 .onChange(of: displayed.size) { onBookImageSize?($0) }
@@ -13504,6 +13505,7 @@ struct ZoomableImageView: UIViewRepresentable {
     var startZoom = false
     var onPagingBlocked: ((Bool) -> Void)? = nil
     var readerPageLabel: String? = nil
+    var onSmartBubble: SmartBubbleHandler? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -13512,6 +13514,7 @@ struct ZoomableImageView: UIViewRepresentable {
         var doubleTap: UITapGestureRecognizer?
         var zoomTarget: CGFloat = 2.6
         var reduceMotion = false
+        var onSmartBubble: SmartBubbleHandler?
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { (scrollView as? FitScrollView)?.imageView }
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -13540,7 +13543,14 @@ struct ZoomableImageView: UIViewRepresentable {
         @objc func double(_ g: UITapGestureRecognizer) {
             guard let s = g.view as? FitScrollView, !s.isDragging, !s.isDecelerating,
                   !s.zoomGestureActive, !s.isZooming else { return }
-            toggleZoom(s, at: g.location(in: s.imageView))
+            let point = g.location(in: s.imageView)
+            if let image = s.imageView.image, let handler = onSmartBubble,
+               let normalized = SmartBubbleGeometry.normalizedPoint(point, in: s.imageView.bounds),
+               handler(image, normalized, { [weak self, weak s, weak image] in
+                   guard let self, let s, let image, s.window != nil, s.imageView.image === image else { return }
+                   self.toggleZoom(s, at: point)
+               }) { return }
+            toggleZoom(s, at: point)
         }
 
         func toggleZoom(_ s: FitScrollView, at point: CGPoint) {
@@ -13588,6 +13598,7 @@ struct ZoomableImageView: UIViewRepresentable {
         context.coordinator.onTap = onTap
         context.coordinator.doubleTap?.isEnabled = options.doubleTap
         context.coordinator.zoomTarget = options.zoom
+        context.coordinator.onSmartBubble = options.smartBubbleEnabled ? onSmartBubble : nil
         context.coordinator.reduceMotion = UIAccessibility.isReduceMotionEnabled
         s.onPagingBlocked = onPagingBlocked
         s.fitMode = options.fit
@@ -14350,6 +14361,7 @@ struct MangaReaderView: View {
     @State private var pendingBookmark: Bookmark?
     @State private var liveTextPage: MangaPage?
     @State private var zoomPage: MangaPage?
+    @State private var smartBubbleRequest: SmartBubbleRequest?
     @ObservedObject private var bookmarks = BookmarkStore.shared
     @AppStorage("manga.tapzones") private var legacyTapZones = true
     @AppStorage("set.keepAwake") private var legacyKeepAwake = true
@@ -14749,12 +14761,14 @@ struct MangaReaderView: View {
                 if images.count == 2 {
                     return AnyView(MangaSpreadView(pages: images, options: options, dim: effAnim == "book" ? 0.9 : 1,
                                                    autoBG: effAutoBG, onTap: onTap, onPagingBlocked: onPagingBlocked,
-                                                   bookSurface: mode == .book, onBookImageSize: reportBookSize))
+                                                   bookSurface: mode == .book, onBookImageSize: reportBookSize,
+                                                   onSmartBubble: openSmartBubble))
                 }
                 return AnyView(MangaPageView(page: images[0], dim: effAnim == "book" ? 0.9 : 1,
                                              autoBG: effAutoBG, onTap: onTap, options: options,
                                              onPagingBlocked: onPagingBlocked,
-                                             onBookImageSize: mode == .book ? { reportBookSize(0, $0) } : nil))
+                                             onBookImageSize: mode == .book ? { reportBookSize(0, $0) } : nil,
+                                             onSmartBubble: openSmartBubble))
             }
             return AnyView(endCard(onTap: onTap))
         }
@@ -15143,7 +15157,7 @@ struct MangaReaderView: View {
                                    zoomPage = page
                                }, onZoomInteraction: {
                                    if autoOn { setAuto(false) }
-                               }, onPosition: { [epoch = loadEpoch] key, fraction, end in
+                               }, onSmartBubble: openSmartBubble, onPosition: { [epoch = loadEpoch] key, fraction, end in
                                    guard epoch == loadEpoch else { return }
                                    updateStrip(key, fraction: fraction, end: end)
                                }, onScrollView: { [epoch = loadEpoch] view in
@@ -15192,9 +15206,27 @@ struct MangaReaderView: View {
                 }
             }
         }
-        .onChange(of: shown) { _ in if !vertical { persistPos() } }
+        .accessibilityHidden(smartBubbleRequest != nil)
+        .overlay {
+            if let request = smartBubbleRequest {
+                SmartBubbleOverlay(request: request) { fallback in
+                    guard smartBubbleRequest?.id == request.id else { return }
+                    smartBubbleRequest = nil
+                    if fallback { request.fallback() }
+                }
+                .id(request.id)
+                .ignoresSafeArea()
+            }
+        }
+        .onChange(of: options.smartBubbleEnabled) { if !$0 { smartBubbleRequest = nil } }
+        .onChange(of: loadEpoch) { _ in smartBubbleRequest = nil }
+        .onChange(of: shown) { _ in
+            smartBubbleRequest = nil
+            if !vertical { persistPos() }
+        }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
+                smartBubbleRequest = nil
                 prefetchWindow.cancel()
                 if autoOn { pauseForInteraction(); chromeHidden = false }
                 persistPos(snapshot: true)
@@ -15300,6 +15332,7 @@ struct MangaReaderView: View {
             MangaOrientationDelegate.apply(options.orientation)
         }
         .onDisappear {
+            smartBubbleRequest = nil
             persistPos(snapshot: true)
             ReadPosStore.shared.flush()
             UIApplication.shared.isIdleTimerDisabled = false
@@ -15311,6 +15344,14 @@ struct MangaReaderView: View {
             scroller.detach()
             ReaderPageCache.clear()
         }
+    }
+
+    private func openSmartBubble(_ image: UIImage, _ point: CGPoint, _ fallback: @escaping () -> Void) -> Bool {
+        guard options.smartBubbleEnabled, smartBubbleRequest == nil, !loading,
+              scenePhase == .active, image.imageOrientation == .up, let source = image.cgImage else { return false }
+        pauseForInteraction()
+        smartBubbleRequest = SmartBubbleRequest(image: source, point: point, fallback: fallback)
+        return true
     }
 
     /// Only the visible lower control opens comments; freeze the source page while the sheet is open.

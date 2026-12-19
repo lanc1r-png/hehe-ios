@@ -22,6 +22,7 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     private var allowsTap: (() -> Bool)?
     private var onTap: (() -> Void)?
     private var onZoom: ((CGPoint?) -> Void)?
+    private var onSmartBubble: SmartBubbleHandler?
     private var onRatio: ((CGFloat) -> Void)?
 
     override init(frame: CGRect) {
@@ -79,7 +80,7 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     }
 
     func configure(page: MangaPage, autoBG: Bool, zoom: Bool, allowsTap: @escaping () -> Bool, onTap: @escaping () -> Void,
-                   onZoom: @escaping (CGPoint?) -> Void, onRatio: @escaping (CGFloat) -> Void) {
+                   onZoom: @escaping (CGPoint?) -> Void, onSmartBubble: SmartBubbleHandler? = nil, onRatio: @escaping (CGFloat) -> Void) {
         let restart = displaying && self.page != page
         if self.page != page {
             stop()
@@ -90,6 +91,7 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         self.allowsTap = allowsTap
         self.onTap = onTap
         self.onZoom = onZoom
+        self.onSmartBubble = onSmartBubble
         self.onRatio = onRatio
         zoomEnabled = zoom
         doubleTap.isEnabled = zoom
@@ -131,7 +133,7 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
         super.prepareForReuse()
         stop()
         page = nil
-        allowsTap = nil; onTap = nil; onZoom = nil; onRatio = nil
+        allowsTap = nil; onTap = nil; onZoom = nil; onRatio = nil; onSmartBubble = nil
         accessibilityCustomActions = nil
         accessibilityLabel = nil
     }
@@ -200,7 +202,18 @@ final class MangaStripCell: UICollectionViewCell, UIGestureRecognizerDelegate {
 
     @objc private func retry() { if failed { load() } }
     @objc private func tap() { onTap?() }
-    @objc private func zoom(_ gesture: UITapGestureRecognizer) { if zoomEnabled, picture.image != nil { onZoom?(gesture.location(in: contentView)) } }
+    @objc private func zoom(_ gesture: UITapGestureRecognizer) {
+        guard zoomEnabled, let image = picture.image else { return }
+        let point = gesture.location(in: contentView)
+        let fitted = SmartBubbleGeometry.aspectFit(image.size, in: picture.bounds)
+        if let handler = onSmartBubble,
+           let normalized = SmartBubbleGeometry.normalizedPoint(gesture.location(in: picture), in: fitted),
+           handler(image, normalized, { [weak self, weak image] in
+               guard let self, let image, self.displaying, self.picture.image === image else { return }
+               self.onZoom?(point)
+           }) { return }
+        onZoom?(point)
+    }
 
     private func updateAccessibility() {
         accessibilityLabel = page.map { "Страница \($0.commentPage)" }

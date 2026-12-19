@@ -68,6 +68,7 @@ struct MangaStrip: UIViewRepresentable {
     let onTap: (CGFloat) -> Void
     let onZoom: (MangaPage) -> Void
     let onZoomInteraction: () -> Void
+    let onSmartBubble: SmartBubbleHandler?
     let onPosition: (ReaderStripKey, Double, Bool) -> Void
     let onScrollView: (UIScrollView?) -> Void
     let end: AnyView
@@ -225,7 +226,7 @@ struct MangaStrip: UIViewRepresentable {
             if pagesChanged, let view, let cell = view.cellForItem(at: IndexPath(item: value.pages.count, section: 0)) {
                 if !(cell is MangaStripCell) { cell.contentConfiguration = UIHostingConfiguration { value.end }.margins(.all, 0) }
             }
-            if old.autoBG != value.autoBG || old.options.doubleTap != value.options.doubleTap || zoomChanged {
+            if old.autoBG != value.autoBG || old.options.doubleTap != value.options.doubleTap || old.options.smartBubbleEnabled != value.options.smartBubbleEnabled || zoomChanged {
                 for cell in view?.visibleCells ?? [] {
                     if let cell = cell as? MangaStripCell, let path = view?.indexPath(for: cell) {
                         configure(cell, path: path)
@@ -347,7 +348,9 @@ struct MangaStrip: UIViewRepresentable {
                                guard let self else { return }
                                if self.parent.options.inlineZoomEnabled { self.toggleZoom(at: point, cell: cell) }
                                else { self.parent.onZoom(page) }
-                           },
+                           }, onSmartBubble: parent.options.smartBubbleEnabled ? { [weak self] image, point, fallback in
+                               self?.parent.onSmartBubble?(image, point, fallback) ?? false
+                           } : nil,
                            onRatio: { [weak self] ratio in self?.learnRatio(key, page: page, ratio: ratio) })
         }
 
