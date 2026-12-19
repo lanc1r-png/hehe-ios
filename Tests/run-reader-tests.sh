@@ -26,3 +26,5 @@ swiftc Hehe/ReaderBookGeometry.swift Tests/ReaderBookGeometryTests.swift -o "$te
 "$temp/reader-book-geometry-tests"
 swiftc Hehe/ReaderCommentSelection.swift Tests/ReaderCommentSelectionTests.swift -o "$temp/reader-comment-tests"
 "$temp/reader-comment-tests"
+swiftc Hehe/ReaderChromePolicy.swift Tests/ReaderChromePolicyTests.swift -o "$temp/reader-chrome-tests"
+"$temp/reader-chrome-tests"

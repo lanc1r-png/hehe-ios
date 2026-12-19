@@ -498,28 +498,43 @@ struct MangaStrip: UIViewRepresentable {
     }
 }
 
-/// All chrome uses the same neutral dark glass, not a tint sampled from the artwork.
+/// One neutral chrome material. The system owns Liquid Glass optics and
+/// foreground adaptation; artwork never provides an explicit glass tint.
 private struct MangaReaderGlass<S: Shape>: ViewModifier {
     let shape: S
     @Environment(\.accessibilityReduceTransparency) private var opaque
-    func body(content: Content) -> some View {
-        if opaque {
-            content.background(shape.fill(Color(white: 0.13)))
-                .overlay(shape.strokeBorderCompat())
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var policy: ReaderChromePolicy {
+        let nativeGlass: Bool
+        if #available(iOS 26.0, *) { nativeGlass = true } else { nativeGlass = false }
+        return ReaderChromePolicy(nativeGlass: nativeGlass, reduceTransparency: opaque,
+                                  increasedContrast: contrast == .increased)
+    }
+
+    private var edge: Color {
+        (scheme == .dark ? Color.white : Color.black).opacity(policy.edgeOpacity)
+    }
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if policy.surface == .opaque {
+            content
+                .background(shape.fill(Color(uiColor: .tertiarySystemBackground)))
+                .overlay(shape.stroke(edge, lineWidth: policy.edgeWidth).allowsHitTesting(false))
         } else if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.tint(Color(white: 0.10).opacity(0.82)), in: shape)
+            // Regular (not clear), untinted, no imitation highlights or dark overlay.
+            content.glassEffect(.regular, in: shape)
         } else {
-            content.background {
-                shape.fill(.regularMaterial)
-                    .overlay(shape.fill(Color(white: 0.10).opacity(0.84)))
-            }
-                .overlay(shape.strokeBorderCompat())
+            content
+                .background {
+                    shape.fill(.regularMaterial)
+                        .overlay(shape.fill(Color(uiColor: .secondarySystemBackground)
+                            .opacity(policy.legacyNeutralOpacity)))
+                }
+                .overlay(shape.stroke(edge, lineWidth: policy.edgeWidth).allowsHitTesting(false))
         }
     }
-}
-
-private extension Shape {
-    func strokeBorderCompat() -> some View { stroke(Color.white.opacity(0.18), lineWidth: 0.5).allowsHitTesting(false) }
 }
 
 extension View {

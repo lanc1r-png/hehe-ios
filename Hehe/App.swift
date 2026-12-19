@@ -13200,7 +13200,7 @@ struct MangaCommentButton: View {
                 if floating {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(vm.pageCountLabel(page) ?? "—").font(.subheadline.weight(.semibold).monospacedDigit())
-                        Text("Стр. \(page)").font(.caption2).foregroundStyle(.white.opacity(0.8))
+                        Text("Стр. \(page)").font(.caption2).foregroundStyle(.secondary)
                     }
                 } else {
                     Text(vm.pageCountLabel(page) ?? "—").font(.caption.weight(.semibold).monospacedDigit())
@@ -13924,6 +13924,7 @@ struct MangaReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(novel: Anime, chapters: [NovelChapter], start: Int) {
         self.novel = novel
@@ -14328,42 +14329,73 @@ struct MangaReaderView: View {
         .onTapGesture { onTap(0.5) }
     }
 
-    private var topBar: some View {
-        GlassGroup(spacing: 10) {
-        HStack(spacing: 10) {
-            Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
-                    .frame(width: 46, height: 46)
-                    .mangaReaderGlass(Circle())
-                    .accessibilityLabel("Закрыть читалку")
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(novel.displayTitle).font(.footnote.bold()).lineLimit(1)
-                if let c = chapter {
-                    Text("Том \(c.volume) · Глава \(c.number)").font(.caption2).opacity(0.7)
-                }
-            }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .mangaReaderGlass(Capsule())
-            HStack(spacing: 0) {
-                Button { pauseForInteraction(); showSettings = true } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .frame(width: 44, height: 46)
-                }
-                .accessibilityLabel("Настройки читалки")
-                Button { pauseForInteraction(); showChapters = true } label: {
-                    Image(systemName: "list.bullet").frame(width: 44, height: 46)
-                }
-                .accessibilityLabel("Список глав")
-            }
-            .padding(.horizontal, 4)
-            .mangaReaderGlass(Capsule())
+    private var closeReaderButton: some View {
+        Button { dismiss() } label: {
+            Image(systemName: "xmark")
+                .font(.body.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
+        .accessibilityLabel("Закрыть читалку")
+    }
+
+    private var readerTitle: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(novel.displayTitle)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            if let c = chapter {
+                Text("Том \(c.volume) · Глава \(c.number)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var readerHeaderActions: some View {
+        HStack(spacing: 0) {
+            Button { pauseForInteraction(); showSettings = true } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Настройки читалки")
+            Button { pauseForInteraction(); showChapters = true } label: {
+                Image(systemName: "list.bullet")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Список глав")
+        }
+        .font(.body.weight(.medium))
+    }
+
+    private var topBar: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 0) {
+                        closeReaderButton
+                        Spacer(minLength: 0)
+                        readerHeaderActions
+                    }
+                    readerTitle.padding(.horizontal, 8)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    closeReaderButton
+                    readerTitle
+                    readerHeaderActions
+                }
+            }
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
+        .foregroundStyle(.primary)
+        .padding(6)
+        .mangaReaderGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 8)
@@ -14476,7 +14508,7 @@ struct MangaReaderView: View {
                 }
             } label: {
                 Image(systemName: pageBookmark == nil ? "bookmark" : "bookmark.fill")
-                    .foregroundStyle(pageBookmark == nil ? Color.white : Theme.accent)
+                    .foregroundStyle(pageBookmark == nil ? Color.primary : Theme.accent)
                     .frame(minWidth: 44, minHeight: 44)
             }
             .accessibilityLabel("Закладки")
@@ -14517,70 +14549,126 @@ struct MangaReaderView: View {
             }
             bottomBar
         }
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
+        .foregroundStyle(.primary)
+    }
+
+    private var progressText: String {
+        pages.isEmpty ? "…" : "\(sliding ? Int(sliderValue) + 1 : min(shown + 1, pages.count)) / \(pages.count)"
+    }
+
+    private var pageReadout: some View {
+        Text(progressText)
+            .font(.footnote.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityHidden(pages.count > 1)
+    }
+
+    private var pageSeekSlider: some View {
+        Slider(value: $sliderValue, in: 0...Double(max(1, pages.count - 1)), step: 1) { editing in
+            if editing { pauseForInteraction() }
+            sliding = editing
+            if !editing { seek(Int(sliderValue)) }
+        }
+        .tint(Theme.accent)
+        .frame(minHeight: 44)
+        .accessibilityLabel("Страница")
+        .accessibilityValue(progressText)
+        .onAppear { sliderValue = Double(min(shown, max(pages.count - 1, 0))) }
+        .onChange(of: shown) { v in
+            if !sliding { sliderValue = Double(min(v, pages.count - 1)) }
+        }
+        .onChange(of: pages.count) { _ in
+            sliderValue = Double(min(shown, max(pages.count - 1, 0)))
+        }
+        .onChange(of: sliderValue) { _ in
+            if sliding { Haptics.select() }
+        }
+    }
+
+    private var autoSpeedControl: some View {
+        HStack(spacing: 8) {
+            Button { setAuto(!autoOn) } label: {
+                Image(systemName: autoOn ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(autoOn ? Theme.accent : Color.primary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(autoOn ? "Остановить автопрокрутку" : "Запустить автопрокрутку")
+            .disabled(pages.isEmpty || loading)
+            if !dynamicTypeSize.isAccessibilitySize {
+                Image(systemName: "tortoise.fill").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            Slider(value: bind(\.speed, $autoSpeed), in: 15...240, step: 5)
+                .tint(Theme.accent)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Скорость автопрокрутки")
+                .accessibilityValue("\(Int(effSpeed))")
+            if !dynamicTypeSize.isAccessibilitySize {
+                Image(systemName: "hare.fill").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            Text("\(Int(effSpeed))")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .accessibilityHidden(true)
+        }
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 2) {
             if vertical {
-                HStack(spacing: 10) {
-                    Button { setAuto(!autoOn) } label: {
-                        Image(systemName: autoOn ? "pause.circle.fill" : "play.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44)
-                    }
-                    .accessibilityLabel(autoOn ? "Остановить автопрокрутку" : "Запустить автопрокрутку")
-                    .disabled(pages.isEmpty || loading)
-                    Image(systemName: "tortoise.fill").font(.caption)
-                    Slider(value: bind(\.speed, $autoSpeed), in: 15...240, step: 5).tint(Theme.accent)
-                    Image(systemName: "hare.fill").font(.caption)
-                    Text("\(Int(effSpeed))").font(.caption2.monospacedDigit()).frame(width: 28)
-                }
-                .padding(.horizontal, 16)
+                autoSpeedControl
+                    .padding(.horizontal, 8)
                 if !autoNote.isEmpty {
-                    Text(autoNote).font(.caption2).opacity(0.7)
+                    Text(autoNote).font(.caption).foregroundStyle(.secondary)
                 }
+                Divider().padding(.horizontal, 8).accessibilityHidden(true)
             }
             if pages.count > 1 {
-                Slider(value: $sliderValue, in: 0...Double(pages.count - 1), step: 1) { editing in
-                    if editing { pauseForInteraction() }
-                    sliding = editing
-                    if !editing { seek(Int(sliderValue)) }
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 0) {
+                        pageReadout
+                        pageSeekSlider
+                    }
+                    .padding(.horizontal, 10)
+                } else {
+                    HStack(spacing: 12) {
+                        pageSeekSlider
+                        pageReadout
+                    }
+                    .padding(.horizontal, 10)
                 }
-                .tint(Theme.accent)
-                .accessibilityLabel("Страница")
-                .padding(.horizontal, 16)
-                .onAppear { sliderValue = Double(min(shown, max(pages.count - 1, 0))) }
-                .onChange(of: shown) { v in
-                    if !sliding { sliderValue = Double(min(v, pages.count - 1)) }
-                }
-                .onChange(of: pages.count) { _ in
-                    sliderValue = Double(min(shown, max(pages.count - 1, 0)))
-                }
-                .onChange(of: sliderValue) { v in
-                    if sliding { Haptics.select() }
-                }
+                Divider().padding(.horizontal, 8).accessibilityHidden(true)
+            } else {
+                pageReadout.padding(.top, 4)
             }
-            HStack {
-                Button { go(-1) } label: { Image(systemName: "backward.end").frame(width: 44, height: 44) }
-                    .disabled(index == 0)
-                    .accessibilityLabel("Предыдущая глава")
-                Spacer()
-                Text(pages.isEmpty ? "…" : "\(sliding ? Int(sliderValue) + 1 : min(shown + 1, pages.count)) / \(pages.count)")
-                    .font(.footnote.monospacedDigit())
-                    .lineLimit(1).minimumScaleFactor(0.7)
+            HStack(spacing: 0) {
+                Button { go(-1) } label: {
+                    Image(systemName: "backward.end").frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(index == 0)
+                .accessibilityLabel("Предыдущая глава")
                 Spacer(minLength: 0)
                 extraControls
                 if !vertical { commentControl }
-                Button { go(1) } label: { Image(systemName: "forward.end").frame(width: 44, height: 44) }
-                    .disabled(index + 1 >= chapters.count)
-                    .accessibilityLabel("Следующая глава")
+                Spacer(minLength: 0)
+                Button { go(1) } label: {
+                    Image(systemName: "forward.end").frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(index + 1 >= chapters.count)
+                .accessibilityLabel("Следующая глава")
             }
+            .font(.body.weight(.medium))
         }
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
-        .padding(.horizontal, 6)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
+        .foregroundStyle(.primary)
+        .padding(6)
         .mangaReaderGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
@@ -14641,7 +14729,7 @@ struct MangaReaderView: View {
                 else if options.showProgress, !pages.isEmpty {
                     Text("\(min(shown + 1, pages.count)) / \(pages.count)")
                         .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .padding(.horizontal, 12).padding(.vertical, 7)
                         .mangaReaderGlass(Capsule())
                         .padding(.bottom, 8)
