@@ -53,6 +53,32 @@ struct ReaderResourcePolicy: Equatable {
     var diskBatch: Int { level == .normal ? 3 : 1 }
     var allowsBackwardWarm: Bool { level == .normal }
 
+    struct PrefetchWindow: Equatable {
+        let near: [Int]
+        let disk: [Int]
+        let batchSize: Int
+    }
+
+    /// The caller loads the active page independently, even when both
+    /// speculative windows are empty. Preserve order and exclude the active
+    /// and near pages from disk-only warming.
+    func prefetchWindow(current: Int, count: Int, requestedDecoded: Int,
+                        requestedDisk: Int, backwardWarm: Bool) -> PrefetchWindow {
+        guard count > 0 else { return .init(near: [], disk: [], batchSize: diskBatch) }
+        let first = min(max(current, 0), count - 1)
+        let ahead = decodedAhead(requested: requestedDecoded)
+        let lastNear = first + min(ahead, count - 1 - first)
+        var near = Array((first + 1)..<(lastNear + 1))
+        if ahead > 0 && first > 0 { near.append(first - 1) }
+        let lastDisk = first + min(diskAhead(requested: requestedDisk), count - 1 - first)
+        let diskStart = lastNear + 1
+        var disk = Array(diskStart..<max(diskStart, lastDisk + 1))
+        if allowsBackwardWarm && backwardWarm {
+            disk += Array((0..<max(first - 1, 0)).reversed())
+        }
+        return .init(near: near, disk: disk, batchSize: diskBatch)
+    }
+
     struct Frames: Equatable {
         let minimum: Int
         let maximum: Int

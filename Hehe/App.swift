@@ -13850,7 +13850,8 @@ struct MangaReaderView: View {
     /// Комментарии глав подгружаются заранее, чтобы открывались сразу
     @State private var commentsCache = ChapterCommentsCache()
     @State private var preloadTask: Task<Void, Never>?
-    @State private var resourceBudget = ReaderResourcePolicy.normal
+    // Read thermalState before SwiftUI subscribes to the change notification.
+    @State private var resourceBudget = ReaderResourcePolicy.system(memoryWarning: false)
     // A warning stays sticky until this reader is dismissed. No oscillation
     // or immediate refill after a memory eviction.
     @State private var memoryConstrained = false
@@ -14230,12 +14231,11 @@ struct MangaReaderView: View {
             guard !Task.isCancelled else { return }
             _ = await MangaImageStore.shared.image(for: list[first])
             guard !Task.isCancelled else { return }
-            var near: [Int] = []
-            let ahead = budget.decodedAhead(requested: policy.decodedAhead(strip: isStrip))
-            if ahead > 0 {
-                for k in 1...ahead where first + k < list.count { near.append(first + k) }
-                if first > 0 { near.append(first - 1) }
-            }
+            let window = budget.prefetchWindow(current: first, count: list.count,
+                                               requestedDecoded: policy.decodedAhead(strip: isStrip),
+                                               requestedDisk: policy.diskAhead(cellular: cellular, count: list.count),
+                                               backwardWarm: !cellular && policy.prefetch == "extended")
+            let near = window.near
             if isStrip || budget.level != .normal {
                 for id in near {
                     guard !Task.isCancelled else { return }
@@ -14250,13 +14250,11 @@ struct MangaReaderView: View {
             //    По мобильной сети — только ~10 страниц вперёд: модем чаще отдыхает, заряд и трафик экономятся.
             //    Окно сдвигается вместе с чтением, поэтому следующие страницы всё равно успевают подгрузиться.
             guard !Task.isCancelled else { return }
-            let aheadEnd = min(first + 1 + budget.diskAhead(requested: policy.diskAhead(cellular: cellular, count: list.count)), list.count)
-            var rest = Array((first + ahead + 1)..<max(first + ahead + 1, aheadEnd))
-            if budget.allowsBackwardWarm && !cellular && policy.prefetch == "extended" { rest += Array((0..<max(first - 1, 0)).reversed()) }
+            let rest = window.disk
             var i = 0
             while i < rest.count {
                 if Task.isCancelled { return }
-                let chunk = Array(rest[i..<min(i + budget.diskBatch, rest.count)])
+                let chunk = Array(rest[i..<min(i + window.batchSize, rest.count)])
                 i += chunk.count
                 await withTaskGroup(of: Void.self) { group in
                     for id in chunk { group.addTask { await MangaImageStore.shared.warm(list[id]) } }
