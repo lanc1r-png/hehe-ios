@@ -112,3 +112,5 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - design/accessibility-final / PR #23 draft; база f6a22ea, CI 2.0 50435753789 success. Владелец согласовал этап 01, новый постоянный план READER_ENGINE_2_1_PLAN.md. Этап 02 без согласования не начинать.
 - MangaImagePipeline.swift, ReaderImageFetchPolicy.swift, App.swift, MangaStrip.swift, MangaStripCell.swift: bounded remote retry/mirror ordering, стабильное окно предзагрузки, резерв transport, безопасное состояние видимой ячейки/меню при загрузке, инкрементальные соседние главы. Не меняли исходное разрешение, сохранения, загрузки, HentaiLib, анимации или оформление. Причина конкретного сетевого сбоя и приборный эффект не подтверждены.
 - Tests/ReaderImageFetchTests.swift + runner; Linux без Swift/Xcode, CI и ручная проверка ожидаются. См. READER_ENGINE_2_1_PLAN.md и READER_QA.md.
+
+- 2026-12-19: CI [50451241745](https://github.com/lanc1r-png/hehe-ios/actions/runs/50451241745) для e59e66baaa8396304900cb81394f540757b635de завершён success: девять Swift-наборов, XcodeGen, Release iphoneos, упаковка IPA и artifact upload. Физическая приёмка/сеть/память/плавность не подтверждены. Этап 02 не начат.
