@@ -14,6 +14,12 @@ struct AnimePlaybackPolicyTests {
         precondition(AnimePlaybackPolicy.attempts(urls: [], fallbackHeaders: [a]).isEmpty)
         precondition(AnimePlaybackPolicy.attempts(urls: [primary], fallbackHeaders: []).count == 1)
         precondition(AnimePlaybackPolicy.uniqueURLs([primary, alternate, primary]) == [primary, alternate])
+        var watch = AirPlayProgressWatch(position: 4)
+        precondition(!watch.sample(position: 4, paused: false))
+        precondition(!watch.sample(position: 4, paused: false))
+        precondition(watch.sample(position: 4, paused: false))
+        precondition(!watch.sample(position: 5, paused: false))
+        for _ in 0..<4 { precondition(!watch.sample(position: 5, paused: true)) }
         print("Anime playback policy tests passed")
     }
 }

@@ -37,3 +37,5 @@ swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderS
 "$temp/reader-21-integration-tests"
 swiftc Hehe/AnimePlaybackPolicy.swift Tests/AnimePlaybackPolicyTests.swift -o "$temp/anime-playback-tests"
 "$temp/anime-playback-tests"
+swiftc Hehe/TitleMetadata.swift Tests/TitleMetadataTests.swift -o "$temp/title-metadata-tests"
+"$temp/title-metadata-tests"

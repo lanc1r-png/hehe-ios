@@ -26,3 +26,21 @@ enum AnimePlaybackPolicy {
         return result
     }
 }
+
+ 
+/// Three consecutive four-second samples without advancement while play is requested.
+/// A paused player is not a failure; the sample cannot prove a frame was rendered on Mac.
+struct AirPlayProgressWatch {
+    private var previous: Double
+    private var stalled = 0
+
+    init(position: Double) { previous = position }
+
+    mutating func sample(position: Double, paused: Bool) -> Bool {
+        let progressed = position.isFinite && previous.isFinite && abs(position - previous) > 0.3
+        if progressed || paused { stalled = 0 }
+        else { stalled += 1 }
+        if position.isFinite { previous = position }
+        return stalled >= 3
+    }
+}

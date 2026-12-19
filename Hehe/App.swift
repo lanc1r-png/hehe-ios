@@ -263,7 +263,7 @@ struct TitleHero: View {
     @State private var showCover = false
 
     private func openCover() {
-        guard cover != nil else { return }
+        guard cover != nil || !alternateCovers.isEmpty else { return }
         Haptics.tap()
         showCover = true
     }
@@ -276,21 +276,12 @@ struct TitleHero: View {
                 .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.7))
                 .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
                 .onTapGesture(count: 2) { openCover() }
-                .accessibilityHidden(true)
-                .overlay(alignment: .bottomTrailing) {
-                    if cover != nil {
-                        Button(action: openCover) {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 44, height: 44)
-                                .background(.black.opacity(0.55), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Открыть обложку в полном размере")
-                        .padding(6)
-                    }
-                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Обложка: \(title)")
+                .accessibilityHint("Открыть в полном размере")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { openCover() }
+                .accessibilityHidden(cover == nil && alternateCovers.isEmpty)
             VStack(spacing: 5) {
                 Text(title)
                     .font(.title2.weight(.bold))
@@ -314,7 +305,7 @@ struct TitleHero: View {
         .frame(maxWidth: .infinity)
         .padding(.top, 4)
         .fullScreenCover(isPresented: $showCover) {
-            TitleCoverViewer(title: title, urls: [cover].compactMap { $0 } + alternateCovers,
+            TitleCoverViewer(title: title, urls: alternateCovers + [cover].compactMap { $0 },
                              referer: LibSite.current.referer)
         }
     }
@@ -506,6 +497,25 @@ struct Cover: Codable, Hashable {
     let thumbnail: String?
     let `default`: String?
     let md: String?
+    var original: String? = nil
+    var large: String? = nil
+    var xl: String? = nil
+
+    enum CodingKeys: String, CodingKey { case thumbnail, `default`, md, original, large, xl }
+    init(thumbnail: String?, `default`: String?, md: String?) {
+        self.thumbnail = thumbnail
+        self.default = `default`
+        self.md = md
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        thumbnail = try? c.decode(String.self, forKey: .thumbnail)
+        self.default = try? c.decode(String.self, forKey: .default)
+        md = try? c.decode(String.self, forKey: .md)
+        original = try? c.decode(String.self, forKey: .original)
+        large = try? c.decode(String.self, forKey: .large)
+        xl = try? c.decode(String.self, forKey: .xl)
+    }
 }
 
 struct RatingBox: Decodable {
@@ -584,6 +594,13 @@ struct Anime: Codable, Identifiable, Hashable {
         (cover?.default ?? cover?.md ?? cover?.thumbnail).flatMap(URL.init(string:))
     }
 
+    /// Only URLs supplied by the source; never construct a guessed CDN path.
+    var fullSizeCoverURLs: [URL] {
+        let candidates = [cover?.original, cover?.large, cover?.xl, cover?.default, cover?.md, cover?.thumbnail]
+        return AnimePlaybackPolicy.uniqueURLs(candidates.compactMap { $0 }.compactMap { URL(string: $0) }
+            .filter { $0.isFileURL || $0.scheme?.lowercased() == "https" || $0.scheme?.lowercased() == "http" })
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, name, summary, genres, tags, authors, cover, status, type
         case rusName = "rus_name"
@@ -629,6 +646,15 @@ struct Anime: Codable, Identifiable, Hashable {
         // «★ 0» у тайтла без оценок не показываем
         if let r = ra, let d = Double(r.replacingOccurrences(of: ",", with: ".")), d <= 0 { ra = nil }
         rateAvg = ra
+    }
+}
+
+struct AnimeTitleDetail: Decodable {
+    let anime: Anime
+    let metadata: AnimeTitleMetadata
+    init(from decoder: Decoder) throws {
+        anime = try Anime(from: decoder)
+        metadata = try AnimeTitleMetadata(from: decoder)
     }
 }
 
@@ -1315,6 +1341,29 @@ actor AnimelibAPI {
         } catch {
             return try await get(path, query: query(base), as: Envelope<Anime>.self).data
         }
+    }
+
+    /// AnimeLib detail metadata is optional and does not change book detail requests.
+    func animeTitleDetails(slug: String) async throws -> AnimeTitleDetail {
+        let base = ["summary", "genres", "authors", "otherNames"]
+        let extra = ["releaseDate", "time", "episodes_count", "episodesSchedule", "publisher"]
+        let variants = [
+            base + ["tags", "rate_avg", "country"] + extra,
+            base + ["tags", "rate_avg"] + extra,
+            base + ["rate_avg"] + extra,
+            base + ["tags", "rate_avg"], base + ["rate_avg"], base
+        ]
+        for (i, fields) in variants.enumerated() {
+            try Task.checkCancellation()
+            do {
+                return try await get("/anime/" + slug,
+                                     query: fields.map { URLQueryItem(name: "fields[]", value: $0) },
+                                     as: Envelope<AnimeTitleDetail>.self).data
+            } catch APIError.http(let code, _) where (code == 400 || code == 422) && i + 1 < variants.count {
+                continue
+            }
+        }
+        throw APIError.badURL
     }
 
     /// Сколько серий/глав у тайтла и когда вышла последняя (если сайт сообщает дату).
@@ -6496,6 +6545,7 @@ struct AuthorView: View {
 @MainActor
 final class DetailViewModel: ObservableObject {
     @Published var anime: Anime
+    @Published private(set) var metadata: AnimeTitleMetadata?
     @Published var episodes: [EpisodeShort] = []
     @Published var isLoading = true
     @Published var error: String?
@@ -6506,9 +6556,14 @@ final class DetailViewModel: ObservableObject {
         isLoading = true; error = nil
         do {
             if let slug = anime.slugUrl {
-                async let d = AnimelibAPI.shared.details(slug: slug)
+                async let d = AnimelibAPI.shared.animeTitleDetails(slug: slug)
                 async let e = AnimelibAPI.shared.episodes(animeID: anime.id)
-                if let full = try? await d { anime = full }
+                if let full = try? await d, !Task.isCancelled {
+                    anime = full.anime
+                    metadata = full.metadata
+                } else if !Task.isCancelled, let basic = try? await AnimelibAPI.shared.details(slug: slug) {
+                    anime = basic
+                }
                 episodes = try await e
             } else {
                 episodes = try await AnimelibAPI.shared.episodes(animeID: anime.id)
@@ -6553,7 +6608,15 @@ struct DetailView: View {
         if let s = vm.anime.status?.title, !s.isEmpty { p.append(("dot.radiowaves.left.and.right", s)) }
         if let t = vm.anime.type?.title, !t.isEmpty { p.append(("tv", t)) }
         if let a = vm.anime.ageRestriction?.title, !a.isEmpty { p.append(("exclamationmark.shield", a)) }
-        if let n = vm.anime.episodesCount { p.append(("list.bullet", "\(n) эп.")) }
+        let loadedCount = !vm.isLoading && vm.error == nil ? Set(vm.episodes.map(\.id)).count : nil
+        if let count = vm.metadata?.episodeText(loadedCount: loadedCount) {
+            p.append(("list.bullet", count))
+        } else if let n = vm.anime.episodesCount, n > 0 {
+            p.append(("list.bullet", "\(n) эп."))
+        }
+        if let date = vm.metadata?.premiere ?? vm.anime.releaseDateString, !date.isEmpty { p.append(("calendar", date)) }
+        if let time = vm.metadata?.duration { p.append(("clock", time)) }
+        if let country = vm.metadata?.country { p.append(("globe", country)) }
         return p
     }
 
@@ -6583,10 +6646,15 @@ struct DetailView: View {
                 TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
                           pills: animePills,
-                          alternateCovers: [vm.anime.posterURL, vm.anime.imageURL].compactMap { $0 })
+                          alternateCovers: vm.anime.fullSizeCoverURLs)
 
                 if !vm.episodes.isEmpty {
                     PrimaryActionButton(icon: "play.fill", title: continueTitle) { openContinue() }
+                }
+
+                if let metadata = vm.metadata {
+                    AnimeReleaseCard(metadata: metadata, status: vm.anime.status?.title,
+                                     sourceURL: vm.anime.slugUrl.flatMap { URL(string: "https://animelib.org/ru/anime/" + $0) })
                 }
 
                 if !(vm.anime.genres ?? []).isEmpty || !(vm.anime.tags ?? []).isEmpty {
@@ -7061,7 +7129,6 @@ struct FullscreenPlayer: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let c = AVPlayerViewController()
         c.player = player
-        player?.allowsExternalPlayback = true
         c.allowsPictureInPicturePlayback = true
         c.canStartPictureInPictureAutomaticallyFromInline = true
         c.delegate = context.coordinator
@@ -7092,6 +7159,9 @@ final class PlayerViewModel: ObservableObject {
     @Published var showNative = false
     @Published private(set) var externalPlayback = false
     @Published private(set) var usesLegacyPlaybackHeaders = false
+    @Published private(set) var mirrorScreen = false
+    @Published private(set) var airPlayWarning: String?
+    private var airPlayWatch: Task<Void, Never>?
     var fsPlayer: AVPlayer?
     /// Наблюдатель прерываний звука (звонок, будильник): после них видео продолжается само, если iOS это разрешает.
     private var interruptObs: NSObjectProtocol?
@@ -7135,6 +7205,7 @@ final class PlayerViewModel: ObservableObject {
         showWeb = false; note = nil; debug = ""; sourceNote = ""
         playbackError = nil; lastWebStream = nil; statusObs = nil
         externalPlayback = false; usesLegacyPlaybackHeaders = false
+        airPlayWarning = nil
         stopped = false
         watchedFired = false
         self.episodeID = episodeID
@@ -7237,6 +7308,47 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
+    /// The system's screen-mirroring route keeps the source connection on iPhone.
+    /// This does not start mirroring automatically: Control Center remains the route selector.
+    func setScreenMirroring(_ enabled: Bool) {
+        guard mirrorScreen != enabled else { return }
+        mirrorScreen = enabled
+        airPlayWarning = nil
+        airPlayWatch?.cancel()
+        airPlayWatch = nil
+        let p = player
+        p?.allowsExternalPlayback = !enabled
+        p?.usesExternalPlaybackWhileExternalScreenIsActive = !enabled
+        if fsPlayer !== p {
+            fsPlayer?.allowsExternalPlayback = !enabled
+            fsPlayer?.usesExternalPlaybackWhileExternalScreenIsActive = !enabled
+        }
+        if enabled {
+            // Recreate a stalled remote item locally, preserving playback position/quality.
+            retryNative()
+        }
+    }
+
+    private func observeExternalRoute(_ p: AVPlayer) {
+        externalPlayback = p.isExternalPlaybackActive
+        airPlayWatch?.cancel()
+        airPlayWatch = nil
+        airPlayWarning = nil
+        guard externalPlayback, !mirrorScreen else { return }
+        airPlayWatch = Task { @MainActor [weak self, weak p] in
+            var watch = AirPlayProgressWatch(position: p?.currentTime().seconds ?? 0)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard !Task.isCancelled, let self, let p, self.player === p,
+                      p.isExternalPlaybackActive, !self.stopped else { return }
+                let stalled = watch.sample(position: p.currentTime().seconds, paused: p.timeControlStatus == .paused)
+                self.airPlayWarning = stalled
+                    ? "Внешний экран подключён, но воспроизведение не продвигается. Попробуй повтор экрана."
+                    : nil
+            }
+        }
+    }
+
     private func runAttempt() {
         guard attemptIndex < attempts.count else { return }
         let (u, h) = attempts[attemptIndex]
@@ -7306,7 +7418,10 @@ final class PlayerViewModel: ObservableObject {
         let headers = ["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua]
         let direct = AVPlayerItem(url: stream)
         let p = AVPlayer(playerItem: direct)
-        p.allowsExternalPlayback = true
+        p.allowsExternalPlayback = !mirrorScreen
+        p.usesExternalPlaybackWhileExternalScreenIsActive = !mirrorScreen
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
         if time > 1 { p.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
         fsPlayer = p
         // Same direct-first handoff for a web player's native fullscreen.
@@ -7431,17 +7546,20 @@ final class PlayerViewModel: ObservableObject {
         detachObserver()
         player?.pause()
         p.pause()
-        p.allowsExternalPlayback = true
+        p.allowsExternalPlayback = !mirrorScreen
+        p.usesExternalPlaybackWhileExternalScreenIsActive = !mirrorScreen
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
         p.replaceCurrentItem(with: item)
         if lastPosition > 1 { p.seek(to: CMTime(seconds: lastPosition, preferredTimescale: 600)) }
         if let fullscreen = fsPlayer, fullscreen === player { fsPlayer = p }
         player = p
         usesLegacyPlaybackHeaders = !headers.isEmpty
-        externalPlayback = p.isExternalPlaybackActive
+        observeExternalRoute(p)
         routeObs = p.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self, weak p] _, _ in
             Task { @MainActor in
                 guard let self, let p, self.player === p, !self.stopped else { return }
-                self.externalPlayback = p.isExternalPlaybackActive
+                self.observeExternalRoute(p)
             }
         }
         failureObserver = NotificationCenter.default.addObserver(
@@ -7491,6 +7609,9 @@ final class PlayerViewModel: ObservableObject {
         if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
         if let o = failureObserver { NotificationCenter.default.removeObserver(o); failureObserver = nil }
         routeObs = nil
+        airPlayWatch?.cancel()
+        airPlayWatch = nil
+        airPlayWarning = nil
         externalPlayback = false
     }
 
@@ -7661,6 +7782,8 @@ struct PlayerScreen: View {
                           icon: "waveform", selectable: !vm.variants.isEmpty)
         }
         .disabled(vm.variants.isEmpty)
+        .accessibilityLabel("Озвучка")
+        .accessibilityValue(vm.current?.title ?? "Не выбрана")
     }
 
     @ViewBuilder private var qualityMenu: some View {
@@ -7677,6 +7800,8 @@ struct PlayerScreen: View {
             } label: {
                 selectorLabel("Качество", value: value, icon: "display")
             }
+            .accessibilityLabel("Качество")
+            .accessibilityValue(value)
         } else {
             selectorLabel("Качество", value: value, icon: "display", selectable: false)
         }
@@ -7695,23 +7820,20 @@ struct PlayerScreen: View {
         VStack(alignment: .leading, spacing: 12) {
             episodeNavigation
             Divider()
-            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                voiceMenu.layoutPriority(1)
+            // Independent full-width rows: even long localization and Dynamic Type
+            // cannot squeeze the quality value to a zero-width column.
+            VStack(spacing: 8) {
+                voiceMenu
                 qualityMenu
             }
+            .tint(.primary)
             if vm.player != nil && !vm.usesWeb {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("AirPlay").font(.subheadline.weight(.semibold))
-                        Text(vm.externalPlayback ? "Выбран внешний экран" : "Выбрать экран")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    AnimeVideoRoutePicker()
-                        .frame(width: 44, height: 44)
+                if let warning = vm.airPlayWarning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                if vm.externalPlayback || vm.playbackError != nil {
+                if vm.playbackError != nil || vm.airPlayWarning != nil {
                     Button { vm.retryNative() } label: {
                         Label("Повторить воспроизведение", systemImage: "arrow.clockwise")
                             .font(.subheadline.weight(.medium))
@@ -7720,10 +7842,28 @@ struct PlayerScreen: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.accent)
                 }
-                if vm.externalPlayback && vm.usesLegacyPlaybackHeaders {
-                    Text("Этот источник требует дополнительных заголовков. Если на внешнем экране нет видео, попробуй другую озвучку или повтор экрана.")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                if vm.externalPlayback || vm.mirrorScreen || vm.airPlayWarning != nil || vm.playbackError != nil {
+                    Button { vm.setScreenMirroring(!vm.mirrorScreen) } label: {
+                        Label(vm.mirrorScreen ? "Вернуть AirPlay плеера" : "Использовать повтор экрана",
+                              systemImage: "rectangle.on.rectangle")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
+                    if let anime, let url = titleURL(anime), vm.airPlayWarning != nil || vm.playbackError != nil {
+                        Link(destination: url) {
+                            Label("Открыть тайтл в Safari", systemImage: "safari")
+                                .font(.subheadline.weight(.medium))
+                                .frame(minHeight: 44, alignment: .leading)
+                        }
+                        .foregroundStyle(Theme.accent)
+                    }
+                    if vm.mirrorScreen {
+                        Text("В Пункте управления iPhone выбери «Повтор экрана» и свой Mac. Видео остаётся на iPhone.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             if let note = vm.note {
@@ -12821,7 +12961,7 @@ struct NovelDetailView: View {
                 TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
                           pills: novelPills,
-                          alternateCovers: [vm.anime.posterURL, vm.anime.imageURL].compactMap { $0 })
+                          alternateCovers: vm.anime.fullSizeCoverURLs)
 
                 if !vm.chapters.isEmpty {
                     PrimaryActionButton(icon: "book.fill",
