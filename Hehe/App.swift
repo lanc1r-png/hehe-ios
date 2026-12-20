@@ -14783,14 +14783,16 @@ struct MangaReaderView: View {
         .onTapGesture { onTap(0.5) }
     }
 
+    // Each island owns its own neutral system glass; never wrap the row in a surface.
     private var closeReaderButton: some View {
         Button { dismiss() } label: {
             Image(systemName: "xmark")
                 .font(.body.weight(.semibold))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+                .frame(minWidth: 48, minHeight: 48)
+                .contentShape(Circle())
         }
         .accessibilityLabel("Закрыть читалку")
+        .mangaReaderGlass(Circle())
     }
 
     private var readerTitle: some View {
@@ -14798,6 +14800,7 @@ struct MangaReaderView: View {
             Text(novel.displayTitle)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .truncationMode(.tail)
             if let c = chapter {
                 Text("Том \(c.volume) · Глава \(c.number)")
                     .font(.caption)
@@ -14805,38 +14808,44 @@ struct MangaReaderView: View {
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
         .accessibilityElement(children: .combine)
+        .mangaReaderGlass(Capsule())
     }
 
     private var readerHeaderActions: some View {
         HStack(spacing: 0) {
             Button { pauseForInteraction(); showSettings = true } label: {
                 Image(systemName: "slider.horizontal.3")
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 48)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Настройки читалки")
             Button { pauseForInteraction(); showChapters = true } label: {
                 Image(systemName: "list.bullet")
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 48)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Список глав")
         }
         .font(.body.weight(.medium))
+        .padding(.horizontal, 2)
+        .fixedSize(horizontal: true, vertical: false)
+        .mangaReaderGlass(Capsule())
     }
 
     private var topBar: some View {
-        Group {
+        GlassGroup(spacing: 4) {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 0) {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
                         closeReaderButton
                         Spacer(minLength: 0)
                         readerHeaderActions
                     }
-                    readerTitle.padding(.horizontal, 8)
+                    readerTitle
                 }
             } else {
                 HStack(spacing: 8) {
@@ -14848,8 +14857,6 @@ struct MangaReaderView: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
-        .padding(6)
-        .mangaReaderGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 8)
@@ -14939,7 +14946,7 @@ struct MangaReaderView: View {
     }
 
     private var extraControls: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             Menu {
                 if visibleSourceIndices.count > 1 {
                     ForEach(visibleSourceIndices, id: \.self) { source in
@@ -15026,6 +15033,7 @@ struct MangaReaderView: View {
             if !editing { seek(Int(sliderValue)) }
         }
         .tint(Theme.accent)
+        .controlSize(.small)
         .frame(minHeight: 44)
         .accessibilityLabel("Страница")
         .accessibilityValue(progressText)
@@ -15073,57 +15081,92 @@ struct MangaReaderView: View {
         }
     }
 
-    private var bottomBar: some View {
-        VStack(spacing: 2) {
-            if vertical {
-                autoSpeedControl
-                    .padding(.horizontal, 8)
-                if !autoNote.isEmpty {
-                    Text(autoNote).font(.caption).foregroundStyle(.secondary)
-                }
-                Divider().padding(.horizontal, 8).accessibilityHidden(true)
-            }
+    private var pageProgressIsland: some View {
+        Group {
             if pages.count > 1 {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(spacing: 0) {
                         pageReadout
                         pageSeekSlider
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
                 } else {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         pageSeekSlider
                         pageReadout
                     }
-                    .padding(.horizontal, 10)
                 }
-                Divider().padding(.horizontal, 8).accessibilityHidden(true)
             } else {
-                pageReadout.padding(.top, 4)
+                pageReadout
+                    .frame(minHeight: 44)
             }
-            HStack(spacing: 0) {
-                Button { go(-1) } label: {
-                    Image(systemName: "backward.end").frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .disabled(index == 0)
-                .accessibilityLabel("Предыдущая глава")
-                Spacer(minLength: 0)
-                extraControls
-                if !vertical { commentControl }
-                Spacer(minLength: 0)
-                Button { go(1) } label: {
-                    Image(systemName: "forward.end").frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .disabled(index + 1 >= chapters.count)
-                .accessibilityLabel("Следующая глава")
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .mangaReaderGlass(Capsule())
+    }
+
+    private func chapterNavButton(_ delta: Int) -> some View {
+        Button { go(delta) } label: {
+            Image(systemName: delta < 0 ? "backward.end" : "forward.end")
+                .frame(minWidth: 48, minHeight: 48)
+                .contentShape(Circle())
+        }
+        .disabled(delta < 0 ? index == 0 : index + 1 >= chapters.count)
+        .accessibilityLabel(delta < 0 ? "Предыдущая глава" : "Следующая глава")
+        .mangaReaderGlass(Circle())
+    }
+
+    private var readerToolIsland: some View {
+        HStack(spacing: 4) {
+            extraControls
+            if !vertical { commentControl }
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .mangaReaderGlass(Capsule())
+    }
+
+    private var chapterNavigationIslands: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                chapterNavButton(-1)
+                readerToolIsland
+                chapterNavButton(1)
             }
-            .font(.body.weight(.medium))
+            // Large accessibility text or a very narrow viewport: keep every tool accessible.
+            VStack(spacing: 8) {
+                readerToolIsland
+                HStack {
+                    chapterNavButton(-1)
+                    Spacer(minLength: 0)
+                    chapterNavButton(1)
+                }
+            }
+        }
+        .font(.body.weight(.medium))
+    }
+
+    private var bottomBar: some View {
+        GlassGroup(spacing: 4) {
+            VStack(spacing: 8) {
+                if vertical {
+                    VStack(spacing: 2) {
+                        autoSpeedControl
+                        if !autoNote.isEmpty {
+                            Text(autoNote).font(.caption).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.bottom, 6)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .mangaReaderGlass(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                }
+                pageProgressIsland
+                chapterNavigationIslands
+            }
         }
         .foregroundStyle(.primary)
-        .padding(6)
-        .mangaReaderGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
