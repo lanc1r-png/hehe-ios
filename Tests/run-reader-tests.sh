@@ -42,3 +42,6 @@ swiftc Hehe/TitleMetadata.swift Tests/TitleMetadataTests.swift -o "$temp/title-m
 
  swiftc Hehe/CatalogFilterPolicy.swift Tests/CatalogFilterPolicyTests.swift -o "$temp/catalog-filter-tests"
 "$temp/catalog-filter-tests"
+
+swiftc Hehe/MangaOriginalImage.swift Tests/MangaOriginalImageTests.swift -o "$temp/manga-original-export-tests"
+"$temp/manga-original-export-tests"
