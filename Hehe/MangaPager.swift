@@ -12,7 +12,6 @@ struct MangaPager: UIViewControllerRepresentable {
     let options: MangaReaderOptions
     let onTap: (CGFloat) -> Void
     let bookPageSizes: (Int) -> [CGSize]
-    let bookBackImages: (Int) -> [UIImage?]
     let content: (Int, @escaping (Bool) -> Void, @escaping (CGFloat) -> Void, @escaping (Int, CGSize) -> Void) -> AnyView
 
     final class Host: UIHostingController<AnyView> {
@@ -25,58 +24,6 @@ struct MangaPager: UIViewControllerRepresentable {
             super.init(rootView: AnyView(EmptyView()))
         }
         @MainActor required dynamic init?(coder aDecoder: NSCoder) { fatalError("init(coder:) is not supported") }
-    }
-
-    /// A physical reverse face is not a logical reading page. It uses only
-    /// already decoded images; no loader, zoom, Live Text or interaction.
-    final class BookBack: UIViewController {
-        let index: Int
-        private let stack = UIStackView()
-        init(index: Int) {
-            self.index = index
-            super.init(nibName: nil, bundle: nil)
-        }
-        @MainActor required dynamic init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-        override func loadView() {
-            view = UIView()
-            view.backgroundColor = UIColor(white: 0.96, alpha: 1)
-            view.isAccessibilityElement = false
-            view.accessibilityElementsHidden = true
-            view.isUserInteractionEnabled = false
-            stack.axis = .horizontal
-            stack.alignment = .fill
-            stack.distribution = .fill
-            stack.clipsToBounds = true
-            stack.transform = CGAffineTransform(scaleX: -1, y: 1)
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                stack.topAnchor.constraint(equalTo: view.topAnchor),
-                stack.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-            ])
-        }
-
-        func update(images: [UIImage?], sizes: [CGSize], fit: String) {
-            loadViewIfNeeded()
-            for subview in stack.arrangedSubviews { subview.removeFromSuperview() }
-            guard !images.isEmpty else { return }
-            let fractions = fit == "screen" && sizes.count == images.count
-                ? ReaderBookGeometry.fractions(sizes)
-                : images.map { _ in 1 / CGFloat(images.count) }
-            for (image, fraction) in zip(images, fractions) {
-                let imprint = UIImageView(image: image)
-                imprint.contentMode = .scaleAspectFit
-                imprint.alpha = 0.16
-                imprint.clipsToBounds = true
-                imprint.setContentHuggingPriority(.defaultLow, for: .horizontal)
-                imprint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-                stack.addArrangedSubview(imprint)
-                imprint.widthAnchor.constraint(equalTo: stack.widthAnchor, multiplier: fraction).isActive = true
-            }
-        }
     }
 
     final class PagerSurface: UIView {
@@ -121,7 +68,6 @@ struct MangaPager: UIViewControllerRepresentable {
         var parent: MangaPager
         private var state: ReaderPagerState
         private var hosts: [Int: Host] = [:]
-        private var backs: [Int: BookBack] = [:]
         private weak var container: Container?
         private var mounted = true
         private var fadePan: UIPanGestureRecognizer?
@@ -156,9 +102,6 @@ struct MangaPager: UIViewControllerRepresentable {
                 let first = host.measuredBookSides.insert(side).inserted
                 guard first || host.bookSizes[side] != size else { return }
                 host.bookSizes[side] = size
-                if self.state.flight == nil, let back = self.backs[host.index] {
-                    self.refreshBack(back)
-                }
                 if self.state.shown == host.index { self.scheduleBookLayout(force: first) }
             })
         }
@@ -174,37 +117,6 @@ struct MangaPager: UIViewControllerRepresentable {
             return h
         }
 
-        private func refreshBack(_ back: BookBack) {
-            back.update(images: parent.bookBackImages(back.index),
-                        sizes: hosts[back.index]?.bookSizes ?? parent.bookPageSizes(back.index),
-                        fit: parent.options.fit)
-        }
-
-        private func back(_ index: Int) -> BookBack? {
-            guard (0..<parent.count).contains(index) else { return nil }
-            if let cached = backs[index] {
-                if state.flight == nil { refreshBack(cached) }
-                return cached
-            }
-            let rear = BookBack(index: index)
-            refreshBack(rear)
-            backs[index] = rear
-            return rear
-        }
-
-        private func controller(for face: ReaderBookFace) -> UIViewController? {
-            switch face {
-            case .front(let index): return host(index)
-            case .back(let index): return back(index)
-            }
-        }
-
-        private func bookFace(of vc: UIViewController) -> ReaderBookFace? {
-            if let h = vc as? Host { return .front(h.index) }
-            if let rear = vc as? BookBack { return .back(rear.index) }
-            return nil
-        }
-
         private func visibleIndex(in pvc: UIPageViewController?) -> Int? {
             pvc?.viewControllers?.compactMap { ($0 as? Host)?.index }.first
         }
@@ -214,7 +126,6 @@ struct MangaPager: UIViewControllerRepresentable {
         private func prepareWindow() {
             let keep = Set(ReaderPagerState.window(around: state.shown, count: parent.count))
             hosts = hosts.filter { keep.contains($0.key) }
-            backs = backs.filter { keep.contains($0.key) }
             if parent.options.prefetch != "off" { for i in keep { _ = host(i) } }
         }
 
@@ -236,7 +147,9 @@ struct MangaPager: UIViewControllerRepresentable {
                 let pvc = UIPageViewController(transitionStyle: book ? .pageCurl : .scroll,
                                                navigationOrientation: .horizontal,
                                                options: book ? [.spineLocation: UIPageViewController.SpineLocation.min.rawValue] : nil)
-                pvc.isDoubleSided = book
+                // Single spine + one front. UIKit draws the curled reverse itself.
+                // Avoid custom reverse controllers participating in UIKit's transition queue.
+                pvc.isDoubleSided = ReaderNativeBookContract.isDoubleSided
                 pvc.dataSource = self
                 pvc.delegate = self
                 pvc.view.backgroundColor = .black
@@ -254,12 +167,7 @@ struct MangaPager: UIViewControllerRepresentable {
                     }
                     layoutBook(force: true)
                 }
-                // With a single-edge spine, double-sided pageCurl receives the
-                // visible front plus a reverse face (not a second reading page).
-                let initialRear = ReaderPagerState.neighbor(of: first.index, forward: false, rtl: parent.rtl, count: parent.count) ?? first.index
-                var initial: [UIViewController] = [first]
-                if book, let rear = back(initialRear) { initial.append(rear) }
-                pvc.setViewControllers(initial, direction: .forward, animated: false)
+                pvc.setViewControllers(ReaderNativeBookContract.controllers(front: first), direction: .forward, animated: false)
                 // Tap zones remain owned by the page/reader.
                 for g in pvc.gestureRecognizers where g is UITapGestureRecognizer { g.isEnabled = false }
             }
@@ -273,7 +181,6 @@ struct MangaPager: UIViewControllerRepresentable {
             if optionsChanged {
                 for h in hosts.values { configure(h) }
                 if state.flight == nil {
-                    for rear in backs.values { refreshBack(rear) }
                     prepareWindow()
                 }
             }
@@ -306,6 +213,7 @@ struct MangaPager: UIViewControllerRepresentable {
         @objc private func observeBookPan(_ recognizer: UIPanGestureRecognizer) {
             if recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed {
                 scheduleBookLayout()
+                DispatchQueue.main.async { [weak self] in self?.reconcile() }
             }
         }
 
@@ -330,7 +238,6 @@ struct MangaPager: UIViewControllerRepresentable {
             container?.onContainerLayout = nil
             (container?.view as? PagerSurface)?.onAccessibilityScroll = nil
             hosts.removeAll()
-            backs.removeAll()
             fadeTarget = nil
             container = nil
         }
@@ -345,7 +252,7 @@ struct MangaPager: UIViewControllerRepresentable {
                     if g is UITapGestureRecognizer, g.isEnabled { g.isEnabled = false }
                     else if let pan = g as? UIPanGestureRecognizer {
                         // Preserve UIKit's own delegate/interactive animation.
-                        if pan.minimumNumberOfTouches == 1, pan.maximumNumberOfTouches != 1 { pan.maximumNumberOfTouches = 1 }
+                        if parent.mode != .book, pan.minimumNumberOfTouches == 1, pan.maximumNumberOfTouches != 1 { pan.maximumNumberOfTouches = 1 }
                         if pan.isEnabled != enabled { pan.isEnabled = enabled }
                     }
                 }
@@ -356,18 +263,17 @@ struct MangaPager: UIViewControllerRepresentable {
         private func reconcile() {
             guard mounted, state.flight == nil, let container,
                   parent.current != state.shown, let target = host(parent.current) else { return }
+            // UIKit may begin a pan before willTransitionTo is delivered.
+            // Observe its end and retry the queued logical selection outside the gesture.
+            if parent.mode == .book, container.native?.gestureRecognizers.contains(where: {
+                $0 is UIPanGestureRecognizer && ($0.state == .began || $0.state == .changed)
+            }) == true { return }
             let forward = ReaderPagerState.forward(from: state.shown, to: target.index, rtl: parent.rtl)
             guard state.beginProgrammatic(target: target.index) else { return }
             ReaderDiagnostics.event("PagerProgrammaticBegin")
             updateGestureAvailability()
             if let native = container.native {
-                var controllers: [UIViewController] = [target]
-                if parent.mode == .book, let rear = back(state.shown) {
-                    // Apple's single-spine contract: front to display and
-                    // reverse face of the previously displayed page.
-                    controllers.append(rear)
-                }
-                native.setViewControllers(controllers, direction: forward ? .forward : .reverse,
+                native.setViewControllers(ReaderNativeBookContract.controllers(front: target), direction: forward ? .forward : .reverse,
                                           animated: !parent.reduceMotion) { [weak self, weak native] _ in
                     guard let self, self.mounted else { return }
                     let actual = self.visibleIndex(in: native) ?? target.index
@@ -413,18 +319,12 @@ struct MangaPager: UIViewControllerRepresentable {
         }
 
         func pageViewController(_ pvc: UIPageViewController, viewControllerBefore vc: UIViewController) -> UIViewController? {
-            if parent.mode == .book, let face = bookFace(of: vc) {
-                return face.neighbor(forward: false, rtl: parent.rtl, count: parent.count).flatMap { controller(for: $0) }
-            }
             guard let h = vc as? Host,
                   let i = ReaderPagerState.neighbor(of: h.index, forward: false, rtl: parent.rtl, count: parent.count) else { return nil }
             return host(i)
         }
 
         func pageViewController(_ pvc: UIPageViewController, viewControllerAfter vc: UIViewController) -> UIViewController? {
-            if parent.mode == .book, let face = bookFace(of: vc) {
-                return face.neighbor(forward: true, rtl: parent.rtl, count: parent.count).flatMap { controller(for: $0) }
-            }
             guard let h = vc as? Host,
                   let i = ReaderPagerState.neighbor(of: h.index, forward: true, rtl: parent.rtl, count: parent.count) else { return nil }
             return host(i)

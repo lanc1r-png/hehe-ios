@@ -26,21 +26,16 @@ struct ReaderPagerStateTests {
         precondition(ReaderPagerMode(setting: "unknown", reduceMotion: false) == .slide)
         precondition(ReaderPagerMode(setting: "book", reduceMotion: true) == .fade)
 
-        // Every logical pair must be separated by one physical reverse face,
-        // with no phantom page past either boundary (including the end card).
+        // The native book contract must never insert a second controller for a reverse face.
+        precondition(!ReaderNativeBookContract.isDoubleSided)
         for rtl in [false, true] {
             for count in 1...8 {
                 for index in 0..<count {
-                    let front = ReaderBookFace.front(index)
+                    precondition(ReaderNativeBookContract.controllers(front: index) == [index])
                     for forward in [false, true] {
-                        let next = ReaderPagerState.neighbor(of: index, forward: forward, rtl: rtl, count: count)
-                        let rear = front.neighbor(forward: forward, rtl: rtl, count: count)
-                        if let next {
-                            precondition(rear == .back(forward ? index : next))
-                            precondition(rear?.neighbor(forward: forward, rtl: rtl, count: count) == .front(next))
-                            precondition(rear?.neighbor(forward: !forward, rtl: rtl, count: count) == front)
-                        } else {
-                            precondition(rear == nil)
+                        if let next = ReaderPagerState.neighbor(of: index, forward: forward, rtl: rtl, count: count) {
+                            precondition(ReaderNativeBookContract.controllers(front: next) == [next])
+                            precondition(ReaderPagerState.neighbor(of: next, forward: !forward, rtl: rtl, count: count) == index)
                         }
                     }
                 }
