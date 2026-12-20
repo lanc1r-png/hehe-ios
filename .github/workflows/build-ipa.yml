@@ -19,6 +19,8 @@ jobs:
           fi
       - name: Install XcodeGen
         run: brew install xcodegen
+      - name: Reader regression tests
+        run: bash Tests/run-reader-tests.sh
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Build (no signing)

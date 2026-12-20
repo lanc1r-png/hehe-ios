@@ -1,0 +1,54 @@
+import Foundation
+
+/// Где остановился читатель: глава и место внутри неё (страница манги или смещение в тексте ранобэ).
+struct ReadPos: Codable {
+    var c: Int      // id главы
+    var p: Int      // манга: страница с нуля; ранобэ (страницы): смещение в тексте
+    var b: Int      // ранобэ (прокрутка): номер блока
+    var pct: Int    // прочитано в главе, %
+    var t: Int      // когда, секунды
+    var n: Int? = nil   // манга: всего страниц в главе
+    var mangaFraction: Double? = nil // положение внутри исходной страницы ленты
+    var mangaSourcePage: Int? = nil // номер страницы источника (post_page)
+}
+
+/// Position relative to a source image, independent of screen width.
+struct MangaStripPosition: Equatable {
+    var page: Int = 0
+    var fraction: Double = 0
+
+    static func restore(_ saved: ReadPos, sourcePages: [Int]) -> Self {
+        guard !sourcePages.isEmpty else { return Self() }
+        let source = saved.mangaSourcePage.flatMap { sourcePages.firstIndex(of: $0) }
+        return Self(page: min(max(source ?? saved.p, 0), sourcePages.count - 1),
+                    fraction: clamp(saved.mangaFraction ?? 0))
+    }
+
+    private static func clamp(_ value: Double) -> Double {
+        value.isFinite ? min(max(value, 0), 1) : 0
+    }
+
+    func offset(start: CGFloat, height: CGFloat) -> CGFloat {
+        start + max(height, 1) * CGFloat(min(Self.clamp(fraction), 0.999999))
+    }
+
+    static func measure(page: Int, offset: CGFloat, start: CGFloat, height: CGFloat) -> Self {
+        Self(page: page, fraction: clamp(Double((offset - start) / max(height, 1))))
+    }
+}
+
+struct Bookmark: Codable, Identifiable {
+    var id = UUID()
+    let titleKey: Int
+    let chapterID: Int
+    let chapterLabel: String
+    /// Манга: номер страницы (с нуля). Ранобэ: смещение в тексте главы.
+    let position: Int
+    let isText: Bool
+    let snippet: String
+    var note: String
+    let created: Date
+    var mangaFraction: Double? = nil
+    var mangaSourcePage: Int? = nil
+}
+

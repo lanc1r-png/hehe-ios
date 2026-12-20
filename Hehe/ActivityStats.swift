@@ -73,6 +73,7 @@ final class ActivityStore: ObservableObject {
 }
 
 struct StatsView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject private var act = ActivityStore.shared
     @ObservedObject private var prog = ProgressStore.shared
     @ObservedObject private var reads = ReadStore.shared
@@ -159,7 +160,7 @@ struct StatsView: View {
         let list = bars
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
                     tile("Дней подряд", "\(streak)", "flame.fill")
                     tile("Серий досмотрено", "\(episodesFinished)", "checkmark.circle.fill")
                     tile("Глав за неделю", "\(chaptersIn(7))", "book.fill")
@@ -169,7 +170,7 @@ struct StatsView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("", selection: $chart) {
+                    Picker("Тип активности", selection: $chart) {
                         Text("Чтение, глав").tag(0)
                         Text("Просмотр, серий").tag(1)
                     }
