@@ -798,17 +798,21 @@ enum APIError: LocalizedError {
     }
 }
 
-struct CatalogFilter: Equatable {
+struct CatalogFilter: Equatable, Codable {
     var query: String = ""
     var sortBy: SortOption = .views
     var genres: Set<Int> = []
     var tags: Set<Int> = []
     var types: Set<Int> = []
     var statuses: Set<Int> = []
+    var yearFrom: Int? = nil
+    var yearTo: Int? = nil
 
-    var activeCount: Int { genres.count + tags.count + types.count + statuses.count }
+    var hasYear: Bool { yearFrom != nil || yearTo != nil }
+    var yearLabel: String { CatalogFilterPolicy.yearLabel(from: yearFrom, to: yearTo) }
+    var activeCount: Int { genres.count + tags.count + types.count + statuses.count + (hasYear ? 1 : 0) }
 
-    enum SortOption: String, CaseIterable, Identifiable {
+    enum SortOption: String, CaseIterable, Identifiable, Codable {
         case rating = "rate_avg"
         case views = "views"
         case newest = "created_at"
@@ -999,12 +1003,12 @@ actor AnimelibAPI {
         ["Referer": "https://v5.animelib.org/", "Origin": "https://v5.animelib.org"]
     }
 
-    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type) async throws -> T {
+    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type, site: LibSite? = nil) async throws -> T {
         guard var comps = URLComponents(string: apiURL + path) else { throw APIError.badURL }
         if !query.isEmpty { comps.queryItems = query }
         guard let url = comps.url else { throw APIError.badURL }
         var req = URLRequest(url: url)
-        for (k, v) in siteHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        for (k, v) in headers(for: site ?? LibSite.current) { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         // вошедшему пользователю сайт показывает и тайтлы 18+ (гостям они скрыты)
         let tok = Keychain.get("lib.token")
@@ -1111,7 +1115,13 @@ actor AnimelibAPI {
         for id in filter.tags.sorted() { q.append(.init(name: "tags[]", value: String(id))) }
         for id in filter.types.sorted() { q.append(.init(name: "types[]", value: String(id))) }
         for id in filter.statuses.sorted() { q.append(.init(name: "status[]", value: String(id))) }
-        let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self)
+        q += CatalogFilterPolicy.yearQuery(from: filter.yearFrom, to: filter.yearTo)
+        let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self, site: site)
+        // Do not silently present an unfiltered catalog if the source ignores year bounds.
+        if filter.hasYear, r.data.contains(where: {
+            guard let year = CatalogFilterPolicy.releaseYear($0.releaseDateString) else { return false }
+            return !CatalogFilterPolicy.contains(year, from: filter.yearFrom, to: filter.yearTo)
+        }) { throw CatalogFilterPolicy.UnsupportedYearFilter() }
         let hasNext = r.meta?.hasNextPage ?? !r.data.isEmpty
         return (r.data, hasNext)
     }
@@ -1263,27 +1273,41 @@ actor AnimelibAPI {
         return (sim, rel, adapt, notes.joined(separator: "; "))
     }
 
-    /// Списки жанров, тегов, типов и статусов берём у сайта.
-    func filterOptions() async -> FilterOptions {
+    /// Constants are network-wide. Keep the site's declared membership rather than mixing formats.
+    private struct ScopedConstant: Decodable {
+        let item: NamedItem
+        let sites: [Int]?
+        private enum CodingKeys: String, CodingKey { case sites = "site_ids" }
+        init(from decoder: Decoder) throws {
+            item = try NamedItem(from: decoder)
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            sites = (try? c.decode([Int].self, forKey: .sites))
+                ?? (try? c.decode([String].self, forKey: .sites)).map { $0.compactMap(Int.init) }
+        }
+    }
+
+    func filterOptions(for site: LibSite) async -> FilterOptions {
         var o = FilterOptions()
-        o.genres = await constantList("genres", keys: ["genres"])
-        o.tags = await constantList("tags", keys: ["tags"])
-        o.types = await constantList("types", keys: ["types", "type"])
-        o.statuses = await constantList("status", keys: ["status", "statuses"])
+        o.genres = await constantList("genres", keys: ["genres"], site: site)
+        o.tags = await constantList("tags", keys: ["tags"], site: site)
+        o.types = await constantList("types", keys: ["types", "type"], site: site)
+        o.statuses = await constantList("status", keys: ["status", "statuses"], site: site)
         return o
     }
 
-    private func constantList(_ field: String, keys: [String]) async -> [NamedItem] {
+    private func constantList(_ field: String, keys: [String], site: LibSite) async -> [NamedItem] {
         let q = [URLQueryItem(name: "fields[]", value: field)]
-        guard let dict = try? await get("/constants", query: q, as: Envelope<[String: [NamedItem]]>.self).data else {
+        guard let dict = try? await get("/constants", query: q, as: Envelope<[String: [ScopedConstant]]>.self, site: site).data else {
             return []
         }
-        var list: [NamedItem] = []
-        for k in keys {
-            if let v = dict[k] { list = v; break }
-        }
-        if list.isEmpty { list = dict.values.first ?? [] }
-        return list.filter { $0.id != nil && !$0.title.isEmpty }
+        let list = keys.compactMap { dict[$0] }.first ?? []
+        var seen = Set<Int>()
+        return list.compactMap { entry in
+            guard let id = entry.item.id, !entry.item.title.isEmpty,
+                  CatalogFilterPolicy.includesSite(entry.sites, siteID: Int(site.id) ?? -1),
+                  seen.insert(id).inserted else { return nil }
+            return entry.item
+        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     /// `site` — для фоновых задач (загрузки): запрос идёт к сайту задачи, даже если ты переключил вкладку.
@@ -5913,7 +5937,8 @@ final class SearchHistory: ObservableObject {
 @MainActor
 final class CatalogViewModel: ObservableObject {
     @Published var items: [Anime] = []
-    @Published var filter = CatalogFilter()
+    @Published var filter: CatalogFilter
+    private let site = LibSite.current
     @Published var isLoading = false
     @Published var error: String?
     @Published var options = FilterOptions()
@@ -5927,7 +5952,27 @@ final class CatalogViewModel: ObservableObject {
     @Published private(set) var newIDs: Set<Int> = []
     private var newIDsLoaded = false
 
-    var showsUpdateMarks: Bool { LibSite.current.isBook && filter.sortBy == .lastEpisode }
+    init() {
+        let key = "catalog.filters.v1." + LibSite.current.key
+        if let data = UserDefaults.standard.data(forKey: key),
+           var saved = try? JSONDecoder().decode(CatalogFilter.self, from: data) {
+            saved.query = ""
+            if !CatalogFilterPolicy.valid(from: saved.yearFrom, to: saved.yearTo) {
+                saved.yearFrom = nil; saved.yearTo = nil
+            }
+            filter = saved
+        } else { filter = CatalogFilter() }
+    }
+
+    func persistFilters() {
+        var saved = filter
+        saved.query = ""
+        if let data = try? JSONEncoder().encode(saved) {
+            UserDefaults.standard.set(data, forKey: "catalog.filters.v1." + site.key)
+        }
+    }
+
+    var showsUpdateMarks: Bool { site.isBook && filter.sortBy == .lastEpisode }
 
     func loadNewIDs() async {
         guard showsUpdateMarks, !newIDsLoaded else { return }
@@ -5954,6 +5999,7 @@ final class CatalogViewModel: ObservableObject {
     func loadMore() async {
         guard hasNext, !isLoading else { return }
         isLoading = true
+        error = nil
         let gen = generation
         defer { if gen == generation { isLoading = false } }
         do {
@@ -5987,12 +6033,18 @@ final class CatalogViewModel: ObservableObject {
 
     func resetFilters() {
         filter.genres = []; filter.tags = []; filter.types = []; filter.statuses = []
+        filter.yearFrom = nil; filter.yearTo = nil
     }
 
     func loadOptionsIfNeeded(force: Bool = false) async {
         guard !optionsLoading, force || options.isEmpty else { return }
         optionsLoading = true
-        options = await AnimelibAPI.shared.filterOptions()
+        let loaded = await AnimelibAPI.shared.filterOptions(for: site)
+        // Keep a previously loaded category if a retry temporarily fails.
+        if !loaded.genres.isEmpty { options.genres = loaded.genres }
+        if !loaded.tags.isEmpty { options.tags = loaded.tags }
+        if !loaded.types.isEmpty { options.types = loaded.types }
+        if !loaded.statuses.isEmpty { options.statuses = loaded.statuses }
         optionsLoading = false
     }
 }
@@ -6029,80 +6081,235 @@ struct SearchBar: View {
     }
 }
 
-struct OptionBlock: View {
+/// Searchable, alphabetized options; selections remain visible independently of search.
+private struct CatalogOptionPicker: View {
     let title: String
     let items: [NamedItem]
-    let keyPath: WritableKeyPath<CatalogFilter, Set<Int>>
-    @ObservedObject var vm: CatalogViewModel
+    @Binding var selected: Set<Int>
+    @State private var search = ""
+
+    private var chosen: [NamedItem] { items.filter { $0.id.map(selected.contains) ?? false } }
+    private var available: [NamedItem] {
+        items.filter { item in
+            !(item.id.map(selected.contains) ?? false) &&
+            (search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+             item.title.localizedStandardContains(search.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+    }
+
+    private func option(_ item: NamedItem) -> some View {
+        let checked = item.id.map(selected.contains) ?? false
+        return Button {
+            guard let id = item.id else { return }
+            if checked { selected.remove(id) } else { selected.insert(id) }
+            Haptics.select()
+        } label: {
+            HStack(spacing: 12) {
+                Text(item.title).foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(checked ? Theme.accent : Color.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(checked ? .isSelected : [])
+    }
 
     var body: some View {
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(.headline)
-                FlowLayout(spacing: 8) {
-                    ForEach(items, id: \.id) { item in
-                        Chip(title: item.title,
-                             selected: item.id.map { vm.filter[keyPath: keyPath].contains($0) } ?? false) {
-                            if let id = item.id { vm.toggle(keyPath, id) }
-                        }
+        List {
+            if !selected.isEmpty {
+                Section("Выбрано · \(selected.count)") {
+                    ForEach(chosen, id: \.id) { option($0) }
+                    if chosen.count < selected.count {
+                        Text("Часть выбранных параметров недоступна в справочнике.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
+                    Button("Очистить выбор") { selected.removeAll() }
                 }
             }
+            Section("Все параметры") {
+                if available.isEmpty {
+                    Text(search.isEmpty ? "Нет доступных параметров" : "Ничего не найдено")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(available, id: \.id) { option($0) }
+            }
         }
+        .listStyle(.insetGrouped)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Поиск")
+    }
+}
+
+private struct CatalogYearPicker: View {
+    @Binding var from: String
+    @Binding var to: String
+
+    private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
+    private var valid: Bool { CatalogFilterPolicy.validInput(from: from, to: to) }
+
+    private func set(_ lower: Int?, _ upper: Int?) {
+        from = lower.map(String.init) ?? ""
+        to = upper.map(String.init) ?? ""
+    }
+
+    var body: some View {
+        Form {
+            Section("Период") {
+                HStack {
+                    Text("От")
+                    TextField("Любой год", text: $from)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityLabel("Год выпуска от")
+                }
+                HStack {
+                    Text("До")
+                    TextField("Любой год", text: $to)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityLabel("Год выпуска до")
+                }
+                if !valid {
+                    Text("Введите годы от 1800 до \(currentYear + 10). Начало не может быть позже конца.")
+                        .font(.footnote).foregroundStyle(.red)
+                }
+            }
+            Section("Быстрый выбор") {
+                Button(String(currentYear)) { set(currentYear, currentYear) }
+                Button(String(currentYear - 1)) { set(currentYear - 1, currentYear - 1) }
+                ForEach([2020, 2010, 2000, 1990, 1980], id: \.self) { decade in
+                    Button("\(decade)-е") { set(decade, decade + 9) }
+                }
+                Button("Любой год") { set(nil, nil) }
+            }
+        }
+        .navigationTitle("Год выпуска")
+        .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
     }
 }
 
 struct FilterSheet: View {
     @ObservedObject var vm: CatalogViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var draft: CatalogFilter
+    @State private var fromYear: String
+    @State private var toYear: String
+
+    init(vm: CatalogViewModel) {
+        self.vm = vm
+        _draft = State(initialValue: vm.filter)
+        _fromYear = State(initialValue: vm.filter.yearFrom.map(String.init) ?? "")
+        _toYear = State(initialValue: vm.filter.yearTo.map(String.init) ?? "")
+    }
+
+    private var validYears: Bool { CatalogFilterPolicy.validInput(from: fromYear, to: toYear) }
+    private var yearSummary: String {
+        validYears ? CatalogFilterPolicy.yearLabel(from: CatalogFilterPolicy.parseInput(fromYear), to: CatalogFilterPolicy.parseInput(toYear)) : "Проверьте период"
+    }
+
+    private func category(_ title: String, icon: String, items: [NamedItem],
+                          key: WritableKeyPath<CatalogFilter, Set<Int>>) -> some View {
+        let value = draft[keyPath: key]
+        let names = items.filter { $0.id.map(value.contains) ?? false }.map(\.title)
+        let summary = value.isEmpty ? "Любые" : (names.count == value.count && names.count <= 2 ? names.joined(separator: ", ") : "Выбрано: \(value.count)")
+        let selection = Binding<Set<Int>>(get: { draft[keyPath: key] }, set: { draft[keyPath: key] = $0 })
+        return NavigationLink {
+            CatalogOptionPicker(title: title, items: items, selected: selection)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Label(title, systemImage: icon)
+                    .foregroundStyle(.primary)
+                Text(summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .padding(.vertical, 4)
+            .frame(minHeight: 44, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func apply() {
+        guard validYears else { return }
+        draft.yearFrom = CatalogFilterPolicy.parseInput(fromYear)
+        draft.yearTo = CatalogFilterPolicy.parseInput(toYear)
+        // The text query may have changed outside the sheet; preserve it.
+        draft.query = vm.filter.query
+        vm.filter = draft
+        vm.persistFilters()
+        dismiss()
+        Task { await vm.reload() }
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Сортировка").font(.headline)
-                        FlowLayout(spacing: 8) {
-                            ForEach(CatalogFilter.SortOption.allCases) { opt in
-                                Chip(title: opt.label(LibSite.current.isBook), selected: vm.filter.sortBy == opt) {
-                                    vm.filter.sortBy = opt
-                                }
-                            }
+            Form {
+                Section("Основные") {
+                    Picker("Сортировка", selection: $draft.sortBy) {
+                        ForEach(CatalogFilter.SortOption.allCases) { opt in
+                            Text(opt.label(LibSite.current.isBook)).tag(opt)
                         }
                     }
-
-                    if vm.optionsLoading {
-                        HStack { ProgressView(); Text("Загружаю жанры и теги…").foregroundStyle(.secondary) }
-                    } else if vm.options.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Не удалось загрузить жанры и теги.").foregroundStyle(.secondary)
-                            Button("Повторить") { Task { await vm.loadOptionsIfNeeded(force: true) } }
+                    category(LibSite.current.isRanobe ? "Тип / происхождение" : "Тип произведения",
+                             icon: "square.grid.2x2", items: vm.options.types, key: \.types)
+                    category("Статус", icon: "circle.dotted", items: vm.options.statuses, key: \.statuses)
+                    NavigationLink {
+                        CatalogYearPicker(from: $fromYear, to: $toYear)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label("Год выпуска", systemImage: "calendar").foregroundStyle(.primary)
+                            Text(yearSummary).font(.subheadline).foregroundStyle(validYears ? Color.secondary : Color.red)
                         }
+                        .padding(.vertical, 4)
+                        .frame(minHeight: 44, alignment: .leading)
                     }
-
-                    OptionBlock(title: "Тип", items: vm.options.types, keyPath: \.types, vm: vm)
-                    OptionBlock(title: "Статус", items: vm.options.statuses, keyPath: \.statuses, vm: vm)
-                    OptionBlock(title: "Жанры", items: vm.options.genres, keyPath: \.genres, vm: vm)
-                    OptionBlock(title: "Теги", items: vm.options.tags, keyPath: \.tags, vm: vm)
                 }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Section("Содержание") {
+                    category("Жанры", icon: "square.stack", items: vm.options.genres, key: \.genres)
+                    category("Темы и теги", icon: "tag", items: vm.options.tags, key: \.tags)
+                }
+                if vm.optionsLoading {
+                    Section {
+                        HStack { ProgressView(); Text("Загружаю параметры…").foregroundStyle(.secondary) }
+                    }
+                } else if vm.options.genres.isEmpty || vm.options.tags.isEmpty || vm.options.types.isEmpty || vm.options.statuses.isEmpty {
+                    Section {
+                        Text("Некоторые параметры недоступны у источника.").foregroundStyle(.secondary)
+                        Button("Обновить справочники") { Task { await vm.loadOptionsIfNeeded(force: true) } }
+                    }
+                }
             }
-            .background(AppBackground())
             .navigationTitle("Фильтры")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Сбросить") { vm.resetFilters() }
-                        .disabled(vm.filter.activeCount == 0)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Показать") {
-                        dismiss()
-                        Task { await vm.reload() }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Сбросить") {
+                        draft = CatalogFilter()
+                        fromYear = ""; toYear = ""
                     }
-                    .bold()
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Закрыть без применения")
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button(action: apply) {
+                    Text("Показать результаты")
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(Theme.accent)
+                .disabled(!validYears)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(.regularMaterial)
             }
         }
         .task { await vm.loadOptionsIfNeeded() }
@@ -6217,6 +6424,7 @@ struct CatalogView: View {
         for id in f.statuses.sorted() { out.append(.init(id: "s\(id)", title: name(o.statuses, id, "Статус")) { vm.filter.statuses.remove(id) }) }
         for id in f.genres.sorted() { out.append(.init(id: "g\(id)", title: name(o.genres, id, "Жанр")) { vm.filter.genres.remove(id) }) }
         for id in f.tags.sorted() { out.append(.init(id: "k\(id)", title: name(o.tags, id, "Тег")) { vm.filter.tags.remove(id) }) }
+        if f.hasYear { out.append(.init(id: "year", title: f.yearLabel) { vm.filter.yearFrom = nil; vm.filter.yearTo = nil }) }
         return out
     }
 
@@ -6341,6 +6549,13 @@ struct CatalogView: View {
                 }
                 .padding(.horizontal, 14)
                 if vm.isLoading { ProgressView().padding() }
+                else if let error = vm.error, !vm.items.isEmpty {
+                    VStack(spacing: 8) {
+                        Text(error).font(.footnote).foregroundStyle(.secondary)
+                        Button("Повторить") { Task { await vm.loadMore() } }
+                    }
+                    .padding()
+                }
             }
             .scrollDismissesKeyboard(.immediately)
             .refreshable { await vm.reload() }
@@ -6357,6 +6572,7 @@ struct CatalogView: View {
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0) }
             .navigationDestination(isPresented: $showRandom) { randomDestination }
             .sheet(isPresented: $showFilters) { FilterSheet(vm: vm) }
+            .onChange(of: vm.filter) { _ in vm.persistFilters() }
             .task { if vm.items.isEmpty { await vm.reload() } }
             .task { await SiteListSync.syncIfDue() }
             .onReceive(RateLimitState.shared.$resumed.dropFirst()) { _ in
@@ -6374,7 +6590,8 @@ struct CatalogView: View {
                 if let q = router.pendingQuery { vm.filter.query = q; router.pendingQuery = nil; changed = true }
                 if let so = router.pendingSort { vm.filter.sortBy = so; router.pendingSort = nil; changed = true }
                 if let g = router.pendingGenres, let t = router.pendingTags {
-                    vm.filter.genres = g; vm.filter.tags = t; vm.filter.types = []; vm.filter.statuses = []
+                    vm.resetFilters()
+                    vm.filter.genres = g; vm.filter.tags = t
                     router.pendingGenres = nil; router.pendingTags = nil; changed = true
                 }
                 if changed { Task { await vm.reload() } }

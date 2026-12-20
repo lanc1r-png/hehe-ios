@@ -39,3 +39,6 @@ swiftc Hehe/AnimePlaybackPolicy.swift Tests/AnimePlaybackPolicyTests.swift -o "$
 "$temp/anime-playback-tests"
 swiftc Hehe/TitleMetadata.swift Tests/TitleMetadataTests.swift -o "$temp/title-metadata-tests"
 "$temp/title-metadata-tests"
+
+ swiftc Hehe/CatalogFilterPolicy.swift Tests/CatalogFilterPolicyTests.swift -o "$temp/catalog-filter-tests"
+"$temp/catalog-filter-tests"
