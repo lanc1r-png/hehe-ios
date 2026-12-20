@@ -14040,78 +14040,124 @@ struct BookPager: UIViewControllerRepresentable {
     let count: Int
     @Binding var current: Int
     var backColor: UIColor = .black
-    var themedBack = false
     var rtl = false
     let content: (Int) -> AnyView
 
     final class Host: UIHostingController<AnyView> {
         var index = 0
-        var isBack = false
     }
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
         var parent: BookPager
-        var shown = 0
-        init(_ p: BookPager) { parent = p }
-
-        func host(_ i: Int) -> Host? {
-            guard i >= 0, i < parent.count else { return nil }
-            let h = Host(rootView: parent.content(i))
-            h.index = i
-            h.view.backgroundColor = .black
-            return h
+        private var state: ReaderPagerState
+        private var mounted = true
+        private weak var native: UIPageViewController?
+        init(_ p: BookPager) {
+            parent = p
+            state = ReaderPagerState(shown: min(max(p.current, 0), max(p.count - 1, 0)))
         }
 
-        // Оборот листа: однотонный экран цвета темы, чтобы не светился белым.
-        func back(_ i: Int) -> Host? {
-            guard i >= 0, i < parent.count else { return nil }
-            let page = parent.content(i)
-            let h = Host(rootView: AnyView(
-                ZStack {
-                    Color(parent.backColor)
-                    page.scaleEffect(x: -1, y: 1).opacity(0.16)
-                }.clipped()
-            ))
+        func host(_ i: Int) -> Host? {
+            guard (0..<parent.count).contains(i) else { return nil }
+            let h = Host(rootView: parent.content(i))
             h.index = i
-            h.isBack = true
             h.view.backgroundColor = parent.backColor
             return h
         }
 
+        func install(_ pvc: UIPageViewController) {
+            native = pvc
+            if let h = host(state.shown) {
+                pvc.setViewControllers(ReaderNativeBookContract.controllers(front: h), direction: .forward, animated: false)
+            }
+            for recognizer in pvc.gestureRecognizers where recognizer is UIPanGestureRecognizer {
+                recognizer.addTarget(self, action: #selector(observePan(_:)))
+            }
+        }
+
+        @objc private func observePan(_ recognizer: UIPanGestureRecognizer) {
+            guard recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let pvc = self.native else { return }
+                self.reconcile(pvc)
+            }
+        }
+
         func pageViewController(_ pvc: UIPageViewController, viewControllerBefore vc: UIViewController) -> UIViewController? {
-            guard let h = vc as? Host else { return nil }
-            if !parent.themedBack { return host(h.index + (parent.rtl ? 1 : -1)) }
-            return h.isBack ? host(h.index) : back(h.index - 1)
+            guard let h = vc as? Host,
+                  let before = ReaderPagerState.neighbor(of: h.index, forward: false, rtl: parent.rtl, count: parent.count)
+            else { return nil }
+            return host(before)
         }
 
         func pageViewController(_ pvc: UIPageViewController, viewControllerAfter vc: UIViewController) -> UIViewController? {
-            guard let h = vc as? Host else { return nil }
-            if !parent.themedBack { return host(h.index + (parent.rtl ? -1 : 1)) }
-            return h.isBack ? host(h.index + 1) : back(h.index)
+            guard let h = vc as? Host,
+                  let after = ReaderPagerState.neighbor(of: h.index, forward: true, rtl: parent.rtl, count: parent.count)
+            else { return nil }
+            return host(after)
+        }
+
+        func pageViewController(_ pvc: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) {
+            _ = state.beginInteractive()
         }
 
         func pageViewController(_ pvc: UIPageViewController, didFinishAnimating finished: Bool,
                                 previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
-            guard completed, let h = pvc.viewControllers?.first as? Host, !h.isBack else { return }
-            shown = h.index
-            if parent.current != h.index { parent.current = h.index }
+            guard mounted, case .interactive = state.flight else { return }
+            let actual = (pvc.viewControllers?.first as? Host)?.index ?? state.shown
+            if let selection = state.finishInteractive(actual: actual, completed: completed, requested: parent.current) {
+                parent.current = selection
+            }
+            DispatchQueue.main.async { [weak self, weak pvc] in
+                guard let self, let pvc else { return }
+                self.reconcile(pvc)
+            }
+        }
+
+        func reconcile(_ pvc: UIPageViewController) {
+            guard mounted, state.flight == nil, parent.count > 0 else { return }
+            guard !pvc.gestureRecognizers.contains(where: {
+                $0 is UIPanGestureRecognizer && ($0.state == .began || $0.state == .changed)
+            }) else { return }
+            let target = min(max(parent.current, 0), parent.count - 1)
+            guard target != state.shown, let h = host(target) else { return }
+            let forward = ReaderPagerState.forward(from: state.shown, to: target, rtl: parent.rtl)
+            guard state.beginProgrammatic(target: target) else { return }
+            pvc.setViewControllers(ReaderNativeBookContract.controllers(front: h), direction: forward ? .forward : .reverse,
+                                   animated: !UIAccessibility.isReduceMotionEnabled) { [weak self, weak pvc] _ in
+                guard let self, let pvc, self.mounted else { return }
+                let actual = (pvc.viewControllers?.first as? Host)?.index ?? target
+                self.state.finishProgrammatic(actual: actual)
+                DispatchQueue.main.async { [weak self, weak pvc] in
+                    guard let self, let pvc else { return }
+                    self.reconcile(pvc)
+                }
+            }
+        }
+
+        func stop(_ pvc: UIPageViewController) {
+            mounted = false
+            for recognizer in pvc.gestureRecognizers where recognizer is UIPanGestureRecognizer {
+                recognizer.removeTarget(self, action: #selector(observePan(_:)))
+            }
+            native = nil
+            pvc.delegate = nil
+            pvc.dataSource = nil
         }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIViewController(context: Context) -> UIPageViewController {
-        let pvc = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        let pvc = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal,
+                                       options: [.spineLocation: UIPageViewController.SpineLocation.min.rawValue])
+        // A single front requires a single-sided spine. UIKit supplies the reverse.
+        pvc.isDoubleSided = ReaderNativeBookContract.isDoubleSided
         pvc.dataSource = context.coordinator
         pvc.delegate = context.coordinator
-        pvc.isDoubleSided = themedBack
         pvc.view.backgroundColor = backColor
-        // Свои зоны касаний у нас есть, встроенные отключаем, чтобы страницы не листались дважды.
+        context.coordinator.install(pvc)
         for g in pvc.gestureRecognizers where g is UITapGestureRecognizer { g.isEnabled = false }
-        if let h = context.coordinator.host(current) {
-            pvc.setViewControllers([h], direction: .forward, animated: false)
-            context.coordinator.shown = current
-        }
         return pvc
     }
 
@@ -14119,12 +14165,11 @@ struct BookPager: UIViewControllerRepresentable {
         let c = context.coordinator
         c.parent = self
         pvc.view.backgroundColor = backColor
-        if pvc.isDoubleSided != themedBack { pvc.isDoubleSided = themedBack }
-        if c.shown != current, let h = c.host(current) {
-            let dir: UIPageViewController.NavigationDirection = (current > c.shown) != rtl ? .forward : .reverse
-            c.shown = current
-            pvc.setViewControllers([h], direction: dir, animated: true)
-        }
+        c.reconcile(pvc)
+    }
+
+    static func dismantleUIViewController(_ pvc: UIPageViewController, coordinator: Coordinator) {
+        coordinator.stop(pvc)
     }
 }
 
@@ -14955,11 +15000,6 @@ struct MangaReaderView: View {
             return physical.map { page in
                 ReaderPageCache.cachedImage(page)?.size ?? (options.fit == "original" ? .zero : CGSize(width: page.width, height: page.height))
             }
-        }, bookBackImages: { i in
-            guard plan.slots.indices.contains(i) else { return [] }
-            let images = plan.slots[i].map { pages[$0] }
-            let physical = options.rtl ? Array(images.reversed()) : images
-            return physical.map { ReaderPageCache.cachedImage($0) }
         }) { i, onPagingBlocked, onTap, reportBookSize in
             if plan.slots.indices.contains(i) {
                 let images = plan.slots[i].map { pages[$0] }
@@ -16704,8 +16744,9 @@ struct NovelReaderView: View {
                     let count = pages.count + 1
                     switch novelAnim {
                     case "book":
-                        BookPager(count: count, current: $pageIndex, backColor: UIColor(bg),
-                                  themedBack: true) { i in AnyView(pageContent(i, margins: m)) }
+                        BookPager(count: count, current: $pageIndex, backColor: UIColor(bg)) { i in
+                            AnyView(pageContent(i, margins: m))
+                        }
                     case "fade":
                         ZStack {
                             pageContent(pageIndex, margins: m)
