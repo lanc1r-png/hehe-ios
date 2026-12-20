@@ -332,9 +332,9 @@ struct MangaReaderSettings: View {
             if !strip { animationSection }
             navigationSections
             card {
-                rowLabel("Закладки и Live Text", "bookmark", .purple)
+                rowLabel("Закладки и сохранение страницы", "bookmark", .purple)
                     .frame(minHeight: 52)
-                note("Доступны в нижней панели читалки. Live Text поддерживает выделение, копирование и системный перевод, если доступны на устройстве.")
+                note("Кнопка загрузки в нижней панели сохраняет текущую страницу в исходном качестве в Фото. Для разворота можно выбрать страницу.")
                     .padding(.bottom, 12)
                 if own {
                     divider()

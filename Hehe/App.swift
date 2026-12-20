@@ -14610,7 +14610,14 @@ struct MangaReaderView: View {
     @State private var globalOptions: MangaReaderOptions
     @State private var showBookmarks = false
     @State private var pendingBookmark: Bookmark?
-    @State private var liveTextPage: MangaPage?
+    @State private var savingPage = false
+    @State private var pageSaveTask: Task<Void, Never>?
+    @State private var pageSaveNotice: String?
+    @State private var pageSaveAlert: String?
+    @State private var pageFile: MangaPageFileDocument?
+    @State private var pageFileType = UTType.data
+    @State private var pageFileName = "manga-page"
+    @State private var showingPageFileExporter = false
     @State private var zoomPage: MangaPage?
     @ObservedObject private var bookmarks = BookmarkStore.shared
     @AppStorage("manga.tapzones") private var legacyTapZones = true
@@ -14905,7 +14912,7 @@ struct MangaReaderView: View {
     private var autoMayRun: Bool {
         autoOn && vertical && !loading && loadedChapterID == chapter?.id && !pages.isEmpty &&
         chromeHidden && !sliding && !showSettings && commentsContext == nil && !showChapters &&
-        !showBookmarks && liveTextPage == nil && zoomPage == nil
+        !showBookmarks && !savingPage && zoomPage == nil
     }
 
     private func setAuto(_ on: Bool) {
@@ -15202,6 +15209,84 @@ struct MangaReaderView: View {
         }
     }
 
+    // The final chapter card is not an image. In a spread use the original
+    // source index, and in a strip snapshot the visible anchor at tap time.
+    private var exportableSourceIndices: [Int] {
+        guard !loading, loadedChapterID == chapter?.id, pages.indices.contains(current) else { return [] }
+        return spreadPlan.sources(at: current).filter { pages.indices.contains($0) }
+    }
+
+    private var pageDownloadAvailable: Bool {
+        guard !loading, loadedChapterID == chapter?.id, !pages.isEmpty else { return false }
+        return vertical ? !reachedEnd : !exportableSourceIndices.isEmpty
+    }
+
+    private var pageDownloadIcon: some View {
+        Group {
+            if savingPage { ProgressView() }
+            else { Image(systemName: "arrow.down.to.line") }
+        }
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
+    private func exportTarget(source: Int?) -> (page: MangaPage, chapterID: Int)? {
+        guard pageDownloadAvailable else { return nil }
+        if vertical {
+            // The scroll callback can lag behind a seamless chapter boundary.
+            // Resolve the measured chapter/page together rather than using a stale index.
+            if let (key, _) = stripSnapshot {
+                guard let chapterIndex = chapters.firstIndex(where: { $0.id == key.chapterID }) else { return nil }
+                let actual = pagesForChapter(chapterIndex)
+                guard actual.indices.contains(key.sourceIndex) else { return nil }
+                return (actual[key.sourceIndex], key.chapterID)
+            }
+            guard let chapter, pages.indices.contains(scrollPage) else { return nil }
+            return (pages[scrollPage], chapter.id)
+        }
+        let choices = exportableSourceIndices
+        guard let chapter, let source = source ?? choices.first, choices.contains(source) else { return nil }
+        return (pages[source], chapter.id)
+    }
+
+    private func saveCurrentPage(source: Int? = nil) {
+        guard !savingPage, let target = exportTarget(source: source) else { return }
+        pauseForInteraction()
+        Haptics.tap()
+        let referer = LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer
+        let filename = "manga-\(novel.id)-chapter-\(target.chapterID)-page-\(target.page.commentPage)"
+        savingPage = true
+        pageSaveNotice = nil
+        pageSaveAlert = nil
+        pageFile = nil
+        pageSaveTask = Task { @MainActor in
+            defer { savingPage = false; pageSaveTask = nil }
+            do {
+                let original = try await MangaImageStore.shared.originalImage(for: target.page, referer: referer)
+                try Task.checkCancellation()
+                do {
+                    try await MangaPageExporter.saveToPhotos(original, filename: filename)
+                    try Task.checkCancellation()
+                    Haptics.success()
+                    pageSaveNotice = "Страница \(target.page.commentPage) сохранена в Фото"
+                } catch is CancellationError {
+                    return
+                } catch {
+                    // Preserve the original bytes even when Photos rejects a format or access.
+                    guard !Task.isCancelled else { return }
+                    pageFile = MangaPageFileDocument(data: original.data)
+                    pageFileType = original.type
+                    pageFileName = filename + "." + original.fileExtension
+                    pageSaveAlert = error.localizedDescription
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { pageSaveAlert = error.localizedDescription }
+            }
+        }
+    }
+
     private var extraControls: some View {
         HStack(spacing: 6) {
             Menu {
@@ -15230,30 +15315,24 @@ struct MangaReaderView: View {
                     .frame(minWidth: 44, minHeight: 44)
             }
             .accessibilityLabel("Закладки")
-            if visibleSourceIndices.count > 1 {
+            if !vertical && exportableSourceIndices.count > 1 {
                 Menu {
-                    ForEach(visibleSourceIndices, id: \.self) { source in
-                        Button("Live Text · стр. \(pages[source].commentPage)") {
-                            pauseForInteraction()
-                            liveTextPage = pages[source]
+                    ForEach(exportableSourceIndices, id: \.self) { source in
+                        Button {
+                            saveCurrentPage(source: source)
+                        } label: {
+                            Label("Страница \(pages[source].commentPage)", systemImage: "arrow.down.to.line")
                         }
                     }
                 } label: {
-                    Image(systemName: "text.viewfinder").frame(minWidth: 44, minHeight: 44)
+                    pageDownloadIcon
                 }
-                .accessibilityLabel("Live Text для двух страниц")
+                .disabled(savingPage)
+                .accessibilityLabel("Сохранить страницу разворота")
             } else {
-                Button {
-                    pauseForInteraction()
-                    if vertical, !pages.isEmpty {
-                        let p = min(max(measuredStripPosition.page, 0), pages.count - 1)
-                        liveTextPage = pages[p]
-                    } else if let page = activePage { liveTextPage = page }
-                } label: {
-                    Image(systemName: "text.viewfinder").frame(minWidth: 44, minHeight: 44)
-                }
-                .disabled(activePage == nil)
-                .accessibilityLabel("Live Text")
+                Button { saveCurrentPage() } label: { pageDownloadIcon }
+                    .disabled(savingPage || !pageDownloadAvailable)
+                    .accessibilityLabel("Сохранить текущую страницу")
             }
         }
     }
@@ -15590,7 +15669,49 @@ struct MangaReaderView: View {
             BookmarksSheet(titleKey: novel.readKey, titleName: novel.displayTitle, showHighlights: false,
                            onBookmark: openBookmark, onHighlight: { _ in })
         }
-        .sheet(item: $liveTextPage) { page in MangaLiveTextSheet(page: page) }
+        .alert("Сохранение страницы", isPresented: Binding(get: { pageSaveAlert != nil }, set: { if !$0 { pageSaveAlert = nil } })) {
+            if pageFile != nil {
+                Button("Сохранить в Файлы") { showingPageFileExporter = true }
+            }
+            Button("Закрыть", role: .cancel) { pageFile = nil }
+        } message: {
+            Text(pageSaveAlert ?? "")
+        }
+        .fileExporter(isPresented: $showingPageFileExporter, document: pageFile,
+                      contentType: pageFileType, defaultFilename: pageFileName) { result in
+            pageFile = nil
+            switch result {
+            case .success:
+                Haptics.success()
+                pageSaveNotice = "Страница сохранена в Файлы"
+            case .failure(let error):
+                pageSaveAlert = error.localizedDescription
+            }
+        }
+        .onChange(of: showingPageFileExporter) { presented in
+            if !presented {
+                // A cancelled exporter may not call its completion handler.
+                pageFile = nil
+            }
+        }
+        .overlay(alignment: .top) {
+            if let notice = pageSaveNotice {
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .padding(12)
+                    .mangaReaderGlass(Capsule())
+                    .padding(.horizontal, 12)
+                    .padding(.top, 62)
+                    .allowsHitTesting(false)
+                    .accessibilityAddTraits(.updatesFrequently)
+                    .task(id: notice) {
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        if !Task.isCancelled, pageSaveNotice == notice { pageSaveNotice = nil }
+                    }
+            }
+        }
         .sheet(item: $zoomPage) { page in MangaZoomSheet(page: page, options: options) }
         .task(id: index) {
             // Пока читаешь начало главы, тихо подгружаем первые комментарии к ней.
@@ -15610,6 +15731,7 @@ struct MangaReaderView: View {
             MangaOrientationDelegate.apply("auto")
             prefetchWindow.cancel()
             historyTask?.cancel()
+            pageSaveTask?.cancel()
             autoOn = false
             scroller.stop()
             scroller.detach()

@@ -249,6 +249,45 @@ actor MangaImageStore {
         }
     }
 
+    /// Export the encoded source bytes (not the cached/downsized UIImage).
+    /// Mirrors represent alternate transports for the same source, not quality presets.
+    func originalImage(for page: MangaPage, referer: String) async throws -> MangaOriginalImage {
+        let key = ReaderPageKey(urls: page.urls, referer: referer, width: 0)
+        let urls = orderedURLs(key)
+        let start = ProcessInfo.processInfo.systemUptime
+        var lastError: Error = ReaderImageError(message: "Исходная страница недоступна")
+        var retry = Set<URL>()
+        for round in 0..<2 {
+            for url in urls where round == 0 || retry.contains(url) {
+                try Task.checkCancellation()
+                let remaining = ReaderImageFetchPolicy.remaining(start: start, now: ProcessInfo.processInfo.systemUptime)
+                if !url.isFileURL && remaining <= 0 { break }
+                do {
+                    let bytes = try await Self.boundedData(for: url, referer: referer, priority: .visible,
+                                                          seconds: min(remaining, ReaderImageFetchPolicy.attemptTimeout))
+                    try Task.checkCancellation()
+                    guard let image = MangaOriginalImage(data: bytes) else {
+                        lastError = ReaderImageError(message: "Источник вернул некорректное изображение", retryable: false)
+                        continue
+                    }
+                    if !url.isFileURL { remember(url, referer: referer) }
+                    return image
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    lastError = error
+                    if !url.isFileURL, (error as? ReaderImageError)?.retryable != false { retry.insert(url) }
+                }
+            }
+            if round == 0 {
+                guard !retry.isEmpty, ReaderImageFetchPolicy.remaining(start: start, now: ProcessInfo.processInfo.systemUptime) > 0.7 else { break }
+                try await Task.sleep(nanoseconds: 700_000_000)
+            }
+        }
+        throw lastError
+    }
+
     /// Shares the byte registry with visible pages, never creates a decoded
     /// image, and respects HTTP caching rules (no forced persistence of no-store).
     nonisolated func warm(_ page: MangaPage) async {
