@@ -35,6 +35,8 @@ private struct YumeProvider: TimelineProvider {
 
 struct YumeContentWidget: Widget {
     let kind: YumeWidgetKind
+    init() { kind = .reading }
+    init(kind: YumeWidgetKind) { self.kind = kind }
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "yume." + kind.rawValue, provider: YumeProvider(kind: kind)) { entry in
             YumeWidgetEntryView(kind: kind, entry: entry)

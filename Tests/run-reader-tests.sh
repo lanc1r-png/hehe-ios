@@ -63,3 +63,6 @@ swiftc Hehe/DiscoveryPolicy.swift Tests/DiscoveryPolicyTests.swift -o "$temp/dis
 
 swiftc Shared/YumeWidgetData.swift Tests/YumeWidgetTests.swift -o "$temp/widget-tests"
 "$temp/widget-tests"
+
+swiftc Hehe/UniversalSearchPolicy.swift Tests/UniversalSearchTests.swift -o "$temp/universal-search-tests"
+"$temp/universal-search-tests"
