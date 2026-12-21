@@ -2,7 +2,6 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-@main
 struct DownloadActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DownloadActivityAttributes.self) { context in
@@ -15,11 +14,12 @@ struct DownloadActivityWidget: Widget {
                         .monospacedDigit()
                 }
                 ProgressView(value: context.state.fraction).tint(.pink)
-                Text("\(context.state.completed) из \(context.state.total) глав")
+                Text(context.state.status + " · \(context.state.completed) из \(context.state.total) глав")
                     .font(.caption).foregroundStyle(.secondary)
                 if context.isStale { Text("Ожидаем обновления").font(.caption) }
             }
             .padding()
+            .widgetURL(YumeWidgetRoute.downloads.url)
             .activityBackgroundTint(.black.opacity(0.8))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -33,7 +33,8 @@ struct DownloadActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     ProgressView(value: context.state.fraction).tint(.pink)
-                    Text("\(context.state.completed) / \(context.state.total) глав").font(.caption)
+                    Text(context.state.status + " · \(context.state.completed) / \(context.state.total) глав").font(.caption)
+                    if context.isStale { Text("Данные не обновлены").font(.caption2) }
                 }
             } compactLeading: {
                 Image(systemName: "arrow.down.circle.fill").foregroundStyle(.pink)
@@ -42,6 +43,7 @@ struct DownloadActivityWidget: Widget {
             } minimal: {
                 Image(systemName: "arrow.down.circle.fill").foregroundStyle(.pink)
             }
+            .widgetURL(YumeWidgetRoute.downloads.url)
         }
     }
 }

@@ -46,6 +46,14 @@ jobs:
           done
           /usr/libexec/PlistBuddy -c "Print :UIFileSharingEnabled" "$PL"
           /usr/libexec/PlistBuddy -c "Print :LSSupportsOpeningDocumentsInPlace" "$PL"
+      - name: Verify widget extension and deep-link registration
+        run: |
+          APP=build/Build/Products/Release-iphoneos/Hehe.app
+          EXT="$APP/PlugIns/DownloadActivityExtension.appex"
+          test -d "$EXT"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$EXT/Info.plist" | grep -Fx com.apple.widgetkit-extension
+          /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes:0" "$APP/Info.plist" | grep -Fx yume-widget
+          /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups:0" YumeWidgets.entitlements | grep -Fx group.com.example.hehe.widgets
       - name: Package IPA
         run: |
           mkdir Payload
