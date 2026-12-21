@@ -4615,6 +4615,7 @@ struct SettingsView: View {
                     if platform != "kino" { groupTitle("Память и данные") }
                     dataBlock
                     backupBlock
+                    WidgetSettingsPanel()
                     if platform != "kino" { groupTitle("Личный профиль") }
                     profileLookBlock
                     if platform == "kino" {
@@ -4753,6 +4754,7 @@ final class HistoryStore: ObservableObject {
 
     private func save() {
         if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        WidgetBridge.shared.refresh()
     }
 }
 
@@ -5887,6 +5889,7 @@ struct RootView: View {
     @State private var showFound = false
     @State private var showDone = false
     @State private var foundText = ""
+    @State private var widgetDestination: WidgetDestination?
 
     private func applyFound() {
         let r = BackupManager.readAppFolderCopy()
@@ -5902,6 +5905,42 @@ struct RootView: View {
         case "light": return .light
         case "dark": return .dark
         default: return nil
+        }
+    }
+
+    private func openWidget(_ url: URL) {
+        guard let route = YumeWidgetRoute(url: url) else { return }
+        switch route {
+        case .settings:
+            widgetDestination = nil
+            router.tab = 4
+        case .downloads:
+            widgetDestination = WidgetDestination(target: .downloads)
+        case .resume(let key, let id), .release(let key, let id):
+            // Resolve an ID only from known local history/calendar; no arbitrary slug or network URL.
+            let site: LibSite = key == "manga" ? .manga : key == "ranobe" ? .ranobe : .anime
+            let history: HistoryStore = site.isManga ? .manga : site.isRanobe ? .novels : .shared
+            let anime: Anime?
+            let resume: Bool
+            if case .resume = route {
+                resume = true
+                anime = history.items.first { $0.anime.id == id }?.anime
+            } else {
+                resume = false
+                anime = ReleaseCalendarStore.shared.snapshots["\(key):\(id)"]?.title.anime
+            }
+            guard UserDefaults.standard.bool(forKey: WidgetBridge.enabledKey), let anime else {
+                router.tab = 0
+                router.toast = "Данные виджета больше не актуальны."
+                return
+            }
+            if platform != key {
+                UserDefaults.standard.set(accentHex, forKey: "accent.hex.\(platform)")
+                PlatformSwitcher.applyAccent(UserDefaults.standard.string(forKey: "accent.hex.\(key)") ?? PlatformSwitcher.defaultHex(key), platform: key)
+                platform = key
+            }
+            router.tab = 0
+            widgetDestination = WidgetDestination(target: .title(anime, resume: resume))
         }
     }
 
@@ -5948,15 +5987,18 @@ struct RootView: View {
         .preferredColorScheme(scheme)
         .onChange(of: router.tab) { _ in Haptics.select() }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { ProgressStore.shared.flush(); ActivityStore.shared.flush() }
+            if phase != .active { ProgressStore.shared.flush(); ReadPosStore.shared.flush(); ActivityStore.shared.flush(); WidgetBridge.shared.refresh() }
             if phase == .background { BackupManager.writeAuto() }
-            if phase == .active { Task { await FavUpdater.refreshIfDue() } }
+            if phase == .active { WidgetBridge.shared.refresh(); Task { await FavUpdater.refreshIfDue() } }
             if phase == .active, let d = BackupManager.externalCopyDate() {
                 foundText = ruDate(d)
                 showFound = true
             }
         }
+        .onOpenURL { openWidget($0) }
+        .sheet(item: $widgetDestination) { WidgetDestinationView(destination: $0) }
         .task {
+            WidgetBridge.shared.refresh()
             // Копия при запуске пишется в фоне: сборка и запись всего хранилища не задерживают первый экран.
             Task.detached(priority: .utility) { BackupManager.writeAuto() }
             newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
@@ -12679,6 +12721,7 @@ final class DownloadManager: ObservableObject {
                 self.networkReady = ready
                 if !self.canDownload { self.interruptCurrent() }
                 self.startIfNeeded()
+                self.syncActivity(force: true)
             }
         }
         monitor.start(queue: DispatchQueue(label: "hehe.netmonitor"))
@@ -12697,6 +12740,7 @@ final class DownloadManager: ObservableObject {
             try FileManager.default.createDirectory(at: queueURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(jobs).write(to: queueURL, options: .atomic)
         } catch { notice = "Не удалось сохранить очередь: \(error.localizedDescription)" }
+        syncActivity(force: true)
     }
     private func setState(_ key: DownloadKey, _ state: DownloadQueueState, error: String? = nil) {
         guard let i = jobs.firstIndex(where: { $0.id == key }) else { return }
@@ -12714,11 +12758,13 @@ final class DownloadManager: ObservableObject {
         paused = true
         defaults.set(true, forKey: "off.queuePaused")
         interruptCurrent()
+        syncActivity(force: true)
     }
     func resumeAll() {
         paused = false
         defaults.set(false, forKey: "off.queuePaused")
         startIfNeeded()
+        syncActivity(force: true)
     }
     func pause(_ key: DownloadKey) {
         setState(key, .paused)
@@ -12841,8 +12887,17 @@ final class DownloadManager: ObservableObject {
     }
 
     func syncActivity(force: Bool = false) {
-        DownloadLiveActivity.shared.sync(active: current != nil && !paused && canDownload,
-            done: done, total: total, pages: progress.pageDone, pageTotal: progress.pageTotal, force: force)
+        let running = !paused && canDownload && jobs.contains { $0.id == current && $0.state == .running }
+        let status: String
+        if paused { status = "На паузе" }
+        else if !canDownload { status = Settings.bool("off.wifi", false) ? "Ожидаем Wi-Fi" : "Ожидаем сеть" }
+        else if running { status = "Скачивается" }
+        else if queuedCount > 0 { status = "В очереди" }
+        else if jobs.contains(where: { $0.state == .paused }) { status = "На паузе" }
+        else { status = "Есть ошибки" }
+        DownloadLiveActivity.shared.sync(active: !jobs.isEmpty,
+            done: done, total: total, pages: running ? progress.pageDone : 0,
+            pageTotal: running ? progress.pageTotal : 0, status: status, force: force)
     }
 
     func refreshScheduling() {
@@ -12875,9 +12930,9 @@ final class DownloadManager: ObservableObject {
                 break
             }
             current = job.id
+            progress.reset()
             setState(job.id, .running)
             status = job.chapter.title
-            progress.reset()
             syncActivity(force: true)
             do {
                 try await download(job)

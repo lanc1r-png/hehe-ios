@@ -60,3 +60,6 @@ swiftc Hehe/TitleMetadata.swift Hehe/ReleaseCalendarPolicy.swift Tests/ReleaseCa
 
 swiftc Hehe/DiscoveryPolicy.swift Tests/DiscoveryPolicyTests.swift -o "$temp/discovery-tests"
 "$temp/discovery-tests"
+
+swiftc Shared/YumeWidgetData.swift Tests/YumeWidgetTests.swift -o "$temp/widget-tests"
+"$temp/widget-tests"

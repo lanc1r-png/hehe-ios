@@ -107,6 +107,7 @@ final class ReleaseCalendarStore: ObservableObject {
             snapshots = Dictionary(uniqueKeysWithValues: priority.map { ($0.title.id, $0) })
         }
         if let data = try? JSONEncoder().encode(snapshots) { defaults.set(data, forKey: cacheKey) }
+        WidgetBridge.shared.refresh()
     }
 
     private func fetch(_ title: ReleaseTitle) async throws -> ReleaseSnapshot {
