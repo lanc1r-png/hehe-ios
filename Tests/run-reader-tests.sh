@@ -57,3 +57,6 @@ swiftc Hehe/LibraryCollectionPolicy.swift Tests/LibraryCollectionPolicyTests.swi
 
 swiftc Hehe/TitleMetadata.swift Hehe/ReleaseCalendarPolicy.swift Tests/ReleaseCalendarPolicyTests.swift -o "$temp/calendar-tests"
 "$temp/calendar-tests"
+
+swiftc Hehe/DiscoveryPolicy.swift Tests/DiscoveryPolicyTests.swift -o "$temp/discovery-tests"
+"$temp/discovery-tests"
