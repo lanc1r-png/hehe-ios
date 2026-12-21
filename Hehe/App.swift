@@ -1383,7 +1383,7 @@ actor AnimelibAPI {
             do {
                 return try await get("/anime/" + slug,
                                      query: fields.map { URLQueryItem(name: "fields[]", value: $0) },
-                                     as: Envelope<AnimeTitleDetail>.self).data
+                                     as: Envelope<AnimeTitleDetail>.self, site: .anime).data
             } catch APIError.http(let code, _) where (code == 400 || code == 422) && i + 1 < variants.count {
                 continue
             }
@@ -5820,6 +5820,9 @@ struct HomeView: View {
                             }
                         }
 
+                        if !LibSite.current.isHentai {
+                            ReleaseCalendarPanel(site: LibSite.current, fresh: vm.fresh, newest: vm.newest, popular: vm.popular)
+                        }
                         if vm.isLoading && vm.fresh.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
                         Color.clear.frame(height: 24)
                     }

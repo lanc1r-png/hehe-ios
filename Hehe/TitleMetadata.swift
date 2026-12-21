@@ -5,10 +5,13 @@ struct AnimeTitleMetadata: Decodable {
     struct Airing: Identifiable, Equatable {
         let episode: Int
         let date: Date
+        let hasExactTime: Bool
         var id: Int { episode }
         var dateText: String { AnimeTitleMetadata.displayDate(date) }
     }
     let premiere: String?
+    let premiereDate: Date?
+    let premiereHasExactTime: Bool
     let duration: String?
     let country: String?
     let publisher: String?
@@ -68,6 +71,19 @@ struct AnimeTitleMetadata: Decodable {
         let d = try Value(from: decoder).object
         let release = d["releaseDate"] ?? d["release_date"]
         premiere = Self.premiereText(release) ?? Self.premiereText(d["releaseDateString"])
+        let candidate = release ?? d["releaseDateString"]
+        let dateValue = candidate?.object["date"] ?? candidate
+        if let date = Self.parseDate(dateValue) {
+            premiereDate = date
+            premiereHasExactTime = Self.exactTime(dateValue)
+        } else if let y = candidate?.object["year"]?.int, let m = candidate?.object["month"]?.int,
+                  let day = candidate?.object["day"]?.int {
+            premiereDate = Self.parseDate(.string(String(format: "%04d-%02d-%02d", y, m, day)))
+            premiereHasExactTime = false
+        } else {
+            premiereDate = nil
+            premiereHasExactTime = false
+        }
         let time = d["time"]
         duration = time?.object["formated"]?.string ?? time?.object["formatted"]?.string
             ?? Self.minutesText(d["duration_minutes"]?.int)
@@ -140,6 +156,15 @@ struct AnimeTitleMetadata: Decodable {
         }
         return nil
     }
+    /// Do not turn date-only or offset-free source values into precise alarms.
+    private static func exactTime(_ value: Value?) -> Bool {
+        if let n = value?.int, (946684800...4102444800).contains(n) { return true }
+        guard let s = value?.string else { return false }
+        let iso = ISO8601DateFormatter()
+        if iso.date(from: s) != nil { return true }
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return iso.date(from: s) != nil
+    }
     private static func premiereText(_ value: Value?) -> String? {
         if let date = parseDate(value) { return displayDate(date) }
         if let year = value?.int, (1900...2200).contains(year) { return String(year) }
@@ -171,7 +196,7 @@ struct AnimeTitleMetadata: Decodable {
                         "scheduled_at", "datetime", "dateTime", "time"]
         let rawDate = dateKeys.compactMap { d[$0] }.first
         if let number, let date = parseDate(rawDate ?? (d.isEmpty ? value : nil)) {
-            out.append(Airing(episode: number, date: date))
+            out.append(Airing(episode: number, date: date, hasExactTime: exactTime(rawDate ?? (d.isEmpty ? value : nil))))
             return
         }
         // Only the explicit schedule field is traversed, never episode upload timestamps.
