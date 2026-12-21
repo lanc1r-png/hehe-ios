@@ -22,6 +22,17 @@ struct DownloadQueuePolicyTests {
         precondition(DownloadQueuePolicy.nextIndices(after: -1, count: 3, total: 10).isEmpty)
         precondition(DownloadQueuePolicy.nextIndices(after: 0, count: 0, total: 10).isEmpty)
         precondition(DownloadQueuePolicy.nextIndices(after: 0, count: Int.max, total: 2) == [1])
+        let manga = OfflineTitleKey(storage: .manga, title: 1)
+        let ranobe = OfflineTitleKey(storage: .ranobe, title: 1)
+        precondition(manga != ranobe)
+        precondition(manga.matches(a) && !manga.matches(b) && !manga.matches(c))
+        precondition(ranobe.matches(b) && !ranobe.matches(a))
+        precondition(manga.matches(DownloadKey(site: "hentai", title: 1, chapter: 99)))
+        precondition(!manga.matches(DownloadKey(site: "anime", title: 1, chapter: 99)))
+        precondition(manga.protectionPrefix == "manga:1:")
+        precondition(!"manga:10:2".hasPrefix(manga.protectionPrefix))
+        precondition(OfflineTitleSelection.existing([manga, ranobe], available: [manga]) == [manga])
+        precondition(OfflineTitleSelection.existing([manga], available: []).isEmpty)
         print("Download queue policy tests passed")
     }
 }

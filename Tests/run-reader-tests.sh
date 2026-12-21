@@ -66,3 +66,6 @@ swiftc Shared/YumeWidgetData.swift Tests/YumeWidgetTests.swift -o "$temp/widget-
 
 swiftc Hehe/UniversalSearchPolicy.swift Tests/UniversalSearchTests.swift -o "$temp/universal-search-tests"
 "$temp/universal-search-tests"
+
+swiftc Hehe/ReaderMagnifierPolicy.swift Tests/ReaderMagnifierPolicyTests.swift -o "$temp/magnifier-tests"
+"$temp/magnifier-tests"
