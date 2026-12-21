@@ -4,7 +4,7 @@
 В начале нового чата прочитай этот файл из актуальной рабочей ветки, проверь GitHub PR, коммиты и CI. Не считай историю чата единственным источником истины. После каждой задачи обновляй этот файл в том же коммите или PR: дата, изменения, файлы, ветка, PR, проверки, ограничения и следующий шаг. Не записывай секреты. Не заявляй об успешных тестах без подтверждения. Не объединяй PR в main без согласования.
 
 ## Проект
-Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для аниме, манги и ранобэ, SwiftUI, Swift 5, iOS 16+, XcodeGen. Основные файлы: Hehe/App.swift, Hehe/Kino.swift, Hehe/ActivityStats.swift, project.yml. GitHub Actions собирает неподписанный IPA.
+Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для аниме, манги и ранобэ, SwiftUI, Swift 5, iOS 16+, XcodeGen. Основные файлы: Hehe/App.swift, Hehe/ActivityStats.swift, project.yml. GitHub Actions собирает неподписанный IPA.
 
 ## Требования владельца
 Работать непосредственно с GitHub, поэтапно, с отдельными ветками и PR. Давать одну команду для получения изменений и сборки на Mac. Сохранять индивидуальные акцентные цвета платформ, светлую и тёмную темы, нативную навигацию и Liquid Glass там, где поддерживается. Не ломать плеер, читалки, GIF, загрузки, прогресс, избранное, настройки и резервные копии. Не менять форматы пользовательских данных без необходимости и плана миграции.
@@ -255,3 +255,7 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - DownloadLiveActivity.swift, DownloadActivityWidget.swift: активность очереди/пауза/ожидание/ошибки/завершение, ссылка на центр, сериализация обновлений. Нет гарантии постоянной работы iOS в фоне.
 - project.yml, YumeWidgets.entitlements, CI: одна общая App Group, URL scheme, проверка вложенного appex. Подписание App Groups обоих targets обязательно; сторонние подписчики могут не предоставить entitlement. Без него приложение продолжает работать, виджеты без данных. Tests/YumeWidgetTests.swift, runner, APPLE_ECOSYSTEM_QA.md. Swift/Xcode/iPhone локально недоступны; CI unsigned и ручная проверка подписи обязательны.
 - Сборка после CI: `cd ~/Projects/hehe-ios && git fetch origin && git switch apple/ecosystem-1 && git pull --ff-only && ./build-ipa.sh` (локальный скрипт владельца).
+
+## Universal Search 1 — 2026-12-21
+- Ветка search/universal-1 от apple/ecosystem-1 (17fa3cf); новый draft PR. Главная/Каталог: единый поиск с источниками, авторы, локальная библиотека, заметки, опечатки и раскладка; удалён Cinema (Kino.swift, настройки, вкладки), старый выбор мигрирует на anime; сохранён нативный аниме-плеер. Исправлен обязательный Widget.init() после CI 50843672360 (failure). YUME_ROADMAP.md сохраняет идеи; UNIVERSAL_SEARCH_QA.md — ограничения и приёмка.
+- Файлы: App.swift, UniversalSearchPolicy.swift, UniversalSearchView.swift, WidgetBridge.swift, YumeContentWidgets.swift, Tests/UniversalSearchTests.swift и runner. Локально Swift/Xcode нет; CI, живые API и физический iPhone требуют проверки. Не мержить без согласования.

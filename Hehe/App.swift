@@ -1025,6 +1025,30 @@ actor AnimelibAPI {
         return try decoder.decode(T.self, from: data)
     }
 
+    // Explicit source headers and site filters: do not mutate the active platform to search.
+    func universalTitles(site: LibSite, query: String, page: Int, authorID: Int?) async throws -> (items: [Anime], hasNext: Bool) {
+        var q: [URLQueryItem] = [.init(name: "site_id[]", value: site.id),
+            .init(name: "page", value: String(page)), .init(name: "limit", value: "30")]
+        if let authorID {
+            q += [.init(name: "target_id", value: String(authorID)), .init(name: "target_model", value: "people"),
+                  .init(name: "fields[]", value: "authors")]
+        } else { q.append(.init(name: "q", value: query)) }
+        let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self, site: site)
+        let items = r.data.filter { a in
+            guard a.id > 0 else { return false }
+            if let authorID, let authors = a.authors { return authors.contains { $0.id == authorID } }
+            return true
+        }
+        return (items, r.meta?.hasNextPage ?? !r.data.isEmpty)
+    }
+
+    func universalPeople(query: String, page: Int) async throws -> (items: [UniversalPerson], hasNext: Bool) {
+        let q: [URLQueryItem] = [.init(name: "q", value: query), .init(name: "page", value: String(page)),
+            .init(name: "limit", value: "35")]
+        let r = try await get("/people", query: q, as: Envelope<[UniversalPerson]>.self, site: .anime)
+        return (r.data.filter { $0.id > 0 && !$0.name.isEmpty }, r.meta?.hasNextPage ?? !r.data.isEmpty)
+    }
+
     func catalog(filter: CatalogFilter, page: Int) async throws -> (items: [Anime], hasNext: Bool) {
         let site = LibSite.current
         var lastError: Error = APIError.badURL
@@ -1547,7 +1571,6 @@ final class PlatformSwitcher: ObservableObject {
         case "ranobe": return "5BD16A"
         case "manga": return "4F9DFF"
         case "hentai": return "FF6FA8"
-        case "kino": return "FF9F43"
         default: return Theme.defaultAccentHex
         }
     }
@@ -1563,7 +1586,7 @@ final class PlatformSwitcher: ObservableObject {
     func switchTo(_ id: String, title: String, site: String, icon: String) {
         let ud = UserDefaults.standard
         let old = ud.string(forKey: "set.platform") ?? "anime"
-        guard old != id, !busy else { return }
+        guard UniversalSearchPolicy.sites.contains(id), old != id, !busy else { return }
         busy = true
         // запоминаем цвет уходящего раздела и берём цвет нового
         let curHex = ud.string(forKey: "accent.hex") ?? Theme.defaultAccentHex
@@ -1571,8 +1594,8 @@ final class PlatformSwitcher: ObservableObject {
         let newHex = ud.string(forKey: "accent.hex.\(id)") ?? Self.defaultHex(id)
         Haptics.soft(0.5)
 
-        // Respect system Reduce Motion without changing the cinema transition.
-        if old != "kino", id != "kino", UIAccessibility.isReduceMotionEnabled {
+        // Respect system Reduce Motion.
+        if UIAccessibility.isReduceMotionEnabled {
             Self.applyAccent(newHex, platform: id)
             ud.set(id, forKey: "set.platform")
             busy = false
@@ -1728,13 +1751,6 @@ struct LivePlatformIcon: View {
                 .rotationEffect(.degrees(flicker ? 6 : -4), anchor: .bottom)
                 .scaleEffect(play ? 1 : 0.3, anchor: .bottom)
                 .animation(.spring(response: 0.3, dampingFraction: 0.45), value: play)
-        case "kino":
-            // плёнка въезжает с поворотом
-            Image(systemName: icon).font(.system(size: 40, weight: .semibold)).foregroundStyle(.white)
-                .rotationEffect(.degrees(play ? 0 : -90))
-                .offset(x: play ? 0 : -40)
-                .opacity(play ? 1 : 0)
-                .animation(.spring(response: 0.36, dampingFraction: 0.62), value: play)
         default:
             // ▶ «нажимается»
             Image(systemName: icon).font(.system(size: 42, weight: .semibold)).foregroundStyle(.white)
@@ -1758,10 +1774,9 @@ func titleURL(_ a: Anime) -> URL? {
 
 struct PressableStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("set.platform") private var platform = "anime"
 
     func makeBody(configuration: Configuration) -> some View {
-        let reduced = reduceMotion && platform != "kino"
+        let reduced = reduceMotion
         configuration.label
             .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
@@ -2030,6 +2045,7 @@ struct AnimatedRemoteImage: View {
 struct RemoteImage: View {
     let url: URL?
     var maxPixel: CGFloat = 480
+    var sourceReferer: String? = nil
     @State private var image: UIImage?
     @State private var failed = false
 
@@ -2069,7 +2085,7 @@ struct RemoteImage: View {
         if let cached = ImageCache.shared.object(forKey: key) { image = cached; failed = false; return }
         image = nil
         failed = false
-        if let img = await ImageLoader.shared.image(url, referer: LibSite.current.referer, maxPixel: maxPixel) {
+        if let img = await ImageLoader.shared.image(url, referer: sourceReferer ?? LibSite.current.referer, maxPixel: maxPixel) {
             ImageCache.store(img, key)
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.25)) { image = img }
@@ -3792,7 +3808,7 @@ struct SiteLogView: View {
 
 /// Журнал запросов для любого сайта: адресная строка, назад/вперёд, все запросы, iframe-ы плееров и видео
 struct AnySiteLogView: View {
-    @AppStorage("sitelog.lastURL") private var lastURL = "https://kinomig.tv/"
+    @AppStorage("sitelog.lastURL") private var lastURL = "https://animelib.org/"
     @StateObject private var log = SiteLog()
     @StateObject private var box = WebBox()
     @State private var address = ""
@@ -3984,8 +4000,7 @@ struct SettingsView: View {
         ("anime", "Аниме", "AnimeLib", true),
         ("ranobe", "Ранобэ", "RanobeLib", true),
         ("manga", "Манга", "MangaLib", true),
-        ("hentai", "Хентай", "HentaiLib", true),
-        ("kino", "Кино", "Kinomig", true)
+        ("hentai", "Хентай", "HentaiLib", true)
     ]
 
     private func platformIcon(_ id: String) -> String {
@@ -3993,7 +4008,6 @@ struct SettingsView: View {
         case "ranobe": return "text.book.closed.fill"
         case "manga": return "books.vertical.fill"
         case "hentai": return "flame.fill"
-        case "kino": return "film.stack.fill"
         default: return "play.rectangle.fill"
         }
     }
@@ -4003,7 +4017,6 @@ struct SettingsView: View {
         case "ranobe": return "Читалка с темами и шрифтами, главы без сети"
         case "manga": return "Страницы или лента, комментарии к главам"
         case "hentai": return "18+, отдельные избранное и история"
-        case "kino": return "Фильмы и сериалы с kinomig.tv, родной плеер"
         default: return "Плеер с озвучкой и субтитрами, автопереход"
         }
     }
@@ -4128,9 +4141,9 @@ struct SettingsView: View {
     /// Короткое название в одну строку и, если нужно, серая подпись под ним
     private func rowText(_ title: String, _ subtitle: String?, tint: Color = .primary) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.body).foregroundStyle(tint).lineLimit(platform == "kino" ? 1 : nil).fixedSize(horizontal: false, vertical: platform != "kino")
+            Text(title).font(.body).foregroundStyle(tint).fixedSize(horizontal: false, vertical: true)
             if let subtitle {
-                Text(subtitle.noHyphens).font(.footnote).foregroundStyle(.secondary).lineLimit(platform == "kino" ? 2 : nil)
+                Text(subtitle.noHyphens).font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -4274,19 +4287,17 @@ struct SettingsView: View {
             }
             .padding(.vertical, 14)
             rowDivider
-            if platform != "kino" {
-                HStack {
-                    Text("Цвет раздела: " + LibSite.current.title).font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Button("Сбросить") {
-                        Haptics.select()
-                        PlatformSwitcher.applyAccent(PlatformSwitcher.defaultHex(platform), platform: platform)
-                    }.font(.footnote)
-                }
-                Text("Цвет сохраняется отдельно для каждой платформы.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                Text("Цвет раздела: " + LibSite.current.title).font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("Сбросить") {
+                    Haptics.select()
+                    PlatformSwitcher.applyAccent(PlatformSwitcher.defaultHex(platform), platform: platform)
+                }.font(.footnote)
             }
+            Text("Цвет сохраняется отдельно для каждой платформы.")
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 0) {
                 ForEach(presets, id: \.1) { p in
                     let on = accentHex.uppercased() == p.1
@@ -4300,16 +4311,14 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                         .onTapGesture {
                             Haptics.select()
-                            if platform == "kino" { accentHex = p.1 }
-                            else { PlatformSwitcher.applyAccent(p.1, platform: platform) }
+                            PlatformSwitcher.applyAccent(p.1, platform: platform)
                         }
                 }
                 ColorPicker("Свой цвет", selection: $custom, supportsOpacity: false)
                     .labelsHidden()
                     .frame(maxWidth: .infinity)
                     .onChange(of: custom) { c in
-                        if platform == "kino" { accentHex = c.hexString }
-                        else { PlatformSwitcher.applyAccent(c.hexString, platform: platform) }
+                        PlatformSwitcher.applyAccent(c.hexString, platform: platform)
                     }
             }
             .padding(.vertical, 14)
@@ -4422,15 +4431,8 @@ struct SettingsView: View {
         section("Данные", tint: SettingsTint.data, footer: info) {
             HStack(spacing: 12) {
                 iconBadge("photo.stack.fill")
-                if platform == "kino" {
-                    rowText("Кэш картинок", "обложки и просмотренные страницы")
-                } else {
-                    rowText("Кэш картинок", fmtBytes(imageCacheBytes) + " · обложки и страницы")
-                }
+                rowText("Кэш картинок", fmtBytes(imageCacheBytes) + " · обложки и страницы")
                 Spacer(minLength: 8)
-                if platform == "kino" {
-                    Text(fmtBytes(imageCacheBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                }
                 Button("Очистить") {
                     Haptics.tap()
                     ImageLoader.clearAllCaches()
@@ -4579,7 +4581,7 @@ struct SettingsView: View {
 
     private var versionFooter: some View {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
-        let host = platform == "kino" ? "kinomig.tv" : (URL(string: LibSite.current.origin)?.host ?? "animelib.org")
+        let host = URL(string: LibSite.current.origin)?.host ?? "animelib.org"
         return VStack(spacing: 2) {
             Text("Yume \(v)").font(.footnote.weight(.semibold))
             Text("Данные: \(host) · неофициальное приложение")
@@ -4603,37 +4605,33 @@ struct SettingsView: View {
                         .padding(.bottom, -10)
                     backupWarning
                     hero
-                    if platform != "kino" { groupTitle("Платформа и оформление") }
+                    groupTitle("Платформа и оформление")
                     platformSwitch
                     appearanceBlock
-                    if platform != "kino" { groupTitle("Чтение и просмотр") }
+                    groupTitle("Чтение и просмотр")
                     feelBlock
                     if platform == "ranobe" { ranobeBlock }
                     if platform == "manga" || platform == "hentai" { mangaBlock }
                     // каждый раздел — только там, где он работает
-                    if platform == "anime" || platform == "kino" { playbackBlock } else { downloadsBlock }
-                    if platform != "kino" { groupTitle("Память и данные") }
+                    if platform == "anime" { playbackBlock } else { downloadsBlock }
+                    groupTitle("Память и данные")
                     dataBlock
                     backupBlock
                     WidgetSettingsPanel()
-                    if platform != "kino" { groupTitle("Личный профиль") }
+                    groupTitle("Личный профиль")
                     profileLookBlock
-                    if platform == "kino" {
+                    DisclosureGroup("Для разработчика", isExpanded: $showDeveloper) {
                         devBlock
-                    } else {
-                        DisclosureGroup("Для разработчика", isExpanded: $showDeveloper) {
-                            devBlock
-                        }
-                        .padding(16)
-                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
-                        groupTitle("Управление аккаунтом и сброс")
                     }
+                    .padding(16)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
+                    groupTitle("Управление аккаунтом и сброс")
                     resetBlock
                     accountBlock
                     versionFooter
                 }
                 .padding(14)
-                .padding(.bottom, platform == "kino" ? 90 : 24)
+                .padding(.bottom, 24)
             }
             .statusBarBlur()
             .background(AppBackground())
@@ -4663,6 +4661,8 @@ struct SettingsView: View {
 final class AppRouter: ObservableObject {
     static let shared = AppRouter()
     @Published var tab = 0
+    @Published var universalSearchRequest: UUID?
+    func openUniversalSearch() { universalSearchRequest = UUID() }
     @Published var pendingQuery: String?
     @Published var pendingSort: CatalogFilter.SortOption?
     @Published var pendingGenres: Set<Int>?
@@ -5616,7 +5616,6 @@ struct HomeView: View {
     }
     @ObservedObject private var history: HistoryStore = HistoryStore.current
     @ObservedObject private var router = AppRouter.shared
-    @State private var query = ""
     @State private var confirmClear = false
     /// «Продолжить»: открываем тайтл и сразу читалку/плеер на нужной главе или серии
     @State private var continueAnime: Anime?
@@ -5695,13 +5694,7 @@ struct HomeView: View {
                                 }
                             }
                             .accessibilityLabel("Выбрать раздел: " + LibSite.current.title)
-                            SearchBar(text: $query) {
-                                let q = query.trimmingCharacters(in: .whitespaces)
-                                guard !q.isEmpty else { return }
-                                SearchHistory.shared.add(q)
-                                router.openCatalog(query: q)
-                                query = ""
-                            }
+                            UniversalSearchLauncher { router.openUniversalSearch() }
                         }
                         .padding(.horizontal, 14)
                         .padding(.top, 4)
@@ -5868,11 +5861,9 @@ struct HomeView: View {
 
 /// В основных разделах панель остаётся доступной; кино сохраняет прежнее поведение.
 struct TabBarMinimize: ViewModifier {
-    let platform: String
-
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.tabBarMinimizeBehavior(platform == "kino" ? .onScrollDown : .never)
+            content.tabBarMinimizeBehavior(.never)
         } else {
             content
         }
@@ -5890,6 +5881,21 @@ struct RootView: View {
     @State private var showDone = false
     @State private var foundText = ""
     @State private var widgetDestination: WidgetDestination?
+    @State private var showUniversalSearch = false
+    @State private var pendingUniversalTitle: UniversalTitle?
+
+    private func finishUniversalSearch() {
+        guard let hit = pendingUniversalTitle else { return }
+        pendingUniversalTitle = nil
+        let key = hit.site.key
+        if platform != key {
+            UserDefaults.standard.set(accentHex, forKey: "accent.hex.\(platform)")
+            PlatformSwitcher.applyAccent(UserDefaults.standard.string(forKey: "accent.hex.\(key)") ?? PlatformSwitcher.defaultHex(key), platform: key)
+            platform = key
+            router.tab = 0
+        }
+        widgetDestination = WidgetDestination(target: hit.downloaded ? .offline(hit) : .title(hit.anime, resume: false))
+    }
 
     private func applyFound() {
         let r = BackupManager.readAppFolderCopy()
@@ -5946,41 +5952,25 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $router.tab) {
-            if platform == "kino" {
-                // Кино (kinomig.tv): свои экраны, без профиля — у сайта нет аккаунта
-                KinoHomeView()
-                    .tabItem { Label("Главная", systemImage: "house.fill") }
-                    .tag(0)
-                KinoCatalogView()
-                    .tabItem { Label("Каталог", systemImage: "square.grid.2x2") }
-                    .tag(1)
-                KinoFavoritesView()
-                    .tabItem { Label("Избранное", systemImage: "heart") }
-                    .tag(2)
-                SettingsView()
-                    .tabItem { Label("Настройки", systemImage: "gearshape") }
-                    .tag(4)
-            } else {
-                HomeView()
-                    .tabItem { Label("Главная", systemImage: "house.fill") }
-                    .tag(0)
-                CatalogView()
-                    .tabItem { Label("Каталог", systemImage: "square.grid.2x2") }
-                    .tag(1)
-                FavoritesView()
-                    .badge(newBadge)
-                    .tabItem { Label("Избранное", systemImage: "heart") }
-                    .tag(2)
-                ProfileView()
-                    .tabItem { Label("Профиль", systemImage: "person.crop.circle") }
-                    .tag(3)
-                SettingsView()
-                    .tabItem { Label("Настройки", systemImage: "gearshape") }
-                    .tag(4)
-            }
+            HomeView()
+                .tabItem { Label("Главная", systemImage: "house.fill") }
+                .tag(0)
+            CatalogView()
+                .tabItem { Label("Каталог", systemImage: "square.grid.2x2") }
+                .tag(1)
+            FavoritesView()
+                .badge(newBadge)
+                .tabItem { Label("Избранное", systemImage: "heart") }
+                .tag(2)
+            ProfileView()
+                .tabItem { Label("Профиль", systemImage: "person.crop.circle") }
+                .tag(3)
+            SettingsView()
+                .tabItem { Label("Настройки", systemImage: "gearshape") }
+                .tag(4)
         }
-        .id(platform == "kino" ? accentHex + platform : platform)
-        .modifier(TabBarMinimize(platform: platform))
+        .id(platform)
+        .modifier(TabBarMinimize())
         .overlay(alignment: .top) { RateLimitBanner() }
         .transition(.opacity)
         .tint(Color(hex: accentHex))
@@ -5996,6 +5986,13 @@ struct RootView: View {
             }
         }
         .onOpenURL { openWidget($0) }
+        .onChange(of: router.universalSearchRequest) { _ in showUniversalSearch = true }
+        .sheet(isPresented: $showUniversalSearch, onDismiss: finishUniversalSearch) {
+            UniversalSearchView { hit in
+                pendingUniversalTitle = hit
+                showUniversalSearch = false
+            }
+        }
         .sheet(item: $widgetDestination) { WidgetDestinationView(destination: $0) }
         .task {
             WidgetBridge.shared.refresh()
@@ -6454,11 +6451,9 @@ struct CatalogView: View {
     @StateObject private var vm = CatalogViewModel()
     @ObservedObject private var router = AppRouter.shared
     @State private var showFilters = false
-    @ObservedObject private var searches = SearchHistory.shared
     @State private var randomTarget: Anime?
     @State private var showRandom = false
     @State private var rolling = false
-    @State private var searchFocused = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 160 : 110), spacing: 14, alignment: .top)]
@@ -6623,28 +6618,15 @@ struct CatalogView: View {
                         Spacer()
                         randomButton
                     }
-                    SearchBar(text: $vm.filter.query, onFocusChange: { searchFocused = $0 }) {
-                        searches.add(vm.filter.query)
-                        Task { await vm.reload() }
-                    }
-                    if searchFocused && vm.filter.query.isEmpty && !searches.items.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
-                                ForEach(searches.items, id: \.self) { q in
-                                    Chip(title: q, selected: false) {
-                                        vm.filter.query = q
-                                        Task { await vm.reload() }
-                                    }
-                                    .lineLimit(1)
-                                    .frame(maxWidth: 220)
-                                }
-                                Button { searches.clear() } label: {
-                                    Image(systemName: "xmark.circle").foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.pressable)
-                            }
-                        }
+                    UniversalSearchLauncher { router.openUniversalSearch() }
+                    if !vm.filter.query.isEmpty {
+                        Button {
+                            vm.filter.query = ""
+                            Task { await vm.reload() }
+                        } label: {
+                            Label(vm.filter.query, systemImage: "xmark.circle")
+                                .lineLimit(1)
+                        }.buttonStyle(.bordered)
                     }
                     HStack(spacing: 10) {
                         activeRow
@@ -18148,6 +18130,13 @@ struct HeheApp: App {
 
     init() {
         BackupManager.restoreOnLaunch()
+        let defaults = UserDefaults.standard
+        let storedPlatform = defaults.string(forKey: "set.platform")
+        let safePlatform = UniversalSearchPolicy.platform(storedPlatform)
+        if let storedPlatform, storedPlatform != safePlatform {
+            defaults.set(safePlatform, forKey: "set.platform")
+            PlatformSwitcher.applyAccent(defaults.string(forKey: "accent.hex.\(safePlatform)") ?? PlatformSwitcher.defaultHex(safePlatform), platform: safePlatform)
+        }
         // Неактивные вкладки — серые с оттенком акцента, а не чистые серые/чёрные
         _ = Theme.accent
         UITabBar.appearance().unselectedItemTintColor = Theme.mutedUI

@@ -119,6 +119,7 @@ struct WidgetSettingsPanel: View {
 struct WidgetDestination: Identifiable {
     enum Target {
         case downloads
+        case offline(UniversalTitle)
         case title(Anime, resume: Bool)
     }
     let id = UUID()
@@ -134,6 +135,8 @@ struct WidgetDestinationView: View {
             Group {
                 switch destination.target {
                 case .downloads: DownloadCenterView()
+                case .offline(let hit):
+                    OfflineTitleView(store: hit.site.isManga ? .manga : .shared, novelID: hit.anime.id)
                 case .title(let anime, let resume):
                     if LibSite.current.isBook { NovelDetailView(novel: Novel(anime), autoContinue: resume) }
                     else { DetailView(anime: anime, autoContinue: resume) }
