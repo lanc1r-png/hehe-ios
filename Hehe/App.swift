@@ -4307,8 +4307,18 @@ struct SettingsView: View {
 
     private var downloadsBlock: some View {
         section("Загрузки", tint: SettingsTint.downloads) {
-            linkRow("arrow.down.circle.fill", "Скачанное",
-                    value: offline.allEntries.isEmpty ? "пусто" : "\(offline.allEntries.count) · \(fmtBytes(offline.totalBytes))") { OfflineLibraryView() }
+            NavigationLink(value: OfflineRoute.library) {
+                HStack(spacing: 12) {
+                    iconBadge("arrow.down.circle.fill")
+                    rowText("Скачанное", nil)
+                    Spacer(minLength: 8)
+                    Text(offline.allEntries.isEmpty ? "пусто" : "\(offline.allEntries.count) · \(fmtBytes(offline.totalBytes))")
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 12).contentShape(Rectangle())
+            }
+            .buttonStyle(.pressable)
             rowDivider
             HStack(spacing: 12) {
                 iconBadge("externaldrive.fill")
@@ -4561,6 +4571,12 @@ struct SettingsView: View {
             .statusBarBlur()
             .background(AppBackground())
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: OfflineRoute.self) { route in
+                switch route {
+                case .library: OfflineLibraryView(store: offline)
+                case .title(let id): OfflineTitleView(store: offline, novelID: id)
+                }
+            }
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Выйти", role: .destructive) { auth.signOut() }
                 Button("Отмена", role: .cancel) {}
@@ -12408,16 +12424,25 @@ final class OfflineStore: ObservableObject {
     /// Список глав, сохранённый вместе с тайтлом, только скачанные.
     func savedChapters(_ novel: Int) -> [NovelChapter] {
         guard let e = entries[novel] else { return [] }
-        return e.chapters
-            .filter { e.files[$0.id] != nil }
-            .map { NovelChapter(id: $0.id, volume: $0.volume, number: $0.number, name: $0.name, date: $0.date) }
+        let ids = OfflineChapterPolicy.orderedIDs(metadata: e.chapters.map(\.id), downloaded: Set(e.files.keys))
+        return ids.map { id in
+            if let c = e.chapters.first(where: { $0.id == id }) {
+                return NovelChapter(id: c.id, volume: c.volume, number: c.number, name: c.name, date: c.date)
+            }
+            let data = try? Data(contentsOf: chapterFile(novel, id))
+            let root = data.flatMap { J.obj($0) as? [String: Any] }
+            let d = root?["data"] as? [String: Any]
+            return NovelChapter(id: id, volume: J.s(d?["volume"]) ?? "—",
+                                number: J.s(d?["number"]) ?? "ID \(id)", name: J.str(d?["name"]) ?? "")
+        }
     }
 
     /// Обновляем сохранённый список глав, пока есть сеть (чтобы офлайн было что показать).
     func refresh(novel: Anime, chapters: [NovelChapter]) {
         guard var e = entries[novel.id] else { return }
         e.novel = novel
-        e.chapters = chapters.map { $0.saved }
+        e.chapters = OfflineChapterPolicy.mergeMetadata(incoming: chapters.map(\.saved), previous: e.chapters,
+                                                        downloaded: Set(e.files.keys), id: { $0.id })
         entries[novel.id] = e
         persist()
     }
@@ -12427,8 +12452,11 @@ final class OfflineStore: ObservableObject {
         try raw.write(to: chapterFile(novel.id, chapter.id), options: .atomic)
         var e = entries[novel.id] ?? OfflineEntry(novel: novel, chapters: [], files: [:], updated: Date())
         e.novel = novel
-        if !chapters.isEmpty { e.chapters = chapters.map { $0.saved } }
         e.files[chapter.id] = raw.count + extraBytes
+        var incoming = chapters.map(\.saved)
+        if !incoming.contains(where: { $0.id == chapter.id }) { incoming.append(chapter.saved) }
+        e.chapters = OfflineChapterPolicy.mergeMetadata(incoming: incoming, previous: e.chapters,
+                                                        downloaded: Set(e.files.keys), id: { $0.id })
         e.updated = Date()
         var updatedEntries = entries
         updatedEntries[novel.id] = e
@@ -12468,7 +12496,7 @@ final class OfflineStore: ObservableObject {
     }
 
     /// Глава с телефона: картинки подменяются локальными файлами.
-    func blocks(novel: Int, chapter: Int) -> [ReaderBlock]? {
+    func blocks(novel: Int, chapter: Int, localOnly: Bool = false) -> [ReaderBlock]? {
         guard isDownloaded(novel, chapter),
               let data = try? Data(contentsOf: chapterFile(novel, chapter)),
               let root = J.obj(data) as? [String: Any],
@@ -12479,7 +12507,7 @@ final class OfflineStore: ObservableObject {
         return parsed.map { (b: ReaderBlock) -> ReaderBlock in
             if case .image(let i, let u) = b {
                 let f = imageFile(novel: novel, chapter: chapter, url: u)
-                if FileManager.default.fileExists(atPath: f.path) { return .image(i, f) }
+                if localOnly || FileManager.default.fileExists(atPath: f.path) { return .image(i, f) }
             }
             return b
         }
@@ -12850,8 +12878,13 @@ struct ChapterDownloadButton: View {
     }
 }
 
+enum OfflineRoute: Hashable {
+    case library
+    case title(Int)
+}
+
 struct OfflineLibraryView: View {
-    @ObservedObject private var store = OfflineStore.current
+    @ObservedObject var store: OfflineStore
     @State private var confirmAll = false
 
     var body: some View {
@@ -12862,9 +12895,9 @@ struct OfflineLibraryView: View {
                     .listRowBackground(Color.clear)
             }
             ForEach(store.allEntries, id: \.novel.id) { e in
-                NavigationLink(value: Novel(e.novel)) {
+                NavigationLink(value: OfflineRoute.title(e.novel.id)) {
                     HStack(spacing: 12) {
-                        RemoteImage(url: store.coverURL(e.novel.id) ?? e.novel.imageURL)
+                        RemoteImage(url: store.coverURL(e.novel.id))
                             .frame(width: 50, height: 74)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                         VStack(alignment: .leading, spacing: 3) {
@@ -12889,8 +12922,7 @@ struct OfflineLibraryView: View {
         .background(AppBackground())
         .navigationTitle("Скачанное")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0) }
-        .navigationDestination(for: AuthorRef.self) { AuthorView(author: $0) }
+        .toolbar(.visible, for: .navigationBar)
         .toolbar {
             if !store.allEntries.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -12919,7 +12951,10 @@ final class NovelDetailViewModel: ObservableObject {
         isLoading = true
         error = nil
         guard let slug = anime.slugUrl else {
-            error = "У тайтла нет адреса"
+            let saved = OfflineStore.current.savedChapters(anime.id)
+            chapters = saved
+            offline = !saved.isEmpty
+            error = saved.isEmpty ? "У тайтла нет адреса" : nil
             isLoading = false
             return
         }
@@ -13155,7 +13190,7 @@ struct NovelDetailView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
-            ChapterDownloadButton(novel: vm.anime, chapters: vm.chapters, chapter: c)
+            if !vm.offline { ChapterDownloadButton(novel: vm.anime, chapters: vm.chapters, chapter: c) }
         }
         .padding(8)
         .background(current ? Theme.accent.opacity(0.12) : Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -13200,7 +13235,7 @@ struct NovelDetailView: View {
                 HStack {
                     Text("Главы").font(.title2.bold())
                     Spacer()
-                    if !vm.chapters.isEmpty { downloadMenu }
+                    if !vm.offline && !vm.chapters.isEmpty { downloadMenu }
                     if vm.chapters.count > 1 {
                         Button { withAnimation { reversed.toggle() } } label: {
                             Label(reversed ? "Сначала новые" : "Сначала старые", systemImage: "arrow.up.arrow.down")
@@ -13257,7 +13292,7 @@ struct NovelDetailView: View {
                                         .glassCapsule()
                                 }
                                 Spacer()
-                                volumeButton(g.indices)
+                                if !vm.offline { volumeButton(g.indices) }
                             }
                             .padding(.top, 8)
                             if !collapsedVolumes.contains(key) || !term.isEmpty {
@@ -13318,9 +13353,9 @@ struct NovelDetailView: View {
         }
         .fullScreenCover(item: $reader) { r in
             if isManga {
-                MangaReaderView(novel: vm.anime, chapters: vm.chapters, start: r.id)
+                MangaReaderView(novel: vm.anime, chapters: vm.chapters, start: r.id, offlineOnly: vm.offline)
             } else {
-                NovelReaderView(novel: vm.anime, chapters: vm.chapters, start: r.id)
+                NovelReaderView(novel: vm.anime, chapters: vm.chapters, start: r.id, offlineOnly: vm.offline)
             }
         }
     }
@@ -13400,15 +13435,15 @@ enum MangaService {
               let data = try? Data(contentsOf: store.chapterFile(novel, chapter)),
               let root = J.obj(data) as? [String: Any],
               let d = root["data"] as? [String: Any] else { return nil }
-        let raw = (d["pages"] as? [[String: Any]]) ?? []
+        let parsed = parse(d, bases: ["https://img3.cdnlibs.org"])
+        guard !parsed.isEmpty else { return nil }
         var out: [MangaPage] = []
-        for (ordinal, p) in raw.enumerated() {
-            guard J.str(p["url"]) ?? J.str(p["image"]) != nil else { continue }
-            let f = store.mangaPageFile(novel, chapter, out.count)
-            guard FileManager.default.fileExists(atPath: f.path) else { return nil }
-            out.append(MangaPage(id: out.count, urls: [f], width: num(p["width"]), height: num(p["height"]), sourcePage: ordinal + 1))
+        for page in parsed {
+            let f = store.mangaPageFile(novel, chapter, page.id)
+            guard OfflineChapterPolicy.hasLocalFile(f) else { return nil }
+            out.append(MangaPage(id: page.id, urls: [f], width: page.width, height: page.height, sourcePage: page.sourcePage))
         }
-        return out.isEmpty ? nil : out
+        return out
     }
 
     static func pages(slug: String, chapter c: NovelChapter, novelID: Int? = nil) async throws -> [MangaPage] {
@@ -14579,6 +14614,7 @@ final class AutoScroller {
 struct MangaReaderView: View {
     let novel: Anime
     let chapters: [NovelChapter]
+    private let offlineOnly: Bool
     @State private var index: Int
     @State private var pages: [MangaPage] = []
     @State private var chapterWindow: [Int: [MangaPage]] = [:]
@@ -14641,9 +14677,10 @@ struct MangaReaderView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(novel: Anime, chapters: [NovelChapter], start: Int) {
+    init(novel: Anime, chapters: [NovelChapter], start: Int, offlineOnly: Bool = false) {
         self.novel = novel
         self.chapters = chapters
+        self.offlineOnly = offlineOnly
         _titleMode = State(initialValue: UserDefaults.standard.string(forKey: "manga.mode.\(novel.id)") ?? "auto")
         let saved = UserDefaults.standard.data(forKey: "manga.tprefs.\(novel.id)")
             .flatMap { try? JSONDecoder().decode(MangaTitlePrefs.self, from: $0) }
@@ -14778,7 +14815,7 @@ struct MangaReaderView: View {
                 let ch = chapters[i]
                 let result: [MangaPage]
                 if let local = MangaService.localPages(novel: novel.id, chapter: ch.id) { result = local }
-                else if let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id) }
+                else if !offlineOnly, let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id) }
                 else { continue }
                 guard !Task.isCancelled, scenePhase == .active, index == origin, loadEpoch == epoch, options.seamlessEnabled else { return }
                 if !result.isEmpty { chapterWindow[i] = result }
@@ -14831,7 +14868,7 @@ struct MangaReaderView: View {
             loadedChapterID = chapters[target].id
             chapterWindow = chapterWindow.filter { abs($0.key - target) <= 1 }
             ReadStore.shared.mark(novel.readKey, chapters[target].id)
-            SiteSync.view(novelID: novel.id, chapterID: chapters[target].id)
+            if !offlineOnly { SiteSync.view(novelID: novel.id, chapterID: chapters[target].id) }
             scheduleHistory(chapters[target])
             current = min(max(key.sourceIndex, 0), next.count - 1)
             preload(from: current)
@@ -15027,11 +15064,11 @@ struct MangaReaderView: View {
     private func endCard(onTap: @escaping (CGFloat) -> Void, chapterIndex: Int? = nil) -> some View {
         let endIndex = chapterIndex ?? index
         return VStack(spacing: 14) {
-            Text(endIndex + 1 < chapters.count ? "Глава закончилась" : "Это последняя глава")
+            Text(endIndex + 1 < chapters.count ? "Глава закончилась" : (offlineOnly ? "Это последняя скачанная глава" : "Это последняя глава"))
                 .font(.subheadline).foregroundStyle(.white.opacity(0.7))
             if endIndex + 1 < chapters.count {
                 Button { Haptics.tap(); changeChapter(endIndex + 1) } label: {
-                    Label("Следующая глава", systemImage: "chevron.right.circle.fill")
+                    Label(offlineOnly ? "Следующая скачанная глава" : "Следующая глава", systemImage: "chevron.right.circle.fill")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -15141,7 +15178,7 @@ struct MangaReaderView: View {
     }
 
     @ViewBuilder private var commentControl: some View {
-        if let c = chapter, loadedChapterID == c.id, !pages.isEmpty, !loading {
+        if !offlineOnly, let c = chapter, loadedChapterID == c.id, !pages.isEmpty, !loading {
             let sources = visibleSourceIndices.map { pages[$0].commentPage }
             if sources.count > 1 {
                 Menu {
@@ -15715,6 +15752,7 @@ struct MangaReaderView: View {
         .sheet(item: $zoomPage) { page in MangaZoomSheet(page: page, options: options) }
         .task(id: index) {
             // Пока читаешь начало главы, тихо подгружаем первые комментарии к ней.
+            guard !offlineOnly else { return }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard !Task.isCancelled, let c = chapter else { return }
             commentsCache.prefetch(c, novel: novel)
@@ -15741,7 +15779,7 @@ struct MangaReaderView: View {
 
     /// Only the visible lower control opens comments; freeze the source page while the sheet is open.
     private func openComments(page: Int, chapterID: Int) {
-        guard !chromeHidden, commentsContext == nil, !loading, loadedChapterID == chapterID,
+        guard !offlineOnly, !chromeHidden, commentsContext == nil, !loading, loadedChapterID == chapterID,
               chapter?.id == chapterID,
               let context = ReaderCommentContext(chapterID: chapterID,
                                                   pageNumbers: pages.map(\.commentPage),
@@ -15779,12 +15817,10 @@ struct MangaReaderView: View {
         sliding = false
         reachedEnd = false
         scroller.scrollView = nil
-        ReadStore.shared.mark(novel.readKey, ch.id)
-        SiteSync.view(novelID: novel.id, chapterID: ch.id)
-        scheduleHistory(ch)
         do {
             let result: [MangaPage]
             if let local = MangaService.localPages(novel: novel.id, chapter: ch.id) { result = local }
+            else if offlineOnly { throw OfflineChapterPolicy.LocalError.unavailable }
             else if let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id) }
             else { throw APIError.badURL }
             guard !Task.isCancelled, token.matches(epoch: loadEpoch, chapterID: chapter?.id) else { return }
@@ -15800,6 +15836,9 @@ struct MangaReaderView: View {
                 if bookmark != nil { pendingBookmark = nil }
                 sliderValue = Double(current)
                 loadedChapterID = ch.id
+                ReadStore.shared.mark(novel.readKey, ch.id)
+                if !offlineOnly { SiteSync.view(novelID: novel.id, chapterID: ch.id) }
+                scheduleHistory(ch)
                 if options.seamlessEnabled && vertical { seamlessSession = true; chapterWindow[index] = result }
                 preload(from: current)
             }
@@ -16559,6 +16598,7 @@ final class BlockTracker {
 struct NovelReaderView: View {
     let novel: Anime
     let chapters: [NovelChapter]
+    private let offlineOnly: Bool
     @State private var index: Int
     @State private var blocks: [ReaderBlock] = []
     @State private var loading = true
@@ -16599,9 +16639,10 @@ struct NovelReaderView: View {
     @ObservedObject private var store = OfflineStore.shared
     @Environment(\.dismiss) private var dismiss
 
-    init(novel: Anime, chapters: [NovelChapter], start: Int) {
+    init(novel: Anime, chapters: [NovelChapter], start: Int, offlineOnly: Bool = false) {
         self.novel = novel
         self.chapters = chapters
+        self.offlineOnly = offlineOnly
         _index = State(initialValue: min(max(start, 0), max(chapters.count - 1, 0)))
     }
 
@@ -17115,7 +17156,7 @@ struct NovelReaderView: View {
     }
 
     private func load() async {
-        guard chapters.indices.contains(index), let slug = novel.slugUrl else { return }
+        guard chapters.indices.contains(index) else { return }
         let ch = chapters[index]
         loading = true
         error = nil
@@ -17128,11 +17169,21 @@ struct NovelReaderView: View {
             if mode == "pages" { if pos.p > 0 { pendingOffset = pos.p } }
             else if pos.b > 0 { restoreBlock = pos.b }
         }
-        ReadStore.shared.mark(novel.readKey, ch.id)
-        SiteSync.view(novelID: novel.id, chapterID: ch.id)
-        scheduleHistory(ch)
-        if let local = store.blocks(novel: novel.id, chapter: ch.id) {
+        if let local = store.blocks(novel: novel.id, chapter: ch.id, localOnly: offlineOnly) {
             blocks = local
+            ReadStore.shared.mark(novel.readKey, ch.id)
+            if !offlineOnly { SiteSync.view(novelID: novel.id, chapterID: ch.id) }
+            scheduleHistory(ch)
+            loading = false
+            return
+        }
+        if offlineOnly {
+            error = OfflineChapterPolicy.LocalError.unavailable.localizedDescription
+            loading = false
+            return
+        }
+        guard let slug = novel.slugUrl else {
+            error = "У тайтла нет адреса"
             loading = false
             return
         }
@@ -17140,6 +17191,11 @@ struct NovelReaderView: View {
             let result = try await NovelService.content(slug: slug, chapter: ch)
             if Task.isCancelled { return }
             blocks = result
+            if !result.isEmpty {
+                ReadStore.shared.mark(novel.readKey, ch.id)
+                SiteSync.view(novelID: novel.id, chapterID: ch.id)
+                scheduleHistory(ch)
+            }
             if !result.isEmpty, Settings.bool("off.prefetch", false), index + 1 < chapters.count {
                 DownloadManager.shared.enqueue(novel: novel, all: chapters,
                                                targets: Array(chapters[(index + 1)..<min(index + 4, chapters.count)]))

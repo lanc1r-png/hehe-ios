@@ -1,0 +1,30 @@
+import Foundation
+
+@main
+struct OfflineChapterPolicyTests {
+    struct Chapter: Equatable { let id: Int; let name: String }
+    static func main() throws {
+        let ids = OfflineChapterPolicy.orderedIDs(metadata: [4, 2, 4, 7], downloaded: [2, 4, 9, 8])
+        precondition(ids == [4, 2, 8, 9])
+        precondition(OfflineChapterPolicy.orderedIDs(metadata: [], downloaded: [10, 3]) == [3, 10])
+        precondition(OfflineChapterPolicy.resumeIndex(ids: ids, position: 2, last: 9) == 1)
+        precondition(OfflineChapterPolicy.resumeIndex(ids: ids, position: 100, last: 9) == 3)
+        precondition(OfflineChapterPolicy.resumeIndex(ids: ids, position: nil, last: 100) == 0)
+        precondition(OfflineChapterPolicy.resumeIndex(ids: [], position: 1, last: 1) == nil)
+        let old = [Chapter(id: 1, name: "old"), Chapter(id: 2, name: "downloaded"), Chapter(id: 3, name: "not downloaded")]
+        let fresh = [Chapter(id: 1, name: "new"), Chapter(id: 1, name: "duplicate")]
+        let merged = OfflineChapterPolicy.mergeMetadata(incoming: fresh, previous: old, downloaded: [2], id: { $0.id })
+        precondition(merged == [fresh[0], old[1]])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("7_0.img")
+        precondition(!OfflineChapterPolicy.hasLocalFile(file))
+        try Data().write(to: file)
+        precondition(!OfflineChapterPolicy.hasLocalFile(file))
+        try Data([1, 2, 3]).write(to: file)
+        precondition(OfflineChapterPolicy.hasLocalFile(file))
+        precondition(!OfflineChapterPolicy.hasLocalFile(root))
+        print("Offline chapter policy tests passed")
+    }
+}
