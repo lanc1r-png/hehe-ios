@@ -31,8 +31,10 @@ enum OfflineChapterPolicy {
 
     static func hasLocalFile(_ url: URL) -> Bool {
         guard url.isFileURL,
-              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+              let values = try? FileManager.default.attributesOfItem(atPath: url.path)
         else { return false }
-        return values.isRegularFile == true && (values.fileSize ?? 0) > 0
+        // URL resource values may cache a previous zero-byte size after a write.
+        return (values[.type] as? FileAttributeType) == .typeRegular &&
+            ((values[.size] as? NSNumber)?.int64Value ?? 0) > 0
     }
 }
