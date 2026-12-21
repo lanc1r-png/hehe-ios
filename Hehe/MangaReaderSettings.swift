@@ -325,12 +325,57 @@ struct MangaReaderSettings: View {
         }
     }
 
+    private func visionBinding(_ key: WritableKeyPath<MangaReaderOptions, Bool?>) -> Binding<Bool> {
+        Binding(get: { options[keyPath: key] ?? true }, set: { options[keyPath: key] = $0 })
+    }
+
+    private var visionContent: some View {
+        scrollContent {
+            card {
+                toggle("Инструменты Reader Vision", "sparkles", .purple, visionBinding(\.visionTools))
+                divider()
+                Group {
+                    toggle("Умная лупа", "magnifyingglass", .blue, visionBinding(\.visionMagnifier))
+                    divider()
+                    toggle("Панельное чтение", "rectangle.split.2x2", .indigo, visionBinding(\.visionPanels))
+                    divider()
+                    toggle("Smart Bubble 2.0", "text.bubble", .orange, visionBinding(\.visionBubbles))
+                    divider()
+                    toggle("Навигатор страниц", "square.grid.3x3", .teal, visionBinding(\.visionNavigator))
+                }.disabled(!options.visionEnabled)
+            }
+            note("Включённые инструменты находятся в одной кнопке Reader Vision в нижней панели. Если выключить все, кнопка исчезнет. Распознавание выполняется на устройстве только при открытии инструмента.")
+        }
+        .navigationTitle("Reader Vision")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var visionSection: some View {
+        card {
+            NavigationLink {
+                visionContent
+            } label: {
+                HStack(spacing: 12) {
+                    icon("sparkles", .purple)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Reader Vision").font(.body.weight(.medium)).foregroundStyle(.primary)
+                        Text(options.hasVisionTools ? "Лупа · кадры · облачка · страницы" : "Инструменты выключены")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }.frame(minHeight: 58).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+    }
+
     private var rootContent: some View {
         VStack(alignment: .leading, spacing: 22) {
             scopeSection
             modeSection
             if !strip { animationSection }
             navigationSections
+            visionSection
             card {
                 rowLabel("Закладки и сохранение страницы", "bookmark", .purple)
                     .frame(minHeight: 52)
