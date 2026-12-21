@@ -51,3 +51,6 @@ swiftc Hehe/OfflineChapterPolicy.swift Tests/OfflineChapterPolicyTests.swift -o 
 
 swiftc Hehe/DownloadQueuePolicy.swift Tests/DownloadQueuePolicyTests.swift -o "$temp/download-queue-tests"
 "$temp/download-queue-tests"
+
+swiftc Hehe/LibraryCollectionPolicy.swift Tests/LibraryCollectionPolicyTests.swift -o "$temp/library-tests"
+"$temp/library-tests"
