@@ -4423,7 +4423,14 @@ struct SettingsView: View {
             }
         }
         .confirmationDialog("Удалить все скачанные главы?", isPresented: $confirmOffline, titleVisibility: .visible) {
-            Button("Удалить", role: .destructive) { offline.removeAll() }
+            Button("Удалить", role: .destructive) {
+                let storage: OfflineTitleStorage = offline === OfflineStore.manga ? .manga : .ranobe
+                let keys = Set(offline.entries.keys.map { OfflineTitleKey(storage: storage, title: $0) })
+                Task {
+                    let errors = await DownloadManager.shared.deleteSavedTitles(keys)
+                    if !errors.isEmpty { DownloadManager.shared.notice = errors.joined(separator: "\n") }
+                }
+            }
         }
     }
 
@@ -12582,6 +12589,20 @@ final class OfflineStore: ObservableObject {
         }
     }
 
+    /// Explicit title deletion reports disk/manifest failures rather than silently
+    /// pretending that space was freed. No history or server data is touched.
+    func deleteSavedTitle(_ id: Int) throws {
+        let directory = folder(id)
+        if FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.removeItem(at: directory)
+        }
+        var updated = entries
+        updated[id] = nil
+        let manifest = try JSONEncoder().encode(updated)
+        try manifest.write(to: root.appendingPathComponent("manifest.json"), options: .atomic)
+        entries = updated
+    }
+
     func remove(novel: Int) {
         try? FileManager.default.removeItem(at: folder(novel))
         entries[novel] = nil
@@ -12668,6 +12689,7 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var wifi = false
     @Published private(set) var titleRules: [String: Int] = [:]
     @Published private(set) var protectedChapters: Set<String> = []
+    @Published private(set) var deletingTitles: Set<OfflineTitleKey> = []
     let progress = DownloadProgress()
     var status: String {
         get { progress.status }
@@ -12772,6 +12794,44 @@ final class DownloadManager: ObservableObject {
         persistQueue()
         if current == key { worker?.cancel() }
     }
+    /// Stop only matching work and wait for its writer to finish before deleting
+    /// directories. Other jobs, reading history, favorites and notes stay intact.
+    func deleteSavedTitles(_ requested: Set<OfflineTitleKey>) async -> [String] {
+        guard deletingTitles.isEmpty else { return ["Дождитесь окончания удаления."] }
+        let targets = requested.filter { key in
+            let store = key.storage == .manga ? OfflineStore.manga : OfflineStore.shared
+            return store.entries[key.title] != nil
+        }
+        guard !targets.isEmpty else { return [] }
+        deletingTitles = targets
+        defer { deletingTitles = []; startIfNeeded(); syncActivity(force: true) }
+        let isSelected: (DownloadKey) -> Bool = { job in targets.contains { $0.matches(job) } }
+        let running = current.map(isSelected) ?? false
+        let active = running ? worker : nil
+        let before = jobs.count
+        jobs.removeAll { isSelected($0.id) }
+        total = max(done, total - (before - jobs.count))
+        if running { active?.cancel() }
+        persistQueue()
+        if let active { await active.value }
+        var errors: [String] = []
+        for key in targets {
+            let store = key.storage == .manga ? OfflineStore.manga : OfflineStore.shared
+            let name = store.entries[key.title]?.novel.displayTitle ?? "№\(key.title)"
+            do {
+                try store.deleteSavedTitle(key.title)
+                for site in key.sites {
+                    titleRules["\(site):\(key.title)"] = 0
+                    defaults.removeObject(forKey: "off.new.\(site).\(key.title)")
+                }
+                protectedChapters = protectedChapters.filter { !$0.hasPrefix(key.protectionPrefix) }
+            } catch { errors.append("\(name): \(error.localizedDescription)") }
+        }
+        defaults.set(titleRules, forKey: "off.titleRules")
+        defaults.set(Array(protectedChapters), forKey: "off.protected")
+        return errors
+    }
+
     func retryFailed() {
         for i in jobs.indices where jobs[i].state == .failed {
             jobs[i].state = .queued
@@ -12844,7 +12904,7 @@ final class DownloadManager: ObservableObject {
     }
 
     func enqueue(novel: Anime, all: [NovelChapter], targets: [NovelChapter], site: LibSite = .current, repair: Bool = false) {
-        guard site.isBook else { return }
+        guard site.isBook, !deletingTitles.contains(where: { $0.matches(DownloadKey(site: site.key, title: novel.id, chapter: 0)) }) else { return }
         notice = nil
         let store = site.isManga ? OfflineStore.manga : OfflineStore.shared
         for c in targets {
@@ -13174,54 +13234,9 @@ enum OfflineRoute: Hashable {
 
 struct OfflineLibraryView: View {
     @ObservedObject var store: OfflineStore
-    @State private var confirmAll = false
 
     var body: some View {
-        List {
-            if store.allEntries.isEmpty {
-                Text("Пока ничего не скачано. Откройте тайтл и нажмите «Скачать» над списком глав.")
-                    .foregroundStyle(.secondary)
-                    .listRowBackground(Color.clear)
-            }
-            ForEach(store.allEntries, id: \.novel.id) { e in
-                NavigationLink(value: OfflineRoute.title(e.novel.id)) {
-                    HStack(spacing: 12) {
-                        RemoteImage(url: store.coverURL(e.novel.id))
-                            .frame(width: 50, height: 74)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(e.novel.displayTitle)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(2)
-                            Text("\(e.files.count) гл. · \(fmtBytes(e.files.values.reduce(0, +)))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .listRowBackground(Color.clear)
-                .swipeActions {
-                    Button(role: .destructive) { store.remove(novel: e.novel.id) } label: {
-                        Label("Удалить", systemImage: "trash")
-                    }
-                }
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .background(AppBackground())
-        .navigationTitle("Скачанное")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbar {
-            if !store.allEntries.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Удалить всё", role: .destructive) { confirmAll = true }
-                }
-            }
-        }
-        .confirmationDialog("Удалить все скачанные главы?", isPresented: $confirmAll, titleVisibility: .visible) {
-            Button("Удалить всё", role: .destructive) { store.removeAll() }
-        }
+        SavedDownloadsView(scope: store === OfflineStore.manga ? .manga : .ranobe)
     }
 }
 
@@ -14969,6 +14984,7 @@ struct MangaReaderView: View {
     @State private var pageFileName = "manga-page"
     @State private var showingPageFileExporter = false
     @State private var zoomPage: MangaPage?
+    @State private var magnifierPage: MangaPage?
     @ObservedObject private var bookmarks = BookmarkStore.shared
     @AppStorage("manga.tapzones") private var legacyTapZones = true
     @AppStorage("set.keepAwake") private var legacyKeepAwake = true
@@ -15639,6 +15655,31 @@ struct MangaReaderView: View {
         }
     }
 
+    private func openMagnifier(source: Int? = nil) {
+        guard let target = exportTarget(source: source) else { return }
+        pauseForInteraction()
+        Haptics.tap()
+        magnifierPage = target.page
+    }
+
+    @ViewBuilder private var magnifierControl: some View {
+        if !vertical && exportableSourceIndices.count > 1 {
+            Menu {
+                ForEach(exportableSourceIndices, id: \.self) { source in
+                    Button("Страница \(pages[source].commentPage)") { openMagnifier(source: source) }
+                }
+            } label: {
+                Image(systemName: "magnifyingglass").frame(minWidth: 44, minHeight: 44)
+            }.accessibilityLabel("Умная лупа — выбрать страницу")
+        } else {
+            Button { openMagnifier() } label: {
+                Image(systemName: "magnifyingglass").frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(!pageDownloadAvailable)
+            .accessibilityLabel("Умная лупа")
+        }
+    }
+
     private var extraControls: some View {
         HStack(spacing: 6) {
             Menu {
@@ -15686,6 +15727,7 @@ struct MangaReaderView: View {
                     .disabled(savingPage || !pageDownloadAvailable)
                     .accessibilityLabel("Сохранить текущую страницу")
             }
+            magnifierControl
         }
     }
 
@@ -16065,6 +16107,9 @@ struct MangaReaderView: View {
             }
         }
         .sheet(item: $zoomPage) { page in MangaZoomSheet(page: page, options: options) }
+        .sheet(item: $magnifierPage) { page in
+            MangaMagnifierView(page: page, referer: LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer)
+        }
         .task(id: index) {
             // Пока читаешь начало главы, тихо подгружаем первые комментарии к ней.
             guard !offlineOnly else { return }

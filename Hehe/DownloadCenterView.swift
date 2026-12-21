@@ -40,6 +40,17 @@ struct DownloadCenterView: View {
                     }
                 }
             }
+            Section("Скачанное") {
+                NavigationLink {
+                    SavedDownloadsView(scope: .all)
+                } label: {
+                    HStack {
+                        Label("Управление скачанными тайтлами", systemImage: "internaldrive")
+                        Spacer()
+                        Text(String(manga.entries.count + ranobe.entries.count)).foregroundStyle(.secondary)
+                    }
+                }
+            }
             if manager.jobs.isEmpty {
                 Section {
                     Label("Нет активных загрузок", systemImage: "tray")
