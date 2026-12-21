@@ -48,3 +48,6 @@ swiftc Hehe/MangaOriginalImage.swift Tests/MangaOriginalImageTests.swift -o "$te
 
 swiftc Hehe/OfflineChapterPolicy.swift Tests/OfflineChapterPolicyTests.swift -o "$temp/offline-chapter-tests"
 "$temp/offline-chapter-tests"
+
+swiftc Hehe/DownloadQueuePolicy.swift Tests/DownloadQueuePolicyTests.swift -o "$temp/download-queue-tests"
+"$temp/download-queue-tests"
