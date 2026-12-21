@@ -223,3 +223,10 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - OfflineChapterPolicy.swift, OfflineTitleView.swift, App.swift, Tests/OfflineChapterPolicyTests.swift, runner, READER_QA.md. Проверки CI ожидаются, Swift/Xcode и iPhone локально недоступны; обязательна ручная проверка в авиарежиме после холодного запуска/возврата в список. Не объединять.
 
 - CI 50708154238: предыдущие 18 Swift-наборов прошли; новый тест поймал stale URL resource-values после перезаписи пустого файла (строка 26). Проверка локального файла теперь читает актуальные атрибуты FileManager, повторный CI нужен.
+
+## Download Engine 2.0 — 2026-12-21
+- Ветка download/engine-2, база reader/offline-library-fix / 57ac723 (CI 50708294975 success). Отдельный draft PR, не объединять.
+- App.swift, DownloadQueuePolicy.swift, DownloadCenterView.swift, OfflineTitleView.swift: сохраняемая очередь по source/title/chapter, пауза/продолжение, приоритет, отмена, повтор, Wi-Fi, лимит без сброса, проверка изображений и ремонт с повторным использованием исправных страниц, защита от автоочистки, запас глав и поездка, автозагрузка новых глав при обновлении тайтла.
+- DownloadLiveActivity.swift, Shared/DownloadActivityAttributes.swift, DownloadActivityExtension, project.yml: Live Activity с общим прогрессом, без названия тайтла в уведомлении. Требуется проверка подписи расширения на iPhone. Фоновая работа ограничена iOS; не гарантируется непрерывная загрузка при force-quit.
+- Tests/DownloadQueuePolicyTests.swift, runner, DOWNLOAD_ENGINE_2_QA.md: тесты логики и ручной чек-лист; Xcode/Swift отсутствуют локально. CI новой ветки и iPhone pending. Остаточные ограничения описаны в QA (жёсткий дисковый лимит, фоновое обнаружение релизов, скорость обработки).
+- Сборка владельца: `cd ~/Projects/hehe-ios && git fetch origin && git switch download/engine-2 && git pull --ff-only && ./build-ipa.sh` (локальный скрипт не в репозитории).

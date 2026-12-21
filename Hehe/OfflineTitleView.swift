@@ -13,6 +13,7 @@ struct OfflineTitleView: View {
     @ObservedObject var store: OfflineStore
     let novelID: Int
     @ObservedObject private var read = ReadStore.shared
+    @ObservedObject private var downloads = DownloadManager.shared
     @State private var reader: OfflineReaderStart?
     @State private var query = ""
     @State private var chapterToRemove: NovelChapter?
@@ -64,13 +65,25 @@ struct OfflineTitleView: View {
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                     Spacer()
-                                    Image(systemName: read.isRead(entry.novel.readKey, chapter.id) ? "checkmark.circle.fill" : "book")
+                                    Image(systemName: downloads.isProtected(store: store, novel: novelID, chapter: chapter.id) ? "lock.fill" : (read.isRead(entry.novel.readKey, chapter.id) ? "checkmark.circle.fill" : "book"))
                                         .foregroundStyle(Theme.accent)
                                 }
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button {
+                                    downloads.toggleProtection(store: store, novel: novelID, chapter: chapter.id)
+                                } label: {
+                                    Label(downloads.isProtected(store: store, novel: novelID, chapter: chapter.id) ? "Снять защиту от автоочистки" : "Защитить от автоочистки", systemImage: "lock")
+                                }
+                                if LibSite.current.isBook, (LibSite.current.isManga == isManga) {
+                                    Button {
+                                        downloads.enqueue(novel: entry.novel, all: chapters, targets: [chapter], repair: true)
+                                    } label: { Label("Проверить и восстановить файлы", systemImage: "wrench.and.screwdriver") }
+                                }
+                            }
                             .swipeActions(allowsFullSwipe: false) {
                                 Button(role: .destructive) { chapterToRemove = chapter } label: {
                                     Label("Удалить", systemImage: "trash")
