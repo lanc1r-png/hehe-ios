@@ -2281,7 +2281,7 @@ enum ListStatus: String, CaseIterable, Codable {
 }
 
 enum FavSort: String, CaseIterable {
-    case added, updated, opened, title, rating
+    case added, updated, opened, title, rating, personalRating
 
     var title: String {
         switch self {
@@ -2290,6 +2290,7 @@ enum FavSort: String, CaseIterable {
         case .opened: return "Недавно открытые"
         case .title: return "По названию"
         case .rating: return "По рейтингу"
+        case .personalRating: return "По личной оценке"
         }
     }
 }
@@ -2371,6 +2372,18 @@ final class FavMetaStore: ObservableObject {
         var m = items[Self.key(a)] ?? FavMeta()
         m.status = s?.rawValue
         items[Self.key(a)] = m
+        save()
+    }
+
+    func setStatuses(_ list: [Anime], _ status: ListStatus?, site: LibSite) {
+        var updated = items
+        for anime in list {
+            let key = "\(site.key)-\(anime.id)"
+            var m = updated[key] ?? FavMeta()
+            m.status = status?.rawValue
+            updated[key] = m
+        }
+        items = updated
         save()
     }
 
@@ -2946,6 +2959,12 @@ struct FavoritesView: View {
     @AppStorage("fav.sort") private var sortRaw = FavSort.added.rawValue
     @AppStorage("set.favorites.list") private var listMode = false
     @State private var query = ""
+    @State private var showCollections = false
+    @State private var showBulk = false
+    @State private var personalAnime: Anime?
+    @State private var savedFilter: LibraryCollection?
+    @ObservedObject private var library = LibraryCollectionsStore.shared
+    private let librarySite = LibSite.current
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var filter: ListStatus?
     /// Своя папка сайта («Любимые»…) — вместо статуса
@@ -2979,7 +2998,13 @@ struct FavoritesView: View {
             list = list.filter { ids.contains($0.id) }
         }
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !term.isEmpty { list = list.filter { $0.displayTitle.localizedStandardContains(term) } }
+        if !term.isEmpty {
+            list = list.filter { a in
+                a.displayTitle.localizedStandardContains(term) ||
+                ([a.name, a.engName].compactMap { $0 } + (a.otherNames ?? [])).contains { $0.localizedStandardContains(term) } ||
+                library.personal(a.id, site: librarySite).tags.contains { $0.localizedStandardContains(term) }
+            }
+        }
         switch sort {
         case .added:
             break
@@ -2991,6 +3016,8 @@ struct FavoritesView: View {
             list.sort { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
         case .rating:
             list.sort { (Double($0.rateAvg ?? "") ?? 0) > (Double($1.rateAvg ?? "") ?? 0) }
+        case .personalRating:
+            list.sort { (library.personal($0.id, site: librarySite).rating ?? 0) > (library.personal($1.id, site: librarySite).rating ?? 0) }
         }
         return list
     }
@@ -3053,6 +3080,7 @@ struct FavoritesView: View {
     /// Пришли из профиля по нажатию на плитку списка
     private func applyPending() {
         if favRouter.pendingFavStatus != nil || favRouter.pendingFavFolder != nil {
+            showCollections = false
             filter = favRouter.pendingFavStatus
             folderFilter = favRouter.pendingFavFolder
             favRouter.pendingFavStatus = nil
@@ -3104,6 +3132,14 @@ struct FavoritesView: View {
                         Text(o.title).tag(o.rawValue)
                     }
                 }
+                if folderFilter == nil && !showCollections {
+                    Button {
+                        var rule = LibraryRule()
+                        rule.query = query
+                        rule.status = filter?.rawValue ?? ""
+                        savedFilter = LibraryCollection(site: librarySite.key, name: "", rule: rule)
+                    } label: { Label("Сохранить текущий фильтр", systemImage: "bookmark") }
+                }
             } label: { headerButton("arrow.up.arrow.down") }
         }
         .padding(.horizontal, 14)
@@ -3133,6 +3169,9 @@ struct FavoritesView: View {
                             .foregroundStyle(.primary).lineLimit(3)
                         Text(cardSubtitle(anime) ?? "Не начато")
                             .font(.caption).foregroundStyle(.secondary)
+                        if let rating = library.personal(anime.id, site: librarySite).rating {
+                            Label("\(rating)/10", systemImage: "star.fill").font(.caption).foregroundStyle(Theme.accent)
+                        }
                         if let progress = cardProgress(anime) {
                             ProgressView(value: progress).tint(Theme.accent)
                         }
@@ -3171,6 +3210,16 @@ struct FavoritesView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     header
+                    Picker("Раздел избранного", selection: $showCollections) {
+                        Text("Библиотека").tag(false)
+                        Text("Коллекции").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 14)
+                    if showCollections {
+                        LibraryCollectionsPanel(site: librarySite, favorites: favorites.items, history: history.items,
+                                                meta: meta, read: readStore)
+                    } else {
                     if !favorites.items.isEmpty {
                         SearchBar(text: $query) {}.padding(.horizontal, 14)
                     }
@@ -3179,6 +3228,9 @@ struct FavoritesView: View {
                         HStack {
                             Text("\(visible.count) · " + sort.title).font(.caption).foregroundStyle(.secondary)
                             Spacer()
+                            Button { showBulk = true } label: { headerButton("checklist") }
+                                .accessibilityLabel("Выбрать произведения")
+                                .disabled(visible.isEmpty)
                             Button { listMode.toggle(); Haptics.select() } label: {
                                 headerButton(listMode ? "square.grid.2x2" : "list.bullet")
                             }
@@ -3216,6 +3268,7 @@ struct FavoritesView: View {
                         LazyVStack(spacing: 12) {
                             ForEach(visible) { anime in
                                 favoriteRow(anime)
+                                    .contextMenu { Button { personalAnime = anime } label: { Label("Личные данные и коллекции", systemImage: "tag") } }
                             }
                         }.padding(.horizontal, 14)
                     } else {
@@ -3234,9 +3287,11 @@ struct FavoritesView: View {
                                         continueAnime = anime
                                         pushContinue = true
                                     })
+                                .contextMenu { Button { personalAnime = anime } label: { Label("Личные данные и коллекции", systemImage: "tag") } }
                         }
                     }
                     .padding(.horizontal, 14)
+                    }
                     }
                     Color.clear.frame(height: 24)
                 }
@@ -3258,6 +3313,9 @@ struct FavoritesView: View {
             } message: {
                 Text("Папка «\(renaming?.defaultTitle(book: book) ?? "")» будет называться так. Фильтр и статус не изменятся.")
             }
+            .sheet(isPresented: $showBulk) { LibraryBulkView(items: visible, site: librarySite) }
+            .sheet(item: $personalAnime) { anime in LibraryPersonalEditor(anime: anime, site: librarySite) }
+            .sheet(item: $savedFilter) { value in LibraryCollectionEditor(collection: value, favorites: favorites.items, site: librarySite) }
             .id(namesTick)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0) }
@@ -12140,8 +12198,8 @@ enum ChapterAge {
 }
 
 enum NovelService {
-    static func chapters(slug: String) async throws -> [NovelChapter] {
-        let data = try await AnimelibAPI.shared.rawData("/manga/\(slug)/chapters")
+    static func chapters(slug: String, site: LibSite? = nil, wifiOnly: Bool = false) async throws -> [NovelChapter] {
+        let data = try await AnimelibAPI.shared.rawData("/manga/\(slug)/chapters", site: site, wifiOnly: wifiOnly)
         guard let root = J.obj(data) as? [String: Any],
               let arr = root["data"] as? [[String: Any]] else { throw APIError.badURL }
         return arr.compactMap { NovelChapter($0) }
