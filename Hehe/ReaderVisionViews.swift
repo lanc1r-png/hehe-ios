@@ -1,0 +1,406 @@
+import SwiftUI
+import UIKit
+import ImageIO
+import Vision
+
+enum ReaderVisionMode: String, Identifiable {
+    case panels, bubbles, navigator
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .panels: return "Панельное чтение"
+        case .bubbles: return "Smart Bubble 2.0"
+        case .navigator: return "Навигатор страниц"
+        }
+    }
+}
+
+struct ReaderVisionSession: Identifiable {
+    let id = UUID()
+    let mode: ReaderVisionMode
+    let chapterID: Int
+    let pages: [MangaPage]
+    let start: Int
+    let rtl: Bool
+    let referer: String
+}
+
+private struct VisionPageResult {
+    let image: UIImage
+    let regions: [CGRect]
+    let fallback: Bool
+}
+
+private enum ReaderVisionImages {
+    /// Original-byte requests reuse the existing bounded/coalesced reader pipeline.
+    @MainActor static func page(_ page: MangaPage, referer: String, mode: ReaderVisionMode, rtl: Bool) async -> VisionPageResult? {
+        var image = ReaderPageCache.cachedImage(page)
+        if let source = try? await MangaImageStore.shared.originalImage(for: page, referer: referer), !Task.isCancelled {
+            let bytes = source.data
+            let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard !Task.isCancelled else { return nil }
+                return MangaMagnifierView.decode(bytes)
+            }
+            let detailed = await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+            if let detailed, (image?.size.width ?? 0) <= detailed.size.width { image = detailed }
+        }
+        guard !Task.isCancelled else { return nil }
+        if image == nil { image = await MangaImageStore.shared.image(for: page) }
+        guard let image, !Task.isCancelled else { return nil }
+        let task = Task.detached(priority: .userInitiated) { () -> VisionPageResult? in
+            guard !Task.isCancelled else { return nil }
+            if mode == .bubbles {
+                let boxes = textBoxes(image)
+                return VisionPageResult(image: image, regions: ReaderVisionPolicy.ordered(boxes, rtl: rtl), fallback: boxes.isEmpty)
+            }
+            let ratio = image.size.height / max(1, image.size.width)
+            let result = raster(image).map {
+                ReaderVisionPolicy.panels(pixels: $0.0, width: $0.1, height: $0.2, rtl: rtl, aspect: ratio)
+            } ?? ReaderVisionPolicy.fallback(aspect: ratio)
+            return VisionPageResult(image: image, regions: result.rects, fallback: result.usedFallback)
+        }
+        return await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+    }
+
+    private nonisolated static func raster(_ image: UIImage) -> ([UInt8], Int, Int)? {
+        guard let cg = image.cgImage, cg.width > 0, cg.height > 0 else { return nil }
+        let scale = min(1, 384 / CGFloat(cg.width), 768 / CGFloat(cg.height))
+        let w = max(1, Int(CGFloat(cg.width)*scale)), h = max(1,Int(CGFloat(cg.height)*scale))
+        var bytes = [UInt8](repeating:255,count:w*h)
+        let success = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let c = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                    bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                                    bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            c.setFillColor(gray: 1, alpha: 1)
+            c.fill(CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h)))
+            c.interpolationQuality = .medium
+            c.draw(cg,in:CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h)))
+            return true
+        }
+        return success ? (bytes,w,h) : nil
+    }
+
+    /// Local text-region detection only. No OCR string, translation or server upload.
+    private nonisolated static func textBoxes(_ image: UIImage) -> [CGRect] {
+        guard let cg = image.cgImage, !Task.isCancelled else { return [] }
+        let request = VNDetectTextRectanglesRequest()
+        request.reportCharacterBoxes = false
+        do {
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
+            let lines = (request.results ?? []).map { observation -> CGRect in
+                let r = observation.boundingBox
+                return CGRect(x:r.minX,y:1-r.maxY,width:r.width,height:r.height)
+            }
+            return ReaderVisionPolicy.bubbles(lines)
+        } catch { return [] }
+    }
+
+    static func thumbnail(_ page: MangaPage, referer: String) async -> UIImage? {
+        guard let original = try? await MangaImageStore.shared.originalImage(for: page, referer: referer), !Task.isCancelled else { return nil }
+        let data = original.data
+        let task = Task.detached(priority: .utility) { () -> UIImage? in
+            guard !Task.isCancelled,
+                  let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(source,0,[
+                    kCGImageSourceCreateThumbnailFromImageAlways:true,
+                    kCGImageSourceCreateThumbnailWithTransform:true,
+                    kCGImageSourceThumbnailMaxPixelSize:240
+                  ] as CFDictionary) else { return nil }
+            return UIImage(cgImage: cg)
+        }
+        return await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+    }
+}
+
+/// One chapter snapshot. A selection returns the real source page index only
+/// after dismissal; no changes to the underlying pager or chapter loader.
+struct ReaderVisionNavigator: View {
+    let session: ReaderVisionSession
+    let choose: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var columns: [GridItem] { [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 145 : 86),spacing:10)] }
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(session.pages.indices, id: \.self) { i in
+                            Button {
+                                choose(i); dismiss()
+                            } label: {
+                                VStack(spacing: 5) {
+                                    ReaderVisionThumbnail(page:session.pages[i],referer:session.referer)
+                                        .frame(height:126)
+                                        .clipShape(RoundedRectangle(cornerRadius:10))
+                                        .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(i == session.start ? Theme.accent : .clear,lineWidth:3))
+                                    Text("Стр. \(session.pages[i].commentPage)").font(.caption.monospacedDigit())
+                                        .foregroundStyle(i == session.start ? Theme.accent : Color.primary)
+                                }
+                            }.buttonStyle(.plain)
+                            .accessibilityLabel("Страница \(session.pages[i].commentPage)")
+                            .accessibilityAddTraits(i == session.start ? .isSelected : [])
+                            .id(i)
+                        }
+                    }.padding(14)
+                }
+                .onAppear { proxy.scrollTo(session.start,anchor:.center) }
+            }
+            .navigationTitle("Страницы · \(session.pages.count)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Готово") { dismiss() } } }
+            .background(AppBackground())
+        }
+    }
+}
+
+private struct ReaderVisionThumbnail: View {
+    let page: MangaPage
+    let referer: String
+    @State private var image: UIImage?
+    @State private var failed = false
+    var body: some View {
+        Color.secondary.opacity(0.12).overlay {
+            if let image { Image(uiImage:image).resizable().scaledToFit() }
+            else if failed { Image(systemName:"photo").foregroundStyle(.secondary) }
+            else { ProgressView() }
+        }
+        .task(id:page) {
+            guard image == nil else { return }
+            let result = await ReaderVisionImages.thumbnail(page, referer:referer)
+            guard !Task.isCancelled else { return }
+            image = result; failed = result == nil
+        }
+    }
+}
+
+struct ReaderVisionGuidedView: View {
+    let session: ReaderVisionSession
+    let onExit: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pageIndex: Int
+    @State private var lastViewed: Int
+    @State private var image: UIImage?
+    @State private var regions: [CGRect] = []
+    @State private var detected: [CGRect] = []
+    @State private var corrections: [Int:[CGRect]] = [:]
+    @State private var fallback = false
+    @State private var selected: Int?
+    @State private var loading = true
+    @State private var retry = 0
+    @State private var autoFocus: Int = 0
+    @State private var manual = false
+    @State private var draft: CGRect?
+    @State private var scroll = 0.0
+    @State private var memoryConstrained = false
+
+    init(session: ReaderVisionSession, onExit: @escaping (Int) -> Void) {
+        self.session = session; self.onExit = onExit
+        _pageIndex = State(initialValue:session.start)
+        _lastViewed = State(initialValue:session.start)
+    }
+    private var mode: ReaderVisionMode { session.mode }
+    private var page: MangaPage { session.pages[pageIndex] }
+    private var regionName: String { mode == .panels ? "Кадр" : "Область" }
+    private var currentRegion: CGRect? { selected.flatMap { regions.indices.contains($0) ? regions[$0] : nil } }
+    private var nextAvailable: Bool {
+        guard !loading else { return false }
+        if let selected { return selected+1 < regions.count || pageIndex+1 < session.pages.count }
+        return !regions.isEmpty || pageIndex+1 < session.pages.count
+    }
+    private var previousAvailable: Bool {
+        guard !loading else { return false }
+        if let selected { return selected > 0 || pageIndex > 0 }
+        return pageIndex > 0
+    }
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 8) {
+                GeometryReader { geo in
+                    if let image, let region = currentRegion, let cropped = crop(image,region) {
+                        Image(uiImage:cropped).resizable().scaledToFit()
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance:36).onEnded { v in
+                                guard abs(v.translation.width) > abs(v.translation.height) else { return }
+                                move(((v.translation.width < 0) != session.rtl) ? 1 : -1)
+                            })
+                            .accessibilityLabel("\(regionName) \((selected ?? 0)+1)")
+                    } else if let image {
+                        overview(image,viewport:geo.size)
+                    } else if loading {
+                        ProgressView("Подготавливаю страницу…").frame(maxWidth:.infinity,maxHeight:.infinity)
+                    } else {
+                        VStack(spacing:10) {
+                            Image(systemName:"exclamationmark.triangle")
+                            Text(memoryConstrained ? "Недостаточно памяти. Закройте инструмент и попробуйте снова." : "Страница недоступна")
+                                .multilineTextAlignment(.center)
+                            if !memoryConstrained { Button("Повторить") { retry += 1 } }
+                        }.padding().frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }
+                }
+                if selected == nil, let image, image.size.height/max(1,image.size.width)>2.2 {
+                    HStack {
+                        Image(systemName:"arrow.up.and.down")
+                        Slider(value:$scroll,in:0...1).accessibilityLabel("Положение страницы")
+                    }.padding(.horizontal,16)
+                }
+                controls
+            }
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle(mode.title).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("Готово") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Menu {
+                        Button { selected=nil; manual=true } label: { Label("Выделить вручную",systemImage:"selection.pin.in.out") }
+                        if let selected {
+                            Button(role:.destructive) { remove(selected) } label: { Label("Удалить область",systemImage:"trash") }
+                        }
+                        Button { resetRegions() } label: { Label("Восстановить распознавание",systemImage:"arrow.counterclockwise") }
+                    } label: { Image(systemName:"ellipsis.circle").frame(minWidth:44,minHeight:44) }
+                    .disabled(image == nil || loading)
+                    .accessibilityLabel("Настройка областей")
+                }
+            }
+            .task(id:"\(pageIndex):\(retry)") { await load() }
+            .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                memoryConstrained = true; image=nil; selected=nil; regions=[]; loading=false
+            }
+        }.preferredColorScheme(.dark)
+    }
+
+    private var controls: some View {
+        VStack(spacing:8) {
+            HStack {
+                Button { move(-1) } label: {
+                    Image(systemName:session.rtl ? "chevron.right" : "chevron.left").frame(minWidth:48,minHeight:44)
+                }.disabled(!previousAvailable).accessibilityLabel("Предыдущая область")
+                Spacer()
+                VStack(spacing:3) {
+                    Text("Стр. \(page.commentPage) · \(pageIndex+1)/\(session.pages.count)").font(.subheadline.monospacedDigit())
+                    if let selected { Text("\(regionName) \(selected+1)/\(regions.count)").font(.caption).foregroundStyle(.secondary) }
+                    else { Text("\(regions.count) областей").font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                Button { move(1) } label: {
+                    Image(systemName:session.rtl ? "chevron.left" : "chevron.right").frame(minWidth:48,minHeight:44)
+                }.disabled(!nextAvailable).accessibilityLabel("Следующая область")
+            }.buttonStyle(.bordered)
+            HStack {
+                Button { selected=nil; manual=false; draft=nil } label: { Label("Обзор",systemImage:"square.grid.2x2") }
+                    .disabled(selected == nil && !manual)
+                Spacer()
+                Button {
+                    selected=nil; manual.toggle(); draft=nil
+                } label: { Label(manual ? "Отмена" : "Выделить",systemImage:manual ? "xmark" : "plus.viewfinder") }
+                    .disabled(image == nil || loading)
+            }.font(.subheadline)
+            if let _ = image, selected == nil {
+                if manual { Text("Проведите по странице от одного угла области до другого.") }
+                else if mode == .bubbles { Text("Нажмите на облачко. Если область не найдена, увеличится участок вокруг касания.") }
+                else if fallback { Text("Границы кадров не подтверждены. Предложенные области можно изменить вручную.") }
+                else { Text("Выберите кадр или листайте кнопками.") }
+            }
+        }.font(.caption).padding(12)
+            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
+            .padding(.horizontal,12).padding(.bottom,8)
+    }
+
+    private func overview(_ image: UIImage, viewport: CGSize) -> some View {
+        let geometry = ReaderMagnifierGeometry(viewport:viewport,image:image.size,scroll:CGFloat(scroll))
+        let r = geometry.imageRect
+        return ZStack(alignment:.topLeading) {
+            Color.black
+            Image(uiImage:image).resizable().frame(width:r.width,height:r.height)
+                .position(x:r.midX,y:r.midY).accessibilityHidden(true)
+            ForEach(regions.indices,id:\.self) { i in
+                let box = screenRect(regions[i],image:r)
+                RoundedRectangle(cornerRadius:3).strokeBorder(Theme.accent,lineWidth:2)
+                    .background(Theme.accent.opacity(0.10))
+                    .overlay(alignment:.topLeading) {
+                        Text("\(i+1)").font(.caption.bold()).padding(4).background(Theme.accent,in:Capsule())
+                    }
+                    .frame(width:box.width,height:box.height).position(x:box.midX,y:box.midY)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            if let draft {
+                let box = screenRect(draft,image:r)
+                Rectangle().strokeBorder(.yellow,style:StrokeStyle(lineWidth:2,dash:[5,4]))
+                    .frame(width:box.width,height:box.height).position(x:box.midX,y:box.midY)
+                    .allowsHitTesting(false)
+            }
+        }.frame(width:viewport.width,height:viewport.height).clipped()
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:0).onChanged { v in
+                guard manual else { return }
+                draft = ReaderVisionPolicy.manual(from:geometry.point(at:v.startLocation),to:geometry.point(at:v.location))
+            }.onEnded { v in
+                defer { draft=nil }
+                guard r.contains(v.startLocation) else { return }
+                if manual {
+                    if let box = ReaderVisionPolicy.manual(from:geometry.point(at:v.startLocation),to:geometry.point(at:v.location)) {
+                        add(box); manual=false
+                    }
+                } else {
+                    let p = geometry.point(at:v.location)
+                    if let hit = ReaderVisionPolicy.hit(regions,at:p) { selected=hit }
+                    else if mode == .bubbles, let box = ReaderVisionPolicy.bubbleFallback(at:p) { add(box) }
+                }
+            })
+            .accessibilityLabel("Обзор страницы, \(regions.count) областей")
+            .accessibilityHint("Используйте кнопки Следующая область и Предыдущая область")
+    }
+
+    private func screenRect(_ n: CGRect,image r: CGRect) -> CGRect {
+        CGRect(x:r.minX+n.minX*r.width,y:r.minY+n.minY*r.height,width:n.width*r.width,height:n.height*r.height)
+    }
+    private func crop(_ image: UIImage,_ r: CGRect) -> UIImage? {
+        guard let cg = image.cgImage, let n = ReaderVisionPolicy.clipped(r) else { return nil }
+        let w=CGFloat(cg.width), h=CGFloat(cg.height)
+        let pixel=CGRect(x:n.minX*w,y:n.minY*h,width:n.width*w,height:n.height*h).integral
+            .intersection(CGRect(x:0,y:0,width:w,height:h))
+        guard !pixel.isEmpty,let result=cg.cropping(to:pixel) else { return nil }
+        return UIImage(cgImage:result)
+    }
+    private func add(_ r: CGRect) {
+        if mode == .panels && fallback && corrections[pageIndex] == nil { regions=[] }
+        regions=ReaderVisionPolicy.ordered(Array((regions+[r]).prefix(64)),rtl:session.rtl)
+        corrections[pageIndex]=regions
+        selected=regions.firstIndex(of:r) ?? regions.indices.last
+    }
+    private func remove(_ i: Int) {
+        guard regions.indices.contains(i) else { return }
+        regions.remove(at:i); corrections[pageIndex]=regions; selected=nil
+    }
+    private func resetRegions() {
+        corrections[pageIndex]=nil; regions=detected; selected=nil; manual=false
+    }
+    private func move(_ delta: Int) {
+        guard !loading else { return }
+        manual=false; draft=nil
+        if let selected, regions.indices.contains(selected+delta) { self.selected=selected+delta; return }
+        if selected == nil, delta > 0, !regions.isEmpty { selected=0; return }
+        let next=pageIndex+delta
+        guard session.pages.indices.contains(next), !memoryConstrained else { return }
+        autoFocus=delta; selected=nil; image=nil; regions=[]; detected=[]; scroll=0; loading=true
+        pageIndex=next
+    }
+    @MainActor private func load() async {
+        let index=pageIndex
+        loading=true; image=nil; regions=[]; selected=nil
+        guard !memoryConstrained else { loading=false; return }
+        let result=await ReaderVisionImages.page(session.pages[index],referer:session.referer,mode:mode,rtl:session.rtl)
+        guard !Task.isCancelled,index==pageIndex,!memoryConstrained else { return }
+        defer { loading=false }
+        guard let result else { return }
+        image=result.image; detected=result.regions; fallback=result.fallback
+        regions=corrections[index] ?? result.regions
+        lastViewed=index
+        onExit(lastViewed)
+        if autoFocus != 0 && !regions.isEmpty { selected=autoFocus>0 ? 0 : regions.count-1 }
+        autoFocus=0
+    }
+}

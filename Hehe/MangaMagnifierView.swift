@@ -166,7 +166,7 @@ struct MangaMagnifierView: View {
         }
     }
 
-    private nonisolated static func decode(_ data: Data) -> UIImage? {
+    nonisolated static func decode(_ data: Data) -> UIImage? {
         let opts = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, opts),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, opts) as? [CFString: Any],

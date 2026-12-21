@@ -69,3 +69,6 @@ swiftc Hehe/UniversalSearchPolicy.swift Tests/UniversalSearchTests.swift -o "$te
 
 swiftc Hehe/ReaderMagnifierPolicy.swift Tests/ReaderMagnifierPolicyTests.swift -o "$temp/magnifier-tests"
 "$temp/magnifier-tests"
+
+swiftc Hehe/MangaReaderPreferences.swift Hehe/ReaderVisionPolicy.swift Tests/ReaderVisionPolicyTests.swift -o "$temp/vision-tests"
+"$temp/vision-tests"

@@ -22,6 +22,20 @@ struct MangaReaderOptions: Codable, Equatable {
     var inlineStripZoom: Bool? = nil
     var doublePages: Bool? = nil
 
+    // Optional keys preserve complete v1 backups and per-title overrides.
+    var visionTools: Bool? = nil
+    var visionMagnifier: Bool? = nil
+    var visionPanels: Bool? = nil
+    var visionBubbles: Bool? = nil
+    var visionNavigator: Bool? = nil
+
+    var visionEnabled: Bool { visionTools ?? true }
+    var magnifierEnabled: Bool { visionEnabled && (visionMagnifier ?? true) }
+    var panelsEnabled: Bool { visionEnabled && (visionPanels ?? true) }
+    var bubblesEnabled: Bool { visionEnabled && (visionBubbles ?? true) }
+    var navigatorEnabled: Bool { visionEnabled && (visionNavigator ?? true) }
+    var hasVisionTools: Bool { magnifierEnabled || panelsEnabled || bubblesEnabled || navigatorEnabled }
+
     var seamlessEnabled: Bool { seamlessChapters ?? false }
     var inlineZoomEnabled: Bool { inlineStripZoom ?? false }
     var spreadsEnabled: Bool { doublePages ?? false }

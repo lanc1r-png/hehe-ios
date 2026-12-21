@@ -3,7 +3,7 @@
 Already in development chain: Download Engine 2.0, release calendar, personal discovery, collections, Apple widgets/live download activity, Universal Search. Check each PR and CI before marking complete.
 
 Ideas kept for review, not implemented in the Universal Search stage:
-- Reader: visual page navigation, panel-by-panel reading, Smart Bubble 2 (zoom speech bubbles); paused until separately approved and regression-tested. Magnifier implemented as separate tool in reader/magnifier-downloads, pending device acceptance.
+- Reader Vision: magnifier, heuristic guided panels, Smart Bubble 2 (local text regions and manual selection), compact page navigator and individual switches implemented in reader/vision-1; CI/device acceptance pending. Future: semantic panel boundaries, durable manual corrections, exact bubble outlines.
 - Anime player: quality/voice UX, reliable AirPlay, subtitle controls; postponed.
 - Cross-platform universe: related works and reading/watching order, franchise pages.
 - Insights / Wrapped: reading and viewing stats, yearly recap.
