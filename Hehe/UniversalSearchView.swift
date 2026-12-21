@@ -99,11 +99,16 @@ final class UniversalSearchModel: ObservableObject {
         for site in sites {
             let history: HistoryStore = site.isHentai ? .hentai : site.isManga ? .manga : site.isRanobe ? .novels : .shared
             let favorites = FavoritesStore.store(for: site).items
-            let known = history.items.map(\.anime) + favorites
+            let jobs = DownloadManager.shared.jobs.filter { $0.siteKey == site.key }.map(\.novel)
+            let known = history.items.map(\.anime) + favorites + jobs
             let offline = site.isRanobe ? OfflineStore.shared.entries : site.isManga ? OfflineStore.manga.entries : [:]
-            let knownSlugs = Set((known + (cached[site.key] ?? [])).compactMap(\.slugUrl))
+            let knownRecords = known + (cached[site.key] ?? [])
+            let knownSlugs = Dictionary(grouping: knownRecords, by: \.id)
+                .mapValues { Set($0.compactMap(\.slugUrl)) }
             // The older manga/Hentai manifests share a directory: never guess which site owns an unknown entry.
-            let saved = offline.values.filter { site.isRanobe || ($0.novel.slugUrl.map { knownSlugs.contains($0) } ?? false) }
+            let saved = offline.values.filter { entry in
+                site.isRanobe || (entry.novel.slugUrl.map { knownSlugs[entry.novel.id]?.contains($0) == true } ?? false)
+            }
             let personal = LibraryCollectionsStore.shared
             func insert(_ a: Anime, local: Bool, downloaded: Bool) {
                 let key = UniversalSearchPolicy.key(site: site.key, id: a.id)

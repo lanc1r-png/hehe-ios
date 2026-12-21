@@ -6363,8 +6363,7 @@ struct FilterSheet: View {
         guard validYears else { return }
         draft.yearFrom = CatalogFilterPolicy.parseInput(fromYear)
         draft.yearTo = CatalogFilterPolicy.parseInput(toYear)
-        // The text query may have changed outside the sheet; preserve it.
-        draft.query = vm.filter.query
+        draft.query = draft.query.trimmingCharacters(in: .whitespacesAndNewlines)
         vm.filter = draft
         vm.persistFilters()
         dismiss()
@@ -6374,6 +6373,11 @@ struct FilterSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Поиск в текущем каталоге") {
+                    TextField("Название тайтла", text: $draft.query)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .submitLabel(.done)
+                }
                 Section("Основные") {
                     Picker("Сортировка", selection: $draft.sortBy) {
                         ForEach(CatalogFilter.SortOption.allCases) { opt in
