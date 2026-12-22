@@ -26,6 +26,57 @@ struct ReaderVisionPolicyTests {
         precondition(ltr.rects[0].midX < ltr.rects[1].midX)
         precondition(rtl.rects[0].midX > rtl.rects[1].midX)
         precondition(ltr.rects[0].midY < ltr.rects[2].midY)
+        // User report: old IDs 1/3 on first row, 2/4/5 on second,
+        // followed by full-width 6 and 7. Recursive columns are not reading order.
+        let reported = [
+            CGRect(x:0,y:0,width:0.45,height:0.246),
+            CGRect(x:0,y:0.27,width:0.45,height:0.17),
+            CGRect(x:0.46,y:0,width:0.54,height:0.245),
+            CGRect(x:0.46,y:0.25,width:0.30,height:0.19),
+            CGRect(x:0.76,y:0.25,width:0.24,height:0.19),
+            CGRect(x:0,y:0.46,width:1,height:0.18),
+            CGRect(x:0,y:0.66,width:1,height:0.34)
+        ].compactMap(ReaderVisionPolicy.clipped)
+        func assertOrder(_ rtl: Bool,_ expected: [Int]) {
+            let actual=ReaderVisionPolicy.ordered(reported,rtl:rtl)
+            precondition(actual.count == expected.count)
+            for (rect,id) in zip(actual,expected) {
+                precondition(abs(rect.midX-reported[id-1].midX)<0.00001 && abs(rect.midY-reported[id-1].midY)<0.00001)
+            }
+        }
+        assertOrder(true,[3,1,5,4,2,6,7])
+        assertOrder(false,[1,3,2,4,5,6,7])
+        // Wider vertical gutter makes the detector split columns first.
+        var columns=textured(w,h)
+        for y in 0..<h {
+            for x in 0..<w where (51..<69).contains(x) || (87..<91).contains(y) {
+                columns[y*w+x]=255
+            }
+        }
+        for direction in [true,false] {
+            let result=ReaderVisionPolicy.panels(pixels:columns,width:w,height:h,rtl:direction,aspect:1.5)
+            precondition(result.rects.count == 4 && !result.usedFallback)
+            precondition(result.rects[0].midY < result.rects[2].midY)
+            precondition(abs(result.rects[0].midY-result.rects[1].midY)<0.02)
+            precondition((result.rects[0].midX > result.rects[1].midX) == direction)
+            precondition((result.rects[2].midX > result.rects[3].midX) == direction)
+        }
+        // Compact zoom has the crop's aspect ratio, inside viewport bounds.
+        let viewport=CGSize(width:400,height:660)
+        let narrowSource=CGRect(x:160,y:80,width:40,height:125)
+        let zoom=ReaderVisionPolicy.bubblePresentation(source:narrowSource,viewport:viewport,aspect:0.32)!
+        precondition(zoom.width < 100 && zoom.height > narrowSource.height)
+        precondition(abs(zoom.width/zoom.height-0.32)<0.0001)
+        precondition(!zoom.intersects(narrowSource))
+        for source in [CGRect(x:0,y:0,width:60,height:40),
+                       CGRect(x:340,y:620,width:60,height:40),
+                       CGRect(x:130,y:290,width:140,height:60)] {
+            let box=ReaderVisionPolicy.bubblePresentation(source:source,viewport:viewport,aspect:source.width/source.height)!
+            precondition(CGRect(origin:.zero,size:viewport).contains(box))
+            precondition(box.width <= viewport.width*0.68 && box.height <= viewport.height*0.43)
+            precondition(!box.intersects(source))
+        }
+        precondition(ReaderVisionPolicy.bubblePresentation(source:narrowSource,viewport:.zero,aspect:0.32) == nil)
         let dark = pixels.map { $0 == 255 ? UInt8(0) : $0 }
         precondition(ReaderVisionPolicy.panels(pixels:dark,width:w,height:h,rtl:false,aspect:1.5).rects.count == 4)
         var thin = textured(w,h)

@@ -253,19 +253,31 @@ struct ReaderBubbleView: View {
                 selection=ReaderVisionPolicy.bubbleFallback(at:p)
                 request=UUID()
             })
-            .overlay(alignment: (tap.map { r.minY+$0.y*r.height < viewport.height/2 } ?? false) ? .bottom : .top) {
+            .overlay(alignment:.topLeading) {
                 if let selection,let cg=result.image.cgImage,
                    let crop=cg.cropping(to:CGRect(x:selection.minX*CGFloat(cg.width),y:selection.minY*CGFloat(cg.height),
-                                                  width:selection.width*CGFloat(cg.width),height:selection.height*CGFloat(cg.height)).integral.intersection(CGRect(x:0,y:0,width:CGFloat(cg.width),height:CGFloat(cg.height)))) {
-                    VStack(alignment:.trailing,spacing:4) {
-                        Button { self.selection=nil; tap=nil; request=UUID() } label: {
-                            Image(systemName:"xmark.circle.fill").font(.title2).frame(minWidth:44,minHeight:44)
-                        }.accessibilityLabel("Закрыть увеличенное облачко")
-                        Image(uiImage:UIImage(cgImage:crop)).resizable().scaledToFit()
-                            .frame(maxWidth:viewport.width-36,maxHeight:min(280,viewport.height*0.43))
+                                                  width:selection.width*CGFloat(cg.width),height:selection.height*CGFloat(cg.height)).integral.intersection(CGRect(x:0,y:0,width:CGFloat(cg.width),height:CGFloat(cg.height)))),
+                   let box=ReaderVisionPolicy.bubblePresentation(
+                    source:CGRect(x:r.minX+selection.minX*r.width,y:r.minY+selection.minY*r.height,
+                                  width:selection.width*r.width,height:selection.height*r.height),
+                    viewport:viewport,aspect:CGFloat(crop.width)/CGFloat(crop.height)) {
+                    ZStack(alignment:.topLeading) {
+                        Image(uiImage:UIImage(cgImage:crop)).resizable()
+                            .frame(width:box.width,height:box.height)
+                            .overlay { Rectangle().strokeBorder(Theme.accent.opacity(0.8),lineWidth:1) }
+                            .shadow(color:.black.opacity(0.45),radius:4)
+                            .position(x:box.midX,y:box.midY)
                             .accessibilityLabel("Увеличенное облачко")
-                    }.padding(8).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
-                        .padding(8)
+                            .allowsHitTesting(false)
+                        Button { self.selection=nil; tap=nil; request=UUID() } label: {
+                            Image(systemName:"xmark").font(.system(size:12,weight:.semibold))
+                                .foregroundStyle(.white).frame(width:24,height:24)
+                                .background(.black.opacity(0.85),in:Circle())
+                                .frame(width:44,height:44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                            .position(x:box.maxX,y:box.minY-12)
+                            .accessibilityLabel("Закрыть увеличенное облачко")
+                    }.frame(width:viewport.width,height:viewport.height)
                 }
             }
     }
@@ -276,6 +288,7 @@ struct ReaderVisionGuidedView: View {
     let onExit: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("reader.panelReadingRTL") private var panelRTL = true
     @State private var pageIndex: Int
     @State private var lastViewed: Int
     @State private var image: UIImage?
@@ -321,7 +334,7 @@ struct ReaderVisionGuidedView: View {
                             .contentShape(Rectangle())
                             .gesture(DragGesture(minimumDistance:36).onEnded { v in
                                 guard abs(v.translation.width) > abs(v.translation.height) else { return }
-                                move(((v.translation.width < 0) != session.rtl) ? 1 : -1)
+                                move(((v.translation.width < 0) != panelRTL) ? 1 : -1)
                             })
                             .accessibilityLabel("\(regionName) \((selected ?? 0)+1)")
                     } else if let image {
@@ -351,6 +364,10 @@ struct ReaderVisionGuidedView: View {
                 ToolbarItem(placement:.cancellationAction) { Button("Готово") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
                     Menu {
+                        Picker("Порядок кадров",selection:$panelRTL) {
+                            Text("Справа налево (манга)").tag(true)
+                            Text("Слева направо (комиксы)").tag(false)
+                        }
                         Button { selected=nil; manual=true } label: { Label("Выделить вручную",systemImage:"selection.pin.in.out") }
                         if let selected {
                             if canMerge(selected, selected-1) {
@@ -368,6 +385,13 @@ struct ReaderVisionGuidedView: View {
                 }
             }
             .task(id:"\(pageIndex):\(retry)") { await load() }
+            .onChange(of:panelRTL) { direction in
+                let current=currentRegion
+                detected=ReaderVisionPolicy.ordered(detected,rtl:direction)
+                regions=ReaderVisionPolicy.ordered(regions,rtl:direction)
+                corrections=corrections.mapValues { ReaderVisionPolicy.ordered($0,rtl:direction) }
+                selected=current.flatMap { region in regions.firstIndex(of:region) }
+            }
             .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 memoryConstrained = true; image=nil; selected=nil; regions=[]; loading=false
             }
@@ -377,9 +401,10 @@ struct ReaderVisionGuidedView: View {
     private var controls: some View {
         VStack(spacing:8) {
             HStack {
-                Button { move(-1) } label: {
-                    Image(systemName:session.rtl ? "chevron.right" : "chevron.left").frame(minWidth:48,minHeight:44)
-                }.disabled(!previousAvailable).accessibilityLabel("Предыдущая область")
+                Button { move(panelRTL ? 1 : -1) } label: {
+                    Image(systemName:"chevron.left").frame(minWidth:48,minHeight:44)
+                }.disabled(panelRTL ? !nextAvailable : !previousAvailable)
+                    .accessibilityLabel(panelRTL ? "Следующая область" : "Предыдущая область")
                 Spacer()
                 VStack(spacing:3) {
                     Text("Стр. \(page.commentPage) · \(pageIndex+1)/\(session.pages.count)").font(.subheadline.monospacedDigit())
@@ -387,9 +412,10 @@ struct ReaderVisionGuidedView: View {
                     else { Text("\(regions.count) областей").font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                Button { move(1) } label: {
-                    Image(systemName:session.rtl ? "chevron.left" : "chevron.right").frame(minWidth:48,minHeight:44)
-                }.disabled(!nextAvailable).accessibilityLabel("Следующая область")
+                Button { move(panelRTL ? -1 : 1) } label: {
+                    Image(systemName:"chevron.right").frame(minWidth:48,minHeight:44)
+                }.disabled(panelRTL ? !previousAvailable : !nextAvailable)
+                    .accessibilityLabel(panelRTL ? "Предыдущая область" : "Следующая область")
             }.buttonStyle(.bordered)
             HStack {
                 Button { selected=nil; manual=false; draft=nil } label: { Label("Обзор",systemImage:"square.grid.2x2") }
@@ -470,7 +496,7 @@ struct ReaderVisionGuidedView: View {
     }
     private func add(_ r: CGRect) {
         if mode == .panels && fallback && corrections[pageIndex] == nil { regions=[] }
-        regions=ReaderVisionPolicy.ordered(Array((regions+[r]).prefix(64)),rtl:session.rtl)
+        regions=ReaderVisionPolicy.ordered(Array((regions+[r]).prefix(64)),rtl:panelRTL)
         corrections[pageIndex]=regions
         selected=regions.firstIndex(of:r) ?? regions.indices.last
     }
@@ -482,8 +508,9 @@ struct ReaderVisionGuidedView: View {
         let first=min(i,j), last=max(i,j)
         regions.remove(at:last)
         regions[first]=box
+        regions=ReaderVisionPolicy.ordered(regions,rtl:panelRTL)
         corrections[pageIndex]=regions
-        selected=first
+        selected=regions.firstIndex(of:box)
     }
     private func remove(_ i: Int) {
         guard regions.indices.contains(i) else { return }
@@ -506,12 +533,12 @@ struct ReaderVisionGuidedView: View {
         let index=pageIndex
         loading=true; image=nil; regions=[]; selected=nil
         guard !memoryConstrained else { loading=false; return }
-        let result=await ReaderVisionImages.page(session.pages[index],referer:session.referer,mode:mode,rtl:session.rtl)
+        let result=await ReaderVisionImages.page(session.pages[index],referer:session.referer,mode:mode,rtl:panelRTL)
         guard !Task.isCancelled,index==pageIndex,!memoryConstrained else { return }
         defer { loading=false }
         guard let result else { return }
-        image=result.image; detected=result.regions; fallback=result.fallback
-        regions=corrections[index] ?? result.regions
+        image=result.image; detected=ReaderVisionPolicy.ordered(result.regions,rtl:panelRTL); fallback=result.fallback
+        regions=corrections[index] ?? detected
         lastViewed=index
         onExit(lastViewed)
         if autoFocus != 0 && !regions.isEmpty { selected=autoFocus>0 ? 0 : regions.count-1 }
