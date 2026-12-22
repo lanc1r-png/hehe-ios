@@ -21,3 +21,9 @@ Older Xcode/iOS fallback: `Hehe/Assets.xcassets/AppIcon.appiconset` contains doc
 - CI: assert package in generated Xcode project; compile using Xcode's asset tools; inspect compiled icon entries and Assets.car.
 - iPhone: keep existing app installation/identity, install signed update, then long press Home Screen → Edit → Customize. Compare default/light, dark, clear and tinted (light/dark). Check small Settings/Search sizes and light/dark wallpapers. iOS may cache app icons; no app deletion required.
 - Existing app tools, platform accent colors, widgets and bundle ID unchanged.
+
+## 2026-12-22 — Yume Frame, утверждённый рисунок владельца
+
+Новая композиция (портрет, коралловая звезда, облачко) на основе предоставленного владельцем IMG_6053.jpeg, 1408×1408; SHA256 c467f043fe21556c4f2cab34b0ed17c9100a02d667e93186a0eccf937431afa1. Не перерисовывался персонаж. Изменения: отделён только внешний фон по существующему контуру рамки, масштабирован исходный рисунок с запасом около 11% на сторону, сохранены исходные цвета, PNG оптимизированы. Внутренние чёрные панели непрозрачны. Фон light — #D5CCCA, dark — #121216; native использует один общий цветной слой и монохромный слой. Нативное стекло с непрозрачным рисунком, ограниченной тенью и гранями; clear и tinted генерирует ОС. Старый folded-Y удалён из icon package, fallback и root icon синхронизированы.
+
+Собранные изображения проверены визуально при 180/60 px (light, dark, grayscale) и по структуре PNG. Это не симуляция реального системного clear; проверка iPhone и Xcode/actool нужна. Идентификатор приложения, функции и данные пользователя не изменены.
