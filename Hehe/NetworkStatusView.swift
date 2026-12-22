@@ -57,7 +57,7 @@ struct NetworkStatusView: View {
                     Button("Очистить кэш ответов API") {
                         Task {
                             await RequestGate.engine.clearMetadataCache()
-                            snapshot = await RequestGate.engine.snapshot()
+                            self.snapshot = await RequestGate.engine.snapshot()
                         }
                     }
                     .disabled(snapshot.cacheEntries == 0)
