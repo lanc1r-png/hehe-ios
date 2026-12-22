@@ -15,15 +15,65 @@ enum ReaderVisionPolicy {
     }
 
     static func ordered(_ input: [CGRect], rtl: Bool) -> [CGRect] {
-        var remaining = input.compactMap(clipped).sorted { $0.minY < $1.minY }
+        var remaining = input.compactMap(clipped).sorted {
+            if $0.minY != $1.minY { return $0.minY < $1.minY }
+            return $0.minX < $1.minX
+        }
         var result: [CGRect] = []
         while let first = remaining.first {
-            let limit = first.minY + min(0.12, first.height * 0.35)
-            let row = remaining.filter { $0.minY <= limit }
-            result += row.sorted { rtl ? $0.midX > $1.midX : $0.midX < $1.midX }
-            remaining.removeAll { $0.minY <= limit }
+            // Group by aligned top edges, not recursive column traversal.
+            // A tall panel must not pull a later, stacked panel into its row.
+            func sameRow(_ candidate: CGRect) -> Bool {
+                let height = min(first.height,candidate.height)
+                let tolerance = min(0.08,max(0.012,height*0.35))
+                let overlap = min(first.maxY,candidate.maxY)-max(first.minY,candidate.minY)
+                return candidate.minY-first.minY <= tolerance && overlap >= height*0.35
+            }
+            let row = remaining.filter(sameRow)
+            result += row.sorted {
+                if $0.midX == $1.midX { return $0.minY < $1.minY }
+                return rtl ? $0.midX > $1.midX : $0.midX < $1.midX
+            }
+            remaining.removeAll(where:sameRow)
         }
         return result
+    }
+
+    /// Exact size of the enlarged image, not a full-width presentation card.
+    /// Reserve room for a dismiss control outside its top-right corner.
+    static func bubblePresentation(source: CGRect, viewport: CGSize, aspect: CGFloat) -> CGRect? {
+        guard viewport.width.isFinite, viewport.height.isFinite,
+              viewport.width > 48, viewport.height > 58,
+              source.width > 0, source.height > 0, aspect.isFinite, aspect > 0 else { return nil }
+        let margin: CGFloat = 24
+        let bounds = CGRect(x:margin,y:margin+10,width:viewport.width-2*margin,height:viewport.height-2*margin-10)
+        let maxW = min(bounds.width,viewport.width*0.68)
+        let maxH = min(bounds.height,viewport.height*0.43)
+        let desiredW = max(100,source.width*2.7)
+        let w = min(desiredW,maxW,maxH*aspect)
+        let h = w/aspect
+        guard w > 0,h > 0 else { return nil }
+        let gap: CGFloat = 16
+        func clamp(_ x: CGFloat,_ y: CGFloat) -> CGRect {
+            CGRect(x:min(max(x,bounds.minX),bounds.maxX-w),
+                   y:min(max(y,bounds.minY),bounds.maxY-h),width:w,height:h)
+        }
+        let candidates = [
+            clamp(source.maxX+gap,source.midY-h/2),
+            clamp(source.minX-gap-w,source.midY-h/2),
+            clamp(source.midX-w/2,source.maxY+gap),
+            clamp(source.midX-w/2,source.minY-gap-h)
+        ]
+        func overlap(_ r: CGRect) -> CGFloat {
+            let i = r.intersection(source)
+            return i.isNull ? 0 : i.width*i.height
+        }
+        return candidates.min {
+            let a=overlap($0), b=overlap($1)
+            if a != b { return a < b }
+            return hypot($0.midX-source.midX,$0.midY-source.midY) <
+                   hypot($1.midX-source.midX,$1.midY-source.midY)
+        }
     }
 
     struct PanelResult {
@@ -186,12 +236,12 @@ enum ReaderVisionPolicy {
             guard let c=cuts.max(by:{$0.weight<$1.weight}) else { return [normalized(r)] }
             let (a,b)=children(r,c)
             let first=split(a,depth:depth+1), second=split(b,depth:depth+1)
-            return !c.horizontal && rtl ? second+first : first+second
+            return first+second
         }
         let root=Region(x:0,y:0,w:width,h:height)
         guard content(root) else { return fallback(aspect:aspect) }
         let found=split(root,depth:0)
-        return found.count>1 ? PanelResult(rects:found,usedFallback:false) : fallback(aspect:aspect)
+        return found.count>1 ? PanelResult(rects:ordered(found,rtl:rtl),usedFallback:false) : fallback(aspect:aspect)
     }
 
     /// Correction for adjacent mis-split frames. Distant regions are not
