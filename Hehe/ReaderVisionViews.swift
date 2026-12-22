@@ -353,6 +353,12 @@ struct ReaderVisionGuidedView: View {
                     Menu {
                         Button { selected=nil; manual=true } label: { Label("Выделить вручную",systemImage:"selection.pin.in.out") }
                         if let selected {
+                            if canMerge(selected, selected-1) {
+                                Button { merge(selected, selected-1) } label: { Label("Объединить с предыдущим",systemImage:"rectangle.on.rectangle") }
+                            }
+                            if canMerge(selected, selected+1) {
+                                Button { merge(selected, selected+1) } label: { Label("Объединить со следующим",systemImage:"rectangle.on.rectangle") }
+                            }
                             Button(role:.destructive) { remove(selected) } label: { Label("Удалить область",systemImage:"trash") }
                         }
                         Button { resetRegions() } label: { Label("Восстановить распознавание",systemImage:"arrow.counterclockwise") }
@@ -467,6 +473,17 @@ struct ReaderVisionGuidedView: View {
         regions=ReaderVisionPolicy.ordered(Array((regions+[r]).prefix(64)),rtl:session.rtl)
         corrections[pageIndex]=regions
         selected=regions.firstIndex(of:r) ?? regions.indices.last
+    }
+    private func canMerge(_ i: Int, _ j: Int) -> Bool {
+        regions.indices.contains(i) && regions.indices.contains(j) && ReaderVisionPolicy.merged(regions[i],regions[j]) != nil
+    }
+    private func merge(_ i: Int, _ j: Int) {
+        guard canMerge(i,j),let box=ReaderVisionPolicy.merged(regions[i],regions[j]) else { return }
+        let first=min(i,j), last=max(i,j)
+        regions.remove(at:last)
+        regions[first]=box
+        corrections[pageIndex]=regions
+        selected=first
     }
     private func remove(_ i: Int) {
         guard regions.indices.contains(i) else { return }

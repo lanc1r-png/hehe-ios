@@ -5,7 +5,15 @@ import CoreGraphics
 struct ReaderVisionPolicyTests {
     static func main() throws {
         let w = 120, h = 180
-        var pixels = [UInt8](repeating: 110, count: w*h)
+        // Detail distributed over each simulated artwork panel; solid
+        // monochrome areas should no longer count as separate frames.
+        func textured(_ w: Int, _ h: Int) -> [UInt8] {
+            (0..<(w*h)).map { i in
+                let x=i%w,y=i/w
+                return (x*73+y*131+x*y*17)%19<5 ? UInt8(145) : UInt8(190)
+            }
+        }
+        var pixels = textured(w,h)
         for y in 0..<h {
             for x in 0..<w where (57..<63).contains(x) || (87..<93).contains(y) {
                 pixels[y*w+x] = 255
@@ -20,11 +28,34 @@ struct ReaderVisionPolicyTests {
         precondition(ltr.rects[0].midY < ltr.rects[2].midY)
         let dark = pixels.map { $0 == 255 ? UInt8(0) : $0 }
         precondition(ReaderVisionPolicy.panels(pixels:dark,width:w,height:h,rtl:false,aspect:1.5).rects.count == 4)
-        var thin = [UInt8](repeating:170,count:w*h)
+        var thin = textured(w,h)
         for x in 0..<w { thin[70*w+x]=0 }
         for y in 71..<h { thin[y*w+50+(y-71)/12]=0 }
         let thinResult=ReaderVisionPolicy.panels(pixels:thin,width:w,height:h,rtl:false,aspect:1.5)
         precondition(thinResult.rects.count >= 3 && !thinResult.usedFallback)
+        // Uniform side margin, isolated thin border, one art region.
+        var margin = [UInt8](repeating:255,count:w*h)
+        let artwork=textured(w,h)
+        for y in 0..<h {
+            for x in 29..<92 { margin[y*w+x]=artwork[y*w+x] }
+            margin[y*w+27]=0; margin[y*w+93]=0
+        }
+        let marginResult=ReaderVisionPolicy.panels(pixels:margin,width:w,height:h,rtl:false,aspect:1.5)
+        precondition(marginResult.usedFallback && marginResult.rects == [ReaderVisionPolicy.unit])
+        // A narrow strip of genuine ink must not be separated as a frame.
+        var narrow=textured(w,h)
+        for y in 0..<h { for x in 18..<22 { narrow[y*w+x]=255 } }
+        let narrowResult=ReaderVisionPolicy.panels(pixels:narrow,width:w,height:h,rtl:false,aspect:1.5)
+        precondition(narrowResult.usedFallback)
+        // Slanted crops can overlap narrowly, but cannot recurse into that overlap.
+        for r in thinResult.rects {
+            precondition(r.width >= 0.21 && r.height >= 0.10)
+        }
+        precondition(thinResult.rects.count == 3)
+        let a=CGRect(x:0,y:0,width:0.45,height:0.4)
+        let b=CGRect(x:0.47,y:0,width:0.53,height:0.4)
+        precondition(ReaderVisionPolicy.merged(a,b) == CGRect(x:0,y:0,width:1,height:0.4))
+        precondition(ReaderVisionPolicy.merged(a,CGRect(x:0.7,y:0.7,width:0.2,height:0.2)) == nil)
         var balloon=[UInt8](repeating:90,count:w*h)
         for y in 20..<80 { for x in 20..<80 { balloon[y*w+x]=255 } }
         for y in [35,48,61] { for x in 34..<66 { balloon[y*w+x]=0 } }

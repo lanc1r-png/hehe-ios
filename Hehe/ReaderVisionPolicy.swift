@@ -31,115 +31,178 @@ enum ReaderVisionPolicy {
         let usedFallback: Bool
     }
 
-    /// Conservative recursive separation by nearly solid light/dark gutters.
-    /// No claimed semantic panel detector: irregular pages remain selectable manually.
+    /// Conservative panel geometry, not semantic artwork recognition.
+    /// Detection uses disjoint cores; overlap is added only for display crops.
+    /// Favor a complete larger panel over a speculative split through artwork.
     static func panels(pixels: [UInt8], width: Int, height: Int, rtl: Bool, aspect: CGFloat) -> PanelResult {
         guard width >= 24, height >= 24, width <= 640, height <= 1024,
               pixels.count == width * height else { return fallback(aspect: aspect) }
-        struct Region { let x: Int; let y: Int; let w: Int; let h: Int }
-        struct Cut { let start: Int; let end: Int; let horizontal: Bool; let weight: Double }
+        struct Region {
+            let x: Int, y: Int, w: Int, h: Int
+            var left = 0, right = 0, top = 0, bottom = 0
+        }
+        struct Cut {
+            let start: Int, end: Int
+            let horizontal: Bool
+            let weight: Double
+            var overlap = 0
+        }
+        // Minimum core size is relative to the source PAGE, not the recursive
+        // parent. Wide/tall pages still permit short but meaningful panels.
+        let minW = max(12, Int((Double(width) * 0.22).rounded()))
+        let minH = max(12, Int(min(Double(height)*0.11, Double(width)*0.19).rounded()))
+
+        // Integral map of local image detail. A single high contrast border,
+        // smooth gradient or uniform gray is not evidence of a readable panel.
+        let pitch = width + 1
+        var detail = [Int](repeating: 0, count: pitch * (height+1))
+        for y in 0..<height {
+            if Task.isCancelled { return fallback(aspect: aspect) }
+            var sum = 0
+            for x in 0..<width {
+                let v = Int(pixels[y*width+x])
+                let dx = x+1 < width ? abs(v-Int(pixels[y*width+x+1])) : 0
+                let dy = y+1 < height ? abs(v-Int(pixels[(y+1)*width+x])) : 0
+                if max(dx,dy) >= 22 { sum += 1 }
+                detail[(y+1)*pitch+x+1] = detail[y*pitch+x+1]+sum
+            }
+        }
+        func edges(_ x: Int, _ y: Int, _ w: Int, _ h: Int) -> Int {
+            detail[(y+h)*pitch+x+w] - detail[y*pitch+x+w] -
+                detail[(y+h)*pitch+x] + detail[y*pitch+x]
+        }
+        func content(_ r: Region) -> Bool {
+            guard r.w >= minW, r.h >= minH else { return false }
+            let pad = max(2,min(r.w,r.h)/16)
+            let x=r.x+pad, y=r.y+pad, w=r.w-2*pad, h=r.h-2*pad
+            guard w>=5,h>=5,edges(x,y,w,h)*1000 >= w*h*18 else { return false }
+            // Require detail distributed across the interior rather than just
+            // an edge, a few letters or a skinny strip of a neighbor.
+            var occupied = 0, rows = Set<Int>(), columns = Set<Int>()
+            for iy in 0..<5 {
+                for ix in 0..<5 {
+                    let a=x+w*ix/5, b=x+w*(ix+1)/5
+                    let c=y+h*iy/5, d=y+h*(iy+1)/5
+                    if edges(a,c,b-a,d-c)*1000 >= (b-a)*(d-c)*35 {
+                        occupied += 1; rows.insert(iy); columns.insert(ix)
+                    }
+                }
+            }
+            return occupied>=5 && rows.count>=3 && columns.count>=3
+        }
+        func children(_ r: Region, _ c: Cut) -> (Region, Region) {
+            if c.horizontal {
+                return (
+                    Region(x:r.x,y:r.y,w:r.w,h:c.start,left:r.left,right:r.right,top:r.top,bottom:c.overlap),
+                    Region(x:r.x,y:r.y+c.end,w:r.w,h:r.h-c.end,left:r.left,right:r.right,top:c.overlap,bottom:r.bottom)
+                )
+            }
+            return (
+                Region(x:r.x,y:r.y,w:c.start,h:r.h,left:r.left,right:c.overlap,top:r.top,bottom:r.bottom),
+                Region(x:r.x+c.end,y:r.y,w:r.w-c.end,h:r.h,left:c.overlap,right:r.right,top:r.top,bottom:r.bottom)
+            )
+        }
         func bestCut(_ r: Region, horizontal: Bool) -> Cut? {
             let count = horizontal ? r.h : r.w
             let span = horizontal ? r.w : r.h
-            let margin = max(8, Int(Double(count) * 0.14))
-            guard count > margin * 2 + 3, span >= 24 else { return nil }
-            var runStart: Int? = nil
+            let margin = max(8, horizontal ? minH : minW, Int(Double(count)*0.14))
+            guard count > margin*2+3, span>=24 else { return nil }
             var best: Cut?
+            func consider(_ c: Cut) {
+                guard c.weight > (best?.weight ?? -1) else { return }
+                let (a,b)=children(r,c)
+                guard content(a),content(b) else { return }
+                best=c
+            }
+            func pixel(_ i: Int, _ j: Int) -> UInt8 {
+                pixels[(horizontal ? r.y+i : r.y+j)*width+(horizontal ? r.x+j : r.x+i)]
+            }
+            func solid(_ i: Int) -> Bool {
+                var light=0,dark=0
+                for j in 0..<span {
+                    let p=pixel(i,j)
+                    if p>=229 { light+=1 }
+                    if p<=26 { dark+=1 }
+                }
+                return max(light,dark)*100>=span*96
+            }
+            var runStart: Int?
             func evaluate(_ a: Int, _ b: Int) {
-                let thickness = b - a
-                guard thickness >= max(2, count / 160), a >= margin, count-b >= margin,
-                      thickness <= count / 2 else { return }
-                let candidate = Cut(start: a, end: b, horizontal: horizontal,
-                                    weight: Double(thickness) / Double(count) + (horizontal ? 0.025 : 0))
-                if candidate.weight > (best?.weight ?? -1) { best = candidate }
+                let thickness=b-a
+                // A band that continues outside the search range is a margin,
+                // not an independently confirmed separator.
+                guard thickness>=max(2,count/160),
+                      thickness<=min(count*19/100,40),
+                      !(a==margin && solid(a-1)),
+                      !(b==count-margin && solid(b)) else { return }
+                consider(Cut(start:a,end:b,horizontal:horizontal,
+                             weight:0.32+Double(thickness)/Double(count)+(horizontal ? 0.04 : 0)))
             }
             for i in margin..<(count-margin) {
-                var light = 0, dark = 0
-                for j in 0..<span {
-                    let x = horizontal ? r.x+j : r.x+i
-                    let y = horizontal ? r.y+i : r.y+j
-                    let p = pixels[y*width+x]
-                    if p >= 242 { light += 1 }
-                    if p <= 13 { dark += 1 }
-                }
-                let solid = max(light, dark) * 100 >= span * 97
-                if solid {
-                    if runStart == nil { runStart = i }
-                } else if let a = runStart {
-                    evaluate(a,i); runStart = nil
-                }
+                if solid(i) { if runStart==nil { runStart=i } }
+                else if let a=runStart { evaluate(a,i); runStart=nil }
             }
-            if let a = runStart { evaluate(a, count-margin) }
-            // Thin and slightly slanted ink borders often separate manga panels
-            // without a solid white gutter. Sample along a narrow strip.
+            if let a=runStart { evaluate(a,count-margin) }
             if best != nil { return best }
-            for slope in [0.0, -0.04, 0.04, -0.07, 0.07, -0.10, 0.10, -0.14, 0.14, -0.18, 0.18] {
+            // A thin/slanted separator must span essentially the whole core,
+            // with contrast along its length, not just some dark illustration.
+            for slope in [0.0,-0.04,0.04,-0.07,0.07,-0.10,0.10,-0.14,0.14,-0.18,0.18] {
                 if Task.isCancelled { return nil }
-                let shift = Int((Double(span-1)*slope/2).rounded())
+                let shift=abs(Int((Double(span-1)*slope/2).rounded()))
                 for i in margin..<(count-margin) {
-                    let lo = i-abs(shift)-2, hi = i+abs(shift)+2
-                    guard lo >= max(2,margin/2), hi < count-max(2,margin/2) else { continue }
-                    var hits = 0, contrast = 0, samples = 0
-                    var thirds = [0,0,0]
+                    let lo=i-shift-2, hi=i+shift+2
+                    guard lo>=max(2,margin*65/100),hi<count-max(2,margin*65/100) else { continue }
+                    var hits=0, contrast=0, samples=0
+                    var fifths=[0,0,0,0,0]
                     for j in stride(from:0,to:span,by:2) {
-                        let k = i + Int((Double(j)-Double(span-1)/2)*slope)
-                        func value(_ q: Int) -> UInt8 {
-                            pixels[(horizontal ? r.y+q : r.y+j)*width+(horizontal ? r.x+j : r.x+q)]
+                        let k=i+Int((Double(j)-Double(span-1)/2)*slope)
+                        let line=min(pixel(k-2,j),pixel(k-1,j),pixel(k,j),pixel(k+1,j),pixel(k+2,j))
+                        if line<110 {
+                            hits+=1; fifths[min(4,j*5/span)]+=1
+                            if max(pixel(max(0,k-5),j),pixel(min(count-1,k+5),j))>135 { contrast+=1 }
                         }
-                        let line = min(value(k-2),value(k-1),value(k),value(k+1),value(k+2))
-                        if line < 110 {
-                            hits += 1
-                            thirds[min(2,j*3/span)] += 1
-                            if max(value(max(0,k-5)),value(min(count-1,k+5))) > 135 { contrast += 1 }
-                        }
-                        samples += 1
+                        samples+=1
                     }
-                    guard hits*100 >= samples*82, contrast*100 >= samples*45,
-                          thirds.allSatisfy({ $0*100 >= max(1,samples/3)*68 }) else { continue }
-                    let score = Double(hits)/Double(samples)*0.10 + Double(contrast)/Double(samples)*0.05 + (horizontal ? 0.025 : 0) - abs(slope)*0.05
-                    let candidate = Cut(start:hi,end:lo,horizontal:horizontal,weight:score)
-                    if candidate.weight > (best?.weight ?? -1) { best = candidate }
+                    guard hits*100>=samples*85,contrast*100>=samples*62,
+                          fifths.allSatisfy({ $0*100>=max(1,samples/5)*70 }) else { continue }
+                    let score=Double(hits)/Double(samples)*0.10+Double(contrast)/Double(samples)*0.05 +
+                        (horizontal ? 0.025 : 0)-abs(slope)*0.05
+                    // Disjoint recursive cores meet at the center. Only final
+                    // image crops overlap to preserve slanted corners.
+                    consider(Cut(start:i,end:i,horizontal:horizontal,weight:score,overlap:shift+2))
                 }
             }
             return best
         }
-        func ink(_ r: Region) -> Bool {
-            let step = max(1, min(r.w,r.h)/40)
-            var lo: UInt8 = 255, hi: UInt8 = 0
-            for y in stride(from: r.y, to: r.y+r.h, by: step) {
-                for x in stride(from: r.x, to: r.x+r.w, by: step) {
-                    let p = pixels[y*width+x]; lo = min(lo,p); hi = max(hi,p)
-                    if Int(hi)-Int(lo) > 35 { return true }
-                }
-            }
-            // Flat-color panels may be legitimate; treat a non-extreme solid as content.
-            return lo > 15 && hi < 240
-        }
         func normalized(_ r: Region) -> CGRect {
-            CGRect(x: CGFloat(r.x)/CGFloat(width), y: CGFloat(r.y)/CGFloat(height),
-                   width: CGFloat(r.w)/CGFloat(width), height: CGFloat(r.h)/CGFloat(height))
+            let x=max(0,r.x-r.left), y=max(0,r.y-r.top)
+            let right=min(width,r.x+r.w+r.right), bottom=min(height,r.y+r.h+r.bottom)
+            return CGRect(x:CGFloat(x)/CGFloat(width),y:CGFloat(y)/CGFloat(height),
+                          width:CGFloat(right-x)/CGFloat(width),height:CGFloat(bottom-y)/CGFloat(height))
         }
         func split(_ r: Region, depth: Int) -> [CGRect] {
-            guard depth < 5 else { return [normalized(r)] }
-            let candidates = [bestCut(r,horizontal:true),bestCut(r,horizontal:false)].compactMap { $0 }.sorted { $0.weight > $1.weight }
-            for c in candidates {
-                let a: Region, b: Region
-                if c.horizontal {
-                    a = Region(x:r.x,y:r.y,w:r.w,h:c.start)
-                    b = Region(x:r.x,y:r.y+c.end,w:r.w,h:r.h-c.end)
-                } else {
-                    a = Region(x:r.x,y:r.y,w:c.start,h:r.h)
-                    b = Region(x:r.x+c.end,y:r.y,w:r.w-c.end,h:r.h)
-                }
-                if ink(a) && ink(b) {
-                    let left = split(a,depth:depth+1), right = split(b,depth:depth+1)
-                    return !c.horizontal && rtl ? right+left : left+right
-                }
-            }
-            return [normalized(r)]
+            guard depth<5,!Task.isCancelled else { return [normalized(r)] }
+            let cuts=[bestCut(r,horizontal:true),bestCut(r,horizontal:false)].compactMap{$0}
+            guard let c=cuts.max(by:{$0.weight<$1.weight}) else { return [normalized(r)] }
+            let (a,b)=children(r,c)
+            let first=split(a,depth:depth+1), second=split(b,depth:depth+1)
+            return !c.horizontal && rtl ? second+first : first+second
         }
-        let found = split(Region(x:0,y:0,w:width,h:height),depth:0)
-        return found.count > 1 ? PanelResult(rects:found,usedFallback:false) : fallback(aspect:aspect)
+        let root=Region(x:0,y:0,w:width,h:height)
+        guard content(root) else { return fallback(aspect:aspect) }
+        let found=split(root,depth:0)
+        return found.count>1 ? PanelResult(rects:found,usedFallback:false) : fallback(aspect:aspect)
+    }
+
+    /// Correction for adjacent mis-split frames. Distant regions are not
+    /// eligible, so a union cannot accidentally span an unrelated page row.
+    static func merged(_ a: CGRect, _ b: CGRect) -> CGRect? {
+        let xOverlap=min(a.maxX,b.maxX)-max(a.minX,b.minX)
+        let yOverlap=min(a.maxY,b.maxY)-max(a.minY,b.minY)
+        let vertical=yOverlap>=min(a.height,b.height)*0.45 && xOverlap >= -0.06
+        let horizontal=xOverlap>=min(a.width,b.width)*0.45 && yOverlap >= -0.06
+        guard vertical || horizontal else { return nil }
+        return clipped(a.union(b))
     }
 
     static func fallback(aspect: CGFloat) -> PanelResult {
