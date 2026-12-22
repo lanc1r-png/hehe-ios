@@ -29,6 +29,7 @@ private struct VisionPageResult {
     let image: UIImage
     let regions: [CGRect]
     let fallback: Bool
+    var raster: ([UInt8], Int, Int)? = nil
 }
 
 private enum ReaderVisionImages {
@@ -51,7 +52,7 @@ private enum ReaderVisionImages {
             guard !Task.isCancelled else { return nil }
             if mode == .bubbles {
                 let boxes = textBoxes(image)
-                return VisionPageResult(image: image, regions: ReaderVisionPolicy.ordered(boxes, rtl: rtl), fallback: boxes.isEmpty)
+                return VisionPageResult(image: image, regions: ReaderVisionPolicy.ordered(boxes, rtl: rtl), fallback: boxes.isEmpty, raster: raster(image, highResolution: true))
             }
             let ratio = image.size.height / max(1, image.size.width)
             let result = raster(image).map {
@@ -62,9 +63,9 @@ private enum ReaderVisionImages {
         return await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
     }
 
-    private nonisolated static func raster(_ image: UIImage) -> ([UInt8], Int, Int)? {
+    private nonisolated static func raster(_ image: UIImage, highResolution: Bool = false) -> ([UInt8], Int, Int)? {
         guard let cg = image.cgImage, cg.width > 0, cg.height > 0 else { return nil }
-        let scale = min(1, 384 / CGFloat(cg.width), 768 / CGFloat(cg.height))
+        let scale = min(1, (highResolution ? 640 : 384) / CGFloat(cg.width), (highResolution ? 1024 : 768) / CGFloat(cg.height))
         let w = max(1, Int(CGFloat(cg.width)*scale)), h = max(1,Int(CGFloat(cg.height)*scale))
         var bytes = [UInt8](repeating:255,count:w*h)
         let success = bytes.withUnsafeMutableBytes { raw -> Bool in
@@ -171,6 +172,102 @@ private struct ReaderVisionThumbnail: View {
             guard !Task.isCancelled else { return }
             image = result; failed = result == nil
         }
+    }
+}
+
+/// Tap-to-enlarge the original balloon; no guided sequence or OCR text.
+struct ReaderBubbleView: View {
+    let session: ReaderVisionSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var result: VisionPageResult?
+    @State private var selection: CGRect?
+    @State private var tap: CGPoint?
+    @State private var request = UUID()
+    @State private var scroll = 0.0
+    @State private var loading = true
+    @State private var retry = 0
+    @State private var memoryConstrained = false
+    private var page: MangaPage { session.pages[session.start] }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing:8) {
+                GeometryReader { geo in
+                    if let result { canvas(result,viewport:geo.size) }
+                    else if loading { ProgressView("Подготавливаю страницу…").frame(maxWidth:.infinity,maxHeight:.infinity) }
+                    else {
+                        VStack(spacing:12) {
+                            Text(memoryConstrained ? "Недостаточно памяти" : "Страница недоступна")
+                            if !memoryConstrained { Button("Повторить") { retry += 1 } }
+                        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }
+                }
+                if let result, result.image.size.height/max(1,result.image.size.width)>2.2 {
+                    Slider(value:$scroll,in:0...1).accessibilityLabel("Положение страницы").padding(.horizontal)
+                }
+                Text("Коснитесь нужного облачка — увеличится оригинальный участок страницы.")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom,8)
+            }
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle("Smart Bubble 2.0").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Готово") { dismiss() } } }
+            .task(id:retry) {
+                loading=true
+                let loaded=await ReaderVisionImages.page(page,referer:session.referer,mode:.bubbles,rtl:session.rtl)
+                guard !Task.isCancelled,!memoryConstrained else { return }
+                result=loaded; loading=false
+            }
+            .task(id:request) {
+                guard let tap,let result,let raster=result.raster else { return }
+                let task=Task.detached(priority:.userInitiated) {
+                    ReaderVisionPolicy.bubbleAt(tap,pixels:raster.0,width:raster.1,height:raster.2,hints:result.regions)
+                }
+                let refined=await withTaskCancellationHandler(operation:{ await task.value },onCancel:{ task.cancel() })
+                guard !Task.isCancelled, self.tap == tap, !memoryConstrained else { return }
+                if let refined { selection=refined }
+            }
+            .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                memoryConstrained=true; result=nil; selection=nil; tap=nil; request=UUID(); loading=false
+            }
+        }.preferredColorScheme(.dark)
+    }
+
+    private func canvas(_ result: VisionPageResult, viewport: CGSize) -> some View {
+        let geometry=ReaderMagnifierGeometry(viewport:viewport,image:result.image.size,scroll:CGFloat(scroll))
+        let r=geometry.imageRect
+        return ZStack(alignment:.topLeading) {
+            Color.black
+            Image(uiImage:result.image).resizable().frame(width:r.width,height:r.height).position(x:r.midX,y:r.midY)
+                .accessibilityLabel("Страница манги")
+            if let selection {
+                let box=CGRect(x:r.minX+selection.minX*r.width,y:r.minY+selection.minY*r.height,
+                               width:selection.width*r.width,height:selection.height*r.height)
+                RoundedRectangle(cornerRadius:4).strokeBorder(Theme.accent,lineWidth:2)
+                    .frame(width:box.width,height:box.height).position(x:box.midX,y:box.midY).allowsHitTesting(false)
+            }
+        }.frame(width:viewport.width,height:viewport.height).clipped().contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:0).onEnded { v in
+                guard r.contains(v.location),abs(v.translation.width)<18,abs(v.translation.height)<18 else { return }
+                let p=geometry.point(at:v.location)
+                tap=p
+                selection=ReaderVisionPolicy.bubbleFallback(at:p)
+                request=UUID()
+            })
+            .overlay(alignment: (tap.map { r.minY+$0.y*r.height < viewport.height/2 } ?? false) ? .bottom : .top) {
+                if let selection,let cg=result.image.cgImage,
+                   let crop=cg.cropping(to:CGRect(x:selection.minX*CGFloat(cg.width),y:selection.minY*CGFloat(cg.height),
+                                                  width:selection.width*CGFloat(cg.width),height:selection.height*CGFloat(cg.height)).integral.intersection(CGRect(x:0,y:0,width:CGFloat(cg.width),height:CGFloat(cg.height)))) {
+                    VStack(alignment:.trailing,spacing:4) {
+                        Button { self.selection=nil; tap=nil; request=UUID() } label: {
+                            Image(systemName:"xmark.circle.fill").font(.title2).frame(minWidth:44,minHeight:44)
+                        }.accessibilityLabel("Закрыть увеличенное облачко")
+                        Image(uiImage:UIImage(cgImage:crop)).resizable().scaledToFit()
+                            .frame(maxWidth:viewport.width-36,maxHeight:min(280,viewport.height*0.43))
+                            .accessibilityLabel("Увеличенное облачко")
+                    }.padding(8).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
+                        .padding(8)
+                }
+            }
     }
 }
 

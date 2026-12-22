@@ -36,11 +36,17 @@ struct ReaderMagnifierGeometry {
         return CGPoint(x: Self.clamp(location.x, r.minX, r.maxX), y: Self.clamp(location.y, r.minY, r.maxY))
     }
 
-    func lensCenter(around focus: CGPoint) -> CGPoint {
+    enum Side: Equatable { case above, below }
+
+    func preferredSide(at focus: CGPoint) -> Side {
+        focus.y >= diameter + 22 ? .above : .below
+    }
+
+    func lensCenter(around focus: CGPoint, side: Side? = nil) -> CGPoint {
         let radius = diameter / 2
         let above = focus.y - radius - 22
         let below = focus.y + radius + 22
-        let preferred = above >= radius ? above : below
+        let preferred = (side ?? preferredSide(at: focus)) == .above ? above : below
         return CGPoint(x: Self.clamp(focus.x, radius, viewport.width - radius),
                        y: Self.clamp(preferred, radius, viewport.height - radius))
     }

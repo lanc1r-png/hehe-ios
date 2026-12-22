@@ -53,7 +53,9 @@ jobs:
           test -d "$EXT"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$EXT/Info.plist" | grep -Fx com.apple.widgetkit-extension
           /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes:0" "$APP/Info.plist" | grep -Fx yume-widget
-          /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups:0" YumeWidgets.entitlements | grep -Fx group.com.example.hehe.widgets
+          /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups:0" YumeWidgets.entitlements | grep -Fx '$(YUME_APP_GROUP)'
+          /usr/libexec/PlistBuddy -c "Print :YumeAppGroup" "$APP/Info.plist" | grep -Fx group.com.example.hehe.widgets
+          /usr/libexec/PlistBuddy -c "Print :YumeAppGroup" "$EXT/Info.plist" | grep -Fx group.com.example.hehe.widgets
       - name: Package IPA
         run: |
           mkdir Payload

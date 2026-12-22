@@ -70,6 +70,37 @@ enum ReaderVisionPolicy {
                 }
             }
             if let a = runStart { evaluate(a, count-margin) }
+            // Thin and slightly slanted ink borders often separate manga panels
+            // without a solid white gutter. Sample along a narrow strip.
+            if best != nil { return best }
+            for slope in [0.0, -0.04, 0.04, -0.07, 0.07, -0.10, 0.10, -0.14, 0.14, -0.18, 0.18] {
+                if Task.isCancelled { return nil }
+                let shift = Int((Double(span-1)*slope/2).rounded())
+                for i in margin..<(count-margin) {
+                    let lo = i-abs(shift)-2, hi = i+abs(shift)+2
+                    guard lo >= max(2,margin/2), hi < count-max(2,margin/2) else { continue }
+                    var hits = 0, contrast = 0, samples = 0
+                    var thirds = [0,0,0]
+                    for j in stride(from:0,to:span,by:2) {
+                        let k = i + Int((Double(j)-Double(span-1)/2)*slope)
+                        func value(_ q: Int) -> UInt8 {
+                            pixels[(horizontal ? r.y+q : r.y+j)*width+(horizontal ? r.x+j : r.x+q)]
+                        }
+                        let line = min(value(k-2),value(k-1),value(k),value(k+1),value(k+2))
+                        if line < 110 {
+                            hits += 1
+                            thirds[min(2,j*3/span)] += 1
+                            if max(value(max(0,k-5)),value(min(count-1,k+5))) > 135 { contrast += 1 }
+                        }
+                        samples += 1
+                    }
+                    guard hits*100 >= samples*82, contrast*100 >= samples*45,
+                          thirds.allSatisfy({ $0*100 >= max(1,samples/3)*68 }) else { continue }
+                    let score = Double(hits)/Double(samples)*0.10 + Double(contrast)/Double(samples)*0.05 + (horizontal ? 0.025 : 0) - abs(slope)*0.05
+                    let candidate = Cut(start:hi,end:lo,horizontal:horizontal,weight:score)
+                    if candidate.weight > (best?.weight ?? -1) { best = candidate }
+                }
+            }
             return best
         }
         func ink(_ r: Region) -> Bool {
@@ -132,7 +163,7 @@ enum ReaderVisionPolicy {
                 let g = groups[i]
                 let overlap = min(combined.maxX,g.maxX)-max(combined.minX,g.minX)
                 let gap = max(0,max(combined.minY,g.minY)-min(combined.maxY,g.maxY))
-                if overlap > min(combined.width,g.width)*0.25 && gap < min(0.028,max(combined.height,g.height)*0.9) &&
+                if overlap > min(combined.width,g.width)*0.25 && gap < min(0.040,max(line.height,g.height)*1.25) &&
                     combined.union(g).height < 0.40 {
                     combined = combined.union(groups.remove(at:i)); i = 0
                 } else { i += 1 }
@@ -146,6 +177,52 @@ enum ReaderVisionPolicy {
         rects.indices.filter { rects[$0].contains(point) }.min {
             rects[$0].width * rects[$0].height < rects[$1].width * rects[$1].height
         }
+    }
+
+    /// Find a bounded light speech-balloon interior around the actual tap.
+    /// A dark contour is a barrier; leaking into page background is rejected.
+    static func bubbleAt(_ point: CGPoint, pixels: [UInt8], width w: Int, height h: Int, hints: [CGRect]) -> CGRect? {
+        guard w > 8, h > 8, w <= 640, h <= 1024, pixels.count == w*h else { return bubbleFallback(at:point) }
+        let x = min(w-1,max(0,Int(point.x*CGFloat(w))))
+        let y = min(h-1,max(0,Int(point.y*CGFloat(h))))
+        var seen = [Bool](repeating:false,count:w*h)
+        var seeds: [Int] = []
+        for radius in 0...8 {
+            for dy in -radius...radius {
+                for dx in -radius...radius where max(abs(dx),abs(dy)) == radius {
+                    let a=x+dx,b=y+dy
+                    if a>=0,a<w,b>=0,b<h,pixels[b*w+a]>=215 { seeds.append(b*w+a) }
+                }
+            }
+            if seeds.count >= 8 { break }
+        }
+        let maximum = w*h/5
+        for seed in seeds.prefix(24) where !seen[seed] {
+            var queue=[seed], head=0
+            seen[seed]=true
+            var l=w,r=0,t=h,b=0
+            var edge=false
+            while head < queue.count && queue.count <= maximum {
+                if head % 1024 == 0 && Task.isCancelled { return nil }
+                let i=queue[head]; head+=1
+                let xx=i%w, yy=i/w
+                l=min(l,xx); r=max(r,xx); t=min(t,yy); b=max(b,yy)
+                if xx==0 || xx==w-1 || yy==0 || yy==h-1 { edge=true }
+                for n in [xx>0 ? i-1 : -1,xx<w-1 ? i+1 : -1,yy>0 ? i-w : -1,yy<h-1 ? i+w : -1] where n>=0 {
+                    if !seen[n] && pixels[n]>=215 { seen[n]=true; queue.append(n) }
+                }
+            }
+            let area=(r-l+1)*(b-t+1)
+            if !edge, queue.count<=maximum, queue.count>=max(24,w*h/1200),
+               r-l>=w/40,b-t>=h/60,area<=w*h/3,
+               l-3<=x,x<=r+3,t-3<=y,y<=b+3 {
+                let rect=CGRect(x:CGFloat(l)/CGFloat(w),y:CGFloat(t)/CGFloat(h),
+                                width:CGFloat(r-l+1)/CGFloat(w),height:CGFloat(b-t+1)/CGFloat(h))
+                return clipped(rect.insetBy(dx:-0.012,dy:-0.012))
+            }
+        }
+        if let hit=hit(hints,at:point) { return hints[hit] }
+        return bubbleFallback(at:point)
     }
 
     static func bubbleFallback(at p: CGPoint) -> CGRect? {

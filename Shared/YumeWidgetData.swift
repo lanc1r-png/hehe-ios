@@ -124,7 +124,12 @@ struct YumeWidgetSnapshot: Codable, Equatable {
 }
 
 enum YumeWidgetStorage {
-    static let group = "group.com.example.hehe.widgets"
+    static let defaultGroup = "group.com.example.hehe.widgets"
+    static var group: String {
+        guard let configured = Bundle.main.object(forInfoDictionaryKey: "YumeAppGroup") as? String,
+              configured.hasPrefix("group."), !configured.contains("$(") else { return defaultGroup }
+        return configured
+    }
     static let filename = "yume-widget-snapshot-v1.json"
     #if os(iOS)
     static var fileURL: URL? {
