@@ -4,13 +4,14 @@ import ImageIO
 import Vision
 
 enum ReaderVisionMode: String, Identifiable {
-    case panels, bubbles, navigator
+    case panels, bubbles, navigator, magnifier
     var id: String { rawValue }
     var title: String {
         switch self {
         case .panels: return "Панельное чтение"
         case .bubbles: return "Smart Bubble 2.0"
         case .navigator: return "Навигатор страниц"
+        case .magnifier: return "Умная лупа"
         }
     }
 }
@@ -175,9 +176,39 @@ private struct ReaderVisionThumbnail: View {
     }
 }
 
+/// Page controls always follow sequence, independent of physical swipe direction.
+struct ReaderVisionPageControls: View {
+    let cursor: ReaderVisionPageCursor
+    let pageNumber: Int
+    let disabled: Bool
+    let onMove: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing:12) {
+            Button { onMove(-1) } label: {
+                Image(systemName:"chevron.left").frame(width:44,height:44)
+            }.disabled(disabled || !cursor.canMove(-1)).accessibilityLabel("Предыдущая страница")
+            Spacer(minLength:0)
+            VStack(spacing:2) {
+                Text("Стр. \(pageNumber)").font(.subheadline.weight(.semibold))
+                Text("\(cursor.index+1) / \(cursor.count)").font(.caption).foregroundStyle(.secondary)
+            }.monospacedDigit().accessibilityElement(children:.combine)
+            Spacer(minLength:0)
+            Button { onMove(1) } label: {
+                Image(systemName:"chevron.right").frame(width:44,height:44)
+            }.disabled(disabled || !cursor.canMove(1)).accessibilityLabel("Следующая страница")
+        }.buttonStyle(.plain)
+            .padding(.horizontal,10)
+            .background(.regularMaterial,in:Capsule())
+            .padding(.horizontal,12)
+    }
+}
+
 /// Tap-to-enlarge the original balloon; no guided sequence or OCR text.
 struct ReaderBubbleView: View {
     let session: ReaderVisionSession
+    let onPage: (Int) -> Void
+    @State private var cursor: ReaderVisionPageCursor
     @Environment(\.dismiss) private var dismiss
     @State private var result: VisionPageResult?
     @State private var selection: CGRect?
@@ -185,9 +216,20 @@ struct ReaderBubbleView: View {
     @State private var request = UUID()
     @State private var scroll = 0.0
     @State private var loading = true
-    @State private var retry = 0
     @State private var memoryConstrained = false
-    private var page: MangaPage { session.pages[session.start] }
+    init(session: ReaderVisionSession, onPage: @escaping (Int) -> Void) {
+        self.session=session; self.onPage=onPage
+        _cursor=State(initialValue:ReaderVisionPageCursor(start:session.start,count:session.pages.count))
+    }
+    private var page: MangaPage { session.pages[cursor.index] }
+
+    private func clearSelection() {
+        selection=nil; tap=nil; request=UUID()
+    }
+    private func go(_ delta: Int) {
+        guard !memoryConstrained,cursor.move(delta) else { return }
+        result=nil; loading=true; scroll=0; clearSelection()
+    }
 
     var body: some View {
         NavigationStack {
@@ -198,32 +240,37 @@ struct ReaderBubbleView: View {
                     else {
                         VStack(spacing:12) {
                             Text(memoryConstrained ? "Недостаточно памяти" : "Страница недоступна")
-                            if !memoryConstrained { Button("Повторить") { retry += 1 } }
+                            if !memoryConstrained { Button("Повторить") { cursor.retry(); loading=true; clearSelection() } }
                         }.frame(maxWidth:.infinity,maxHeight:.infinity)
                     }
                 }
                 if let result, result.image.size.height/max(1,result.image.size.width)>2.2 {
                     Slider(value:$scroll,in:0...1).accessibilityLabel("Положение страницы").padding(.horizontal)
                 }
-                Text("Коснитесь нужного облачка — увеличится оригинальный участок страницы.")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom,8)
+                ReaderVisionPageControls(cursor:cursor,pageNumber:page.commentPage,disabled:memoryConstrained,onMove:go)
+                    .padding(.bottom,8)
             }
             .background(Color.black.ignoresSafeArea())
             .navigationTitle("Smart Bubble 2.0").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Готово") { dismiss() } } }
-            .task(id:retry) {
-                loading=true
-                let loaded=await ReaderVisionImages.page(page,referer:session.referer,mode:.bubbles,rtl:session.rtl)
+            .task(id:cursor.revision) {
+                let revision=cursor.revision, index=cursor.index
                 guard !Task.isCancelled,!memoryConstrained else { return }
+                loading=true
+                let loaded=await ReaderVisionImages.page(session.pages[index],referer:session.referer,mode:.bubbles,rtl:session.rtl)
+                guard !Task.isCancelled,!memoryConstrained,cursor.accepts(revision) else { return }
                 result=loaded; loading=false
+                if loaded != nil { onPage(index) }
             }
+            .onChange(of:scroll) { _ in clearSelection() }
             .task(id:request) {
+                let revision=cursor.revision, generation=request
                 guard let tap,let result,let raster=result.raster else { return }
                 let task=Task.detached(priority:.userInitiated) {
                     ReaderVisionPolicy.bubbleAt(tap,pixels:raster.0,width:raster.1,height:raster.2,hints:result.regions)
                 }
                 let refined=await withTaskCancellationHandler(operation:{ await task.value },onCancel:{ task.cancel() })
-                guard !Task.isCancelled, self.tap == tap, !memoryConstrained else { return }
+                guard !Task.isCancelled, cursor.accepts(revision), request==generation, self.tap == tap, !memoryConstrained else { return }
                 if let refined { selection=refined }
             }
             .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -239,6 +286,7 @@ struct ReaderBubbleView: View {
             Color.black
             Image(uiImage:result.image).resizable().frame(width:r.width,height:r.height).position(x:r.midX,y:r.midY)
                 .accessibilityLabel("Страница манги")
+                .accessibilityHint("Коснитесь облачка для увеличения. Смахните для перехода на другую страницу.")
             if let selection {
                 let box=CGRect(x:r.minX+selection.minX*r.width,y:r.minY+selection.minY*r.height,
                                width:selection.width*r.width,height:selection.height*r.height)
@@ -247,6 +295,9 @@ struct ReaderBubbleView: View {
             }
         }.frame(width:viewport.width,height:viewport.height).clipped().contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance:0).onEnded { v in
+                if let delta=ReaderVisionPageCursor.swipeDelta(width:v.translation.width,height:v.translation.height,rtl:session.rtl) {
+                    go(delta); return
+                }
                 guard r.contains(v.location),abs(v.translation.width)<18,abs(v.translation.height)<18 else { return }
                 let p=geometry.point(at:v.location)
                 tap=p
@@ -269,7 +320,7 @@ struct ReaderBubbleView: View {
                             .position(x:box.midX,y:box.midY)
                             .accessibilityLabel("Увеличенное облачко")
                             .allowsHitTesting(false)
-                        Button { self.selection=nil; tap=nil; request=UUID() } label: {
+                        Button { clearSelection() } label: {
                             Image(systemName:"xmark").font(.system(size:12,weight:.semibold))
                                 .foregroundStyle(.white).frame(width:24,height:24)
                                 .background(.black.opacity(0.85),in:Circle())

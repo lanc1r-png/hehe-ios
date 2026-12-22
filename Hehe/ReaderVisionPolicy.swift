@@ -1,6 +1,38 @@
 import Foundation
 import CoreGraphics
 
+/// A chapter-local cursor shared by tap-to-zoom and magnifier. Revisions
+/// distinguish retries and round trips to the same page from stale tasks.
+struct ReaderVisionPageCursor {
+    let count: Int
+    private(set) var index: Int
+    private(set) var revision: UInt64 = 0
+
+    init(start: Int, count: Int) {
+        self.count=max(0,count)
+        index=min(max(0,start),max(0,count-1))
+    }
+
+    func canMove(_ delta: Int) -> Bool {
+        (delta == -1 || delta == 1) && (0..<count).contains(index+delta)
+    }
+
+    @discardableResult mutating func move(_ delta: Int) -> Bool {
+        guard canMove(delta) else { return false }
+        index+=delta
+        revision &+= 1
+        return true
+    }
+
+    mutating func retry() { revision &+= 1 }
+    func accepts(_ value: UInt64) -> Bool { value==revision }
+
+    static func swipeDelta(width: CGFloat, height: CGFloat, rtl: Bool) -> Int? {
+        guard abs(width)>=50,abs(width)>abs(height)*1.35 else { return nil }
+        return ((width<0) != rtl) ? 1 : -1
+    }
+}
+
 /// Unit, top-left-origin image rectangles; preserve source reading direction.
 enum ReaderVisionPolicy {
     static let unit = CGRect(x: 0, y: 0, width: 1, height: 1)

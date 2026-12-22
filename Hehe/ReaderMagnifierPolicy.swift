@@ -9,6 +9,30 @@ struct ReaderMagnifierGeometry {
     let image: CGSize
     let scroll: CGFloat
 
+    enum LensSize: String, CaseIterable, Hashable {
+        case small, medium, large
+        var title: String {
+            switch self {
+            case .small: return "Маленькая"
+            case .medium: return "Средняя"
+            case .large: return "Большая"
+            }
+        }
+        var factor: CGFloat {
+            switch self {
+            case .small: return 0.75
+            case .medium: return 1
+            case .large: return 1.28
+            }
+        }
+    }
+
+    let lensSize: LensSize
+
+    init(viewport: CGSize, image: CGSize, scroll: CGFloat, lensSize: LensSize = .medium) {
+        self.viewport=viewport; self.image=image; self.scroll=scroll; self.lensSize=lensSize
+    }
+
     var imageRect: CGRect {
         guard viewport.width > 0, viewport.height > 0, image.width > 0, image.height > 0 else { return .zero }
         let fit = min(viewport.width / image.width, viewport.height / image.height)
@@ -21,7 +45,10 @@ struct ReaderMagnifierGeometry {
     }
     var scrollable: Bool { imageRect.height > viewport.height + 1 }
 
-    var diameter: CGFloat { max(0, min(190, viewport.width * 0.48, viewport.height * 0.44)) }
+    var diameter: CGFloat {
+        let factor=lensSize.factor
+        return max(0,min(190*factor,viewport.width*0.48*factor,viewport.height*0.44*factor))
+    }
 
     func point(at location: CGPoint) -> CGPoint {
         let r = imageRect

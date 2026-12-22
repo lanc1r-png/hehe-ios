@@ -19,6 +19,20 @@ struct ReaderMagnifierPolicyTests {
                 precondition(abs(a.y-b.y)<=1.0001)
             }
         }
+        // Lens size changes only the lens, not the image or sample location.
+        let small=ReaderMagnifierGeometry(viewport:v,image:p.image,scroll:0,lensSize:.small)
+        let large=ReaderMagnifierGeometry(viewport:v,image:p.image,scroll:0,lensSize:.large)
+        precondition(small.diameter<p.diameter && p.diameter<large.diameter)
+        for g in [small,p,large] {
+            precondition(g.imageRect==p.imageRect && g.point(at:focus)==p.point(at:focus))
+            for y in [CGFloat(0),v.height/2,v.height] {
+                for side in [ReaderMagnifierGeometry.Side.above,.below] {
+                    let center=g.lensCenter(around:CGPoint(x:0,y:y),side:side)
+                    precondition(center.x>=g.diameter/2 && center.x<=v.width-g.diameter/2)
+                    precondition(center.y>=g.diameter/2 && center.y<=v.height-g.diameter/2)
+                }
+            }
+        }
         let sample = CGPoint(x: 0.2, y: 0.8)
         let c = p.magnifiedCenter(at: sample, zoom: 3)
         precondition(abs(c.x + (sample.x - 0.5) * p.imageRect.width * 3 - p.diameter / 2) < 0.001)
