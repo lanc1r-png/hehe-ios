@@ -124,7 +124,7 @@ struct MangaMagnifierView: View {
             location = point
         }.onEnded { _ in
             dragActive = false
-            if let pendingDetail { image = pendingDetail; detailed = true; self.pendingDetail = nil }
+            if let pendingDetail { self.image = pendingDetail; detailed = true; self.pendingDetail = nil }
         })
         .transaction { $0.animation = nil }
         .accessibilityLabel("Область страницы под лупой")
