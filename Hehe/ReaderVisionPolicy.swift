@@ -15,28 +15,74 @@ enum ReaderVisionPolicy {
     }
 
     static func ordered(_ input: [CGRect], rtl: Bool) -> [CGRect] {
-        var remaining = input.compactMap(clipped).sorted {
-            if $0.minY != $1.minY { return $0.minY < $1.minY }
-            return $0.minX < $1.minX
-        }
-        var result: [CGRect] = []
-        while let first = remaining.first {
-            // Group by aligned top edges, not recursive column traversal.
-            // A tall panel must not pull a later, stacked panel into its row.
-            func sameRow(_ candidate: CGRect) -> Bool {
-                let height = min(first.height,candidate.height)
-                let tolerance = min(0.08,max(0.012,height*0.35))
-                let overlap = min(first.maxY,candidate.maxY)-max(first.minY,candidate.minY)
-                return candidate.minY-first.minY <= tolerance && overlap >= height*0.35
+        // Find complete horizontal bands before considering columns. If a
+        // tall frame spans two stacked neighbors, no horizontal cut exists
+        // there: read the right column as a unit (or left column in LTR).
+        func partition(_ rects: [CGRect], horizontal: Bool) -> ([CGRect],[CGRect])? {
+            let sorted=rects.sorted {
+                let a=horizontal ? $0.midY : $0.midX
+                let b=horizontal ? $1.midY : $1.midX
+                if a != b { return a < b }
+                return horizontal ? $0.midX < $1.midX : $0.midY < $1.midY
             }
-            let row = remaining.filter(sameRow)
-            result += row.sorted {
-                if $0.midX == $1.midX { return $0.minY < $1.minY }
-                return rtl ? $0.midX > $1.midX : $0.midX < $1.midX
+            guard sorted.count>1 else { return nil }
+            for i in 1..<sorted.count {
+                let first=Array(sorted[..<i]), second=Array(sorted[i...])
+                let end=first.map { horizontal ? $0.maxY : $0.maxX }.max()!
+                let start=second.map { horizontal ? $0.minY : $0.minX }.min()!
+                let size=sorted.map { horizontal ? $0.height : $0.width }.min()!
+                // Small crop overlap around slanted borders is allowed;
+                // never split a group across the body of a tall/wide panel.
+                let tolerance=min(0.055,size*0.35)
+                if end<=start+tolerance { return (first,second) }
             }
-            remaining.removeAll(where:sameRow)
+            return nil
         }
-        return result
+        func traverse(_ rects: [CGRect]) -> [CGRect] {
+            guard rects.count>1 else { return rects }
+            if let (top,bottom)=partition(rects,horizontal:true) {
+                return traverse(top)+traverse(bottom)
+            }
+            if let (left,right)=partition(rects,horizontal:false) {
+                return rtl ? traverse(right)+traverse(left) : traverse(left)+traverse(right)
+            }
+            // Irregular overlapping layouts: conservative top-edge grouping.
+            // Keep a deterministic order, never drop or duplicate a region.
+            var remaining=rects.sorted {
+                if $0.minY != $1.minY { return $0.minY < $1.minY }
+                return $0.minX < $1.minX
+            }
+            var result: [CGRect]=[]
+            while let first=remaining.first {
+                func sameRow(_ candidate: CGRect) -> Bool {
+                    let h=min(first.height,candidate.height)
+                    let overlap=min(first.maxY,candidate.maxY)-max(first.minY,candidate.minY)
+                    return candidate.minY-first.minY<=min(0.08,max(0.012,h*0.35)) && overlap>=h*0.35
+                }
+                result += remaining.filter(sameRow).sorted {
+                    if $0.midX == $1.midX { return $0.minY < $1.minY }
+                    return rtl ? $0.midX > $1.midX : $0.midX < $1.midX
+                }
+                remaining.removeAll(where:sameRow)
+            }
+            return result
+        }
+        return traverse(input.compactMap(clipped))
+    }
+
+    enum PanelNavigationTarget: Equatable {
+        case region(Int), page(Int)
+    }
+
+    /// Controls follow the numbered sequence, independently of manga layout.
+    static func panelNavigation(page: Int, pageCount: Int, selected: Int?, regionCount: Int, delta: Int) -> PanelNavigationTarget? {
+        guard delta == -1 || delta == 1, page>=0, page<pageCount else { return nil }
+        if let selected, (0..<max(0,regionCount)).contains(selected+delta) {
+            return .region(selected+delta)
+        }
+        if selected == nil, delta == 1, regionCount>0 { return .region(0) }
+        let next=page+delta
+        return (0..<pageCount).contains(next) ? .page(next) : nil
     }
 
     /// Exact size of the enlarged image, not a full-width presentation card.
@@ -194,6 +240,57 @@ enum ReaderVisionPolicy {
             }
             if let a=runStart { evaluate(a,count-margin) }
             if best != nil { return best }
+            // A row boundary can alternate between a dark panel border
+            // and a light gutter, with a small step where columns meet.
+            // Require continuous evidence in each fifth rather than treating
+            // an arbitrary white/black strip or a gradient as a divider.
+            if horizontal {
+                let drift=max(2,min(6,count/60))
+                let scanStart=max(8,margin-drift), scanEnd=min(count-8,count-margin+drift)
+                if scanEnd>scanStart {
+                    var evidence=[[Int]](repeating:[Int](repeating:0,count:5),count:count)
+                    var totals=[Int](repeating:0,count:5)
+                    for j in stride(from:0,to:span,by:2) { totals[min(4,j*5/span)]+=1 }
+                    for i in scanStart..<scanEnd {
+                        if Task.isCancelled { return nil }
+                        for j in stride(from:0,to:span,by:2) {
+                            let p=Int(pixel(i,j))
+                            guard p<=32 || p>=223 else { continue }
+                            let a=max(abs(p-Int(pixel(i-4,j))),abs(p-Int(pixel(i-8,j))))
+                            let b=max(abs(p-Int(pixel(i+4,j))),abs(p-Int(pixel(i+8,j))))
+                            if a>=48 && b>=48 { evidence[i][min(4,j*5/span)]+=1 }
+                        }
+                    }
+                    for i in margin..<(count-margin) {
+                        let lo=max(scanStart,i-drift), hi=min(scanEnd-1,i+drift)
+                        guard hi>=lo else { continue }
+                        var hits=0, strong=0, valid=true
+                        var offsets=[Int]()
+                        for part in 0..<5 {
+                            var at=i, peak=0
+                            for y in lo...hi {
+                                if evidence[y][part]>peak || (evidence[y][part]==peak && abs(y-i)<abs(at-i)) {
+                                    peak=evidence[y][part]; at=y
+                                }
+                            }
+                            if peak*100<totals[part]*60 { valid=false; break }
+                            if peak*100>=totals[part]*75 { strong+=1 }
+                            hits+=peak; offsets.append(at)
+                        }
+                        let samples=totals.reduce(0,+)
+                        guard valid,strong>=4,hits*100>=samples*82 else { continue }
+                        let mid=offsets.sorted()[2]
+                        let spread=(offsets.max() ?? mid)-(offsets.min() ?? mid)
+                        guard mid>=margin,mid<count-margin,spread<=drift*2 else { continue }
+                        // A well supported full-width row should be split
+                        // before a strong vertical gutter crossing that row.
+                        let overlap=max(2,max(mid-(offsets.min() ?? mid),(offsets.max() ?? mid)-mid)+2)
+                        let score=0.53+Double(hits)/Double(samples)*0.05-Double(spread)*0.001
+                        consider(Cut(start:mid,end:mid,horizontal:true,weight:score,overlap:overlap))
+                    }
+                }
+                if best != nil { return best }
+            }
             // A thin/slanted separator must span essentially the whole core,
             // with contrast along its length, not just some dark illustration.
             for slope in [0.0,-0.04,0.04,-0.07,0.07,-0.10,0.10,-0.14,0.14,-0.18,0.18] {
@@ -232,8 +329,15 @@ enum ReaderVisionPolicy {
         }
         func split(_ r: Region, depth: Int) -> [CGRect] {
             guard depth<5,!Task.isCancelled else { return [normalized(r)] }
-            let cuts=[bestCut(r,horizontal:true),bestCut(r,horizontal:false)].compactMap{$0}
-            guard let c=cuts.max(by:{$0.weight<$1.weight}) else { return [normalized(r)] }
+            let horizontal=bestCut(r,horizontal:true)
+            // Confirmed continuous bands precede columns; a weaker slanted
+            // hypothesis still competes on confidence with a vertical gutter.
+            let cut: Cut?
+            if let horizontal, horizontal.weight>=0.35 { cut=horizontal }
+            else {
+                cut=[horizontal,bestCut(r,horizontal:false)].compactMap{$0}.max(by:{$0.weight<$1.weight})
+            }
+            guard let c=cut else { return [normalized(r)] }
             let (a,b)=children(r,c)
             let first=split(a,depth:depth+1), second=split(b,depth:depth+1)
             return first+second

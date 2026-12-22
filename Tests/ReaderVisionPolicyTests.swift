@@ -46,7 +46,67 @@ struct ReaderVisionPolicyTests {
         }
         assertOrder(true,[3,1,5,4,2,6,7])
         assertOrder(false,[1,3,2,4,5,6,7])
-        // Wider vertical gutter makes the detector split columns first.
+        // A tall left panel facing two stacked right panels, followed by
+        // a single wide "Фух" row. The owner's old IDs: 1,3,2,4,5,6.
+        let staggered=[
+            CGRect(x:0.59,y:0,width:0.41,height:0.15),      // 1
+            CGRect(x:0,y:0,width:0.58,height:0.30),        // 2
+            CGRect(x:0.59,y:0.17,width:0.41,height:0.13),   // 3
+            CGRect(x:0,y:0.31,width:1,height:0.15),        // 4
+            CGRect(x:0,y:0.47,width:1,height:0.31),        // 5
+            CGRect(x:0,y:0.80,width:1,height:0.20)         // 6
+        ]
+        for (rtl,ids) in [(true,[1,3,2,4,5,6]),(false,[2,1,3,4,5,6])] {
+            let sorted=ReaderVisionPolicy.ordered(staggered,rtl:rtl)
+            precondition(sorted.count==ids.count)
+            for (r,id) in zip(sorted,ids) {
+                precondition(abs(r.midX-staggered[id-1].midX)<0.00001 && abs(r.midY-staggered[id-1].midY)<0.00001)
+            }
+        }
+        // Five manga regions: wide first/last rows, three
+        // panels in the middle (BUBBLE guide layout).
+        let bands=[
+            CGRect(x:0,y:0,width:1,height:0.30),
+            CGRect(x:0,y:0.32,width:0.25,height:0.34),
+            CGRect(x:0.27,y:0.32,width:0.38,height:0.34),
+            CGRect(x:0.67,y:0.32,width:0.33,height:0.34),
+            CGRect(x:0,y:0.68,width:1,height:0.32)
+        ]
+        let bandOrder=ReaderVisionPolicy.ordered(bands,rtl:true)
+        for (r,id) in zip(bandOrder,[0,3,2,1,4]) {
+            precondition(abs(r.midX-bands[id].midX)<0.00001 && abs(r.midY-bands[id].midY)<0.00001)
+        }
+        precondition(bandOrder.count==5)
+        typealias Target=ReaderVisionPolicy.PanelNavigationTarget
+        func navigation(_ page: Int,_ selected: Int?,_ delta: Int) -> Target? {
+            ReaderVisionPolicy.panelNavigation(page:page,pageCount:3,selected:selected,regionCount:6,delta:delta)
+        }
+        precondition(navigation(0,nil,-1)==nil && navigation(0,nil,1) == .region(0))
+        for index in 0..<5 { precondition(navigation(0,index,1) == .region(index+1)) }
+        for index in 1..<6 { precondition(navigation(0,index,-1) == .region(index-1)) }
+        precondition(navigation(0,0,-1)==nil && navigation(0,5,1) == .page(1))
+        precondition(navigation(1,0,-1) == .page(0) && navigation(2,5,1)==nil)
+        // Mixed dark/light, slightly offset horizontal boundary across two
+        // columns; the wide panel below must not be split by the upper gutter.
+        let mw=180,mh=240
+        var mixed=textured(mw,mh)
+        for y in 0..<mh {
+            for x in 0..<mw {
+                if (175..<180).contains(y) ||
+                    (y<125 && (101..<109).contains(x)) ||
+                    (x>=109 && (59..<64).contains(y)) ||
+                    (x<105 && (123..<125).contains(y)) ||
+                    (x>=105 && (126..<130).contains(y)) {
+                    mixed[y*mw+x]=(x<105 && (123..<125).contains(y)) ? 0 : 255
+                }
+            }
+        }
+        let mixedResult=ReaderVisionPolicy.panels(pixels:mixed,width:mw,height:mh,rtl:true,aspect:CGFloat(mh)/CGFloat(mw))
+        precondition(!mixedResult.usedFallback && mixedResult.rects.count==5)
+        let m=mixedResult.rects
+        precondition(m[0].midX>0.6 && m[1].midX>0.6 && m[0].midY<m[1].midY && m[2].midX<0.5)
+        precondition(m[3].width>0.95 && m[3].midY>0.5 && m[4].width>0.95)
+        // Wider vertical gutter must not override a confirmed horizontal row.
         var columns=textured(w,h)
         for y in 0..<h {
             for x in 0..<w where (51..<69).contains(x) || (87..<91).contains(y) {
