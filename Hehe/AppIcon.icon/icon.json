@@ -2,7 +2,7 @@
   "fill-specializations": [
     {
       "value": {
-        "solid": "srgb:1.00000,0.95294,0.94510,1.00000"
+        "solid": "srgb:0.83529,0.80000,0.79216,1.00000"
       }
     },
     {
@@ -16,31 +16,31 @@
     {
       "layers": [
         {
-          "name": "Yume folded glass ribbon",
+          "name": "Yume Frame — manga panels",
           "glass": true,
           "hidden": false,
           "image-name-specializations": [
             {
-              "value": "YumeRibbonLight.png"
+              "value": "YumeFrame.png"
             },
             {
               "appearance": "dark",
-              "value": "YumeRibbon.png"
+              "value": "YumeFrame.png"
             },
             {
               "appearance": "tinted",
-              "value": "YumeRibbonMono.png"
+              "value": "YumeFrameMono.png"
             }
           ]
         }
       ],
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.22
+        "opacity": 0.25
       },
       "specular": true,
       "translucency": {
-        "enabled": true,
+        "enabled": false,
         "value": 0.35
       }
     }
