@@ -65,3 +65,9 @@ jobs:
         with:
           name: Hehe-unsigned-ipa
           path: Hehe.ipa
+      - name: Build and verify iPhone 17 compact IPA
+        run: bash scripts/compact-ipa.sh Hehe.ipa Hehe-iPhone17.ipa iPhone18,3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hehe-iPhone17-compact-unsigned-ipa
+          path: Hehe-iPhone17.ipa
