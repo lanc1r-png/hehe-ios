@@ -1,0 +1,54 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "srgb:1.00000,0.95294,0.94510,1.00000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "srgb:0.07059,0.07059,0.08627,1.00000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "name": "Yume folded glass ribbon",
+          "glass": true,
+          "hidden": false,
+          "image-name-specializations": [
+            {
+              "value": "YumeRibbonLight.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "YumeRibbon.png"
+            },
+            {
+              "appearance": "tinted",
+              "value": "YumeRibbonMono.png"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.22
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.35
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}
