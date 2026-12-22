@@ -8,21 +8,16 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Add app icon
-        run: |
-          if [ -f icon-1024.png ]; then
-            D=Hehe/Assets.xcassets/AppIcon.appiconset
-            mkdir -p "$D"
-            cp icon-1024.png "$D/icon-1024.png"
-            printf '%s' '{"info":{"author":"xcode","version":1}}' > Hehe/Assets.xcassets/Contents.json
-            printf '%s' '{"images":[{"filename":"icon-1024.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > "$D/Contents.json"
-          fi
+      - name: Verify app icon source assets
+        run: python3 Tests/validate-app-icon.py
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Reader regression tests
         run: bash Tests/run-reader-tests.sh
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: |
+          xcodegen generate
+          grep -F 'AppIcon.icon in Resources' Hehe.xcodeproj/project.pbxproj
       - name: Build (no signing)
         run: |
           xcodebuild -project Hehe.xcodeproj -scheme Hehe \
@@ -56,6 +51,11 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups:0" YumeWidgets.entitlements | grep -Fx '$(YUME_APP_GROUP)'
           /usr/libexec/PlistBuddy -c "Print :YumeAppGroup" "$APP/Info.plist" | grep -Fx group.com.example.hehe.widgets
           /usr/libexec/PlistBuddy -c "Print :YumeAppGroup" "$EXT/Info.plist" | grep -Fx group.com.example.hehe.widgets
+      - name: Verify compiled app icon
+        run: |
+          APP=build/Build/Products/Release-iphoneos/Hehe.app
+          test -s "$APP/Assets.car"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon' "$APP/Info.plist"
       - name: Package IPA
         run: |
           mkdir Payload

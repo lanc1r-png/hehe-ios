@@ -1,6 +1,9 @@
 name: Hehe
 options:
   bundleIdPrefix: com.example
+  fileTypes:
+    icon:
+      file: true
   deploymentTarget:
     iOS: "16.0"
 targets:
