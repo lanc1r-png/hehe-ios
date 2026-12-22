@@ -14984,7 +14984,6 @@ struct MangaReaderView: View {
     @State private var pageFileName = "manga-page"
     @State private var showingPageFileExporter = false
     @State private var zoomPage: MangaPage?
-    @State private var magnifierPage: MangaPage?
     @State private var visionSession: ReaderVisionSession?
     @State private var pendingVisionJump: (chapterID: Int, page: Int)?
     @ObservedObject private var bookmarks = BookmarkStore.shared
@@ -15282,7 +15281,7 @@ struct MangaReaderView: View {
     private var autoMayRun: Bool {
         autoOn && vertical && !loading && loadedChapterID == chapter?.id && !pages.isEmpty &&
         chromeHidden && !sliding && !showSettings && commentsContext == nil && !showChapters &&
-        !showBookmarks && !savingPage && zoomPage == nil
+        !showBookmarks && !savingPage && zoomPage == nil && visionSession == nil
     }
 
     private func setAuto(_ on: Bool) {
@@ -15657,15 +15656,14 @@ struct MangaReaderView: View {
         }
     }
 
-    private func openMagnifier(source: Int? = nil) {
-        guard options.magnifierEnabled, let target = exportTarget(source: source) else { return }
-        pauseForInteraction()
-        Haptics.tap()
-        magnifierPage = target.page
-    }
-
     private func openVision(_ mode: ReaderVisionMode, source: Int? = nil) {
-        let enabled = mode == .panels ? options.panelsEnabled : mode == .bubbles ? options.bubblesEnabled : options.navigatorEnabled
+        let enabled: Bool
+        switch mode {
+        case .panels: enabled=options.panelsEnabled
+        case .bubbles: enabled=options.bubblesEnabled
+        case .navigator: enabled=options.navigatorEnabled
+        case .magnifier: enabled=options.magnifierEnabled
+        }
         guard enabled, !loading, loadedChapterID == chapter?.id, !pages.isEmpty else { return }
         let target = exportTarget(source: source)
         let actualChapter: Int
@@ -15718,7 +15716,7 @@ struct MangaReaderView: View {
         if options.hasVisionTools {
             Menu {
                 if options.magnifierEnabled {
-                    visionPageAction("Умная лупа", symbol: "magnifyingglass") { openMagnifier(source: $0) }
+                    visionPageAction("Умная лупа", symbol: "magnifyingglass") { openVision(.magnifier, source: $0) }
                 }
                 if options.panelsEnabled {
                     visionPageAction("Панельное чтение", symbol: "rectangle.split.2x2") { openVision(.panels, source: $0) }
@@ -16163,16 +16161,19 @@ struct MangaReaderView: View {
             }
         }
         .sheet(item: $zoomPage) { page in MangaZoomSheet(page: page, options: options) }
-        .sheet(item: $magnifierPage) { page in
-            MangaMagnifierView(page: page, referer: LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer)
-        }
         .sheet(item: $visionSession, onDismiss: returnFromVision) { session in
             if session.mode == .navigator {
                 ReaderVisionNavigator(session: session) { page in
                     pendingVisionJump = (session.chapterID, page)
                 }
             } else if session.mode == .bubbles {
-                ReaderBubbleView(session: session)
+                ReaderBubbleView(session: session) { page in
+                    pendingVisionJump = page != session.start ? (session.chapterID,page) : nil
+                }
+            } else if session.mode == .magnifier {
+                MangaMagnifierView(session: session) { page in
+                    pendingVisionJump = page != session.start ? (session.chapterID,page) : nil
+                }
             } else {
                 ReaderVisionGuidedView(session: session) { page in
                     if page != session.start { pendingVisionJump = (session.chapterID, page) }

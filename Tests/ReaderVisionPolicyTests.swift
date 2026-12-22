@@ -4,6 +4,28 @@ import CoreGraphics
 @main
 struct ReaderVisionPolicyTests {
     static func main() throws {
+        // A continuous chapter-local tool retains its position and rejects
+        // old results even when browsing A -> B -> A or retrying one page.
+        var cursor=ReaderVisionPageCursor(start:1,count:3)
+        let first=cursor.revision
+        precondition(cursor.index==1 && cursor.canMove(-1) && cursor.canMove(1))
+        precondition(cursor.move(1) && cursor.index==2 && !cursor.canMove(1))
+        precondition(!cursor.accepts(first))
+        let second=cursor.revision
+        precondition(!cursor.move(1) && cursor.accepts(second))
+        precondition(cursor.move(-1) && cursor.index==1 && !cursor.accepts(first) && !cursor.accepts(second))
+        let third=cursor.revision
+        cursor.retry()
+        precondition(cursor.index==1 && !cursor.accepts(third))
+        precondition(cursor.move(-1) && cursor.index==0 && !cursor.canMove(-1))
+        precondition(!cursor.canMove(0) && !cursor.canMove(2))
+        precondition(!ReaderVisionPageCursor(start:0,count:1).canMove(1))
+        precondition(!ReaderVisionPageCursor(start:0,count:0).canMove(1))
+        precondition(ReaderVisionPageCursor.swipeDelta(width:-70,height:10,rtl:false)==1)
+        precondition(ReaderVisionPageCursor.swipeDelta(width:70,height:10,rtl:true)==1)
+        precondition(ReaderVisionPageCursor.swipeDelta(width:-70,height:10,rtl:true) == -1)
+        precondition(ReaderVisionPageCursor.swipeDelta(width:4,height:3,rtl:true)==nil)
+        precondition(ReaderVisionPageCursor.swipeDelta(width:80,height:90,rtl:true)==nil)
         let w = 120, h = 180
         // Detail distributed over each simulated artwork panel; solid
         // monochrome areas should no longer count as separate frames.
