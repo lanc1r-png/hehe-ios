@@ -314,16 +314,13 @@ struct ReaderVisionGuidedView: View {
     private var page: MangaPage { session.pages[pageIndex] }
     private var regionName: String { mode == .panels ? "Кадр" : "Область" }
     private var currentRegion: CGRect? { selected.flatMap { regions.indices.contains($0) ? regions[$0] : nil } }
-    private var nextAvailable: Bool {
-        guard !loading else { return false }
-        if let selected { return selected+1 < regions.count || pageIndex+1 < session.pages.count }
-        return !regions.isEmpty || pageIndex+1 < session.pages.count
+    private func navigationTarget(_ delta: Int) -> ReaderVisionPolicy.PanelNavigationTarget? {
+        guard !loading,!memoryConstrained else { return nil }
+        return ReaderVisionPolicy.panelNavigation(page:pageIndex,pageCount:session.pages.count,
+                                                  selected:selected,regionCount:regions.count,delta:delta)
     }
-    private var previousAvailable: Bool {
-        guard !loading else { return false }
-        if let selected { return selected > 0 || pageIndex > 0 }
-        return pageIndex > 0
-    }
+    private var nextAvailable: Bool { navigationTarget(1) != nil }
+    private var previousAvailable: Bool { navigationTarget(-1) != nil }
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
@@ -401,10 +398,10 @@ struct ReaderVisionGuidedView: View {
     private var controls: some View {
         VStack(spacing:8) {
             HStack {
-                Button { move(panelRTL ? 1 : -1) } label: {
+                Button { move(-1) } label: {
                     Image(systemName:"chevron.left").frame(minWidth:48,minHeight:44)
-                }.disabled(panelRTL ? !nextAvailable : !previousAvailable)
-                    .accessibilityLabel(panelRTL ? "Следующая область" : "Предыдущая область")
+                }.disabled(!previousAvailable)
+                    .accessibilityLabel("Предыдущая область")
                 Spacer()
                 VStack(spacing:3) {
                     Text("Стр. \(page.commentPage) · \(pageIndex+1)/\(session.pages.count)").font(.subheadline.monospacedDigit())
@@ -412,10 +409,10 @@ struct ReaderVisionGuidedView: View {
                     else { Text("\(regions.count) областей").font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                Button { move(panelRTL ? -1 : 1) } label: {
+                Button { move(1) } label: {
                     Image(systemName:"chevron.right").frame(minWidth:48,minHeight:44)
-                }.disabled(panelRTL ? !previousAvailable : !nextAvailable)
-                    .accessibilityLabel(panelRTL ? "Предыдущая область" : "Следующая область")
+                }.disabled(!nextAvailable)
+                    .accessibilityLabel("Следующая область")
             }.buttonStyle(.bordered)
             HStack {
                 Button { selected=nil; manual=false; draft=nil } label: { Label("Обзор",systemImage:"square.grid.2x2") }
@@ -520,14 +517,15 @@ struct ReaderVisionGuidedView: View {
         corrections[pageIndex]=nil; regions=detected; selected=nil; manual=false
     }
     private func move(_ delta: Int) {
-        guard !loading else { return }
+        guard let target=navigationTarget(delta) else { return }
         manual=false; draft=nil
-        if let selected, regions.indices.contains(selected+delta) { self.selected=selected+delta; return }
-        if selected == nil, delta > 0, !regions.isEmpty { selected=0; return }
-        let next=pageIndex+delta
-        guard session.pages.indices.contains(next), !memoryConstrained else { return }
-        autoFocus=delta; selected=nil; image=nil; regions=[]; detected=[]; scroll=0; loading=true
-        pageIndex=next
+        switch target {
+        case .region(let index):
+            selected=index
+        case .page(let next):
+            autoFocus=delta; selected=nil; image=nil; regions=[]; detected=[]; scroll=0; loading=true
+            pageIndex=next
+        }
     }
     @MainActor private func load() async {
         let index=pageIndex
