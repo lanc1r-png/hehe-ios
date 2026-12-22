@@ -15,10 +15,12 @@ private final class StubHTTP: URLProtocol {
         let hit = Self.hits[path, default: 0]
         Self.lock.unlock()
         let status = (path == "/limited" || path == "/write") && hit == 1 ? 429 : 200
+        let metadata = path == "/api/constants" || path == "/api/manga"
+        let cacheControl = metadata && request.url?.query != "no-store" ? "private, max-age=60" : "no-store"
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { [weak self] in
             guard let self, let client = self.client, let url = self.request.url else { return }
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
-                                           headerFields: ["Retry-After": "1", "Cache-Control": "no-store"])!
+                                           headerFields: ["Retry-After": "1", "Cache-Control": cacheControl, "Content-Type": "application/json"])!
             client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client.urlProtocol(self, didLoad: Data("ok".utf8))
             client.urlProtocolDidFinishLoading(self)
@@ -58,6 +60,30 @@ struct SmartNetworkEngineTests {
         async let y = engine.data(for: second, session: session, coalesce: true)
         _ = try await (x, y)
         precondition(StubHTTP.count("/account") == 2)
+        var manga = request("api.cdnlibs.org", "/api/manga")
+        manga.setValue("1", forHTTPHeaderField: "Site-Id")
+        var ranobe = manga
+        ranobe.setValue("3", forHTTPHeaderField: "Site-Id")
+        _ = try await engine.data(for: manga, session: session, coalesce: true, cacheMetadata: true)
+        _ = try await engine.data(for: manga, session: session, coalesce: true, cacheMetadata: true)
+        precondition(StubHTTP.count("/api/manga") == 1)
+        _ = try await engine.data(for: ranobe, session: session, coalesce: true, cacheMetadata: true)
+        precondition(StubHTTP.count("/api/manga") == 2)
+        _ = try await engine.data(for: manga, session: session, coalesce: true, cacheMetadata: true, refresh: true)
+        precondition(StubHTTP.count("/api/manga") == 3)
+        var signedIn = manga
+        signedIn.setValue("Bearer another-account", forHTTPHeaderField: "Authorization")
+        _ = try await engine.data(for: signedIn, session: session, coalesce: true, cacheMetadata: true)
+        precondition(StubHTTP.count("/api/manga") == 4)
+        let noStore = URLRequest(url: URL(string: "https://api.cdnlibs.org/api/constants?no-store")!)
+        _ = try await engine.data(for: noStore, session: session, coalesce: true, cacheMetadata: true)
+        _ = try await engine.data(for: noStore, session: session, coalesce: true, cacheMetadata: true)
+        precondition(StubHTTP.count("/api/constants") == 2)
+        let stats = await engine.snapshot()
+        precondition(stats.cacheHits == 1 && stats.cacheEntries == 3)
+        await engine.clearMetadataCache()
+        let emptied = await engine.snapshot()
+        precondition(emptied.cacheEntries == 0)
         let limited = request("api.cdnlibs.org", "/limited")
         let pending = Task { try await engine.data(for: limited, session: session) }
         while StubHTTP.count("/limited") == 0 { try await Task.sleep(nanoseconds: 20_000_000) }

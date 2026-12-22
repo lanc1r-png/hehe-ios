@@ -853,6 +853,7 @@ struct CatalogFilter: Equatable, Codable {
 /// Native network scheduler; the API host is shared across Lib platforms.
 enum RequestGate {
     @TaskLocal static var background = false
+    @TaskLocal static var refreshMetadata = false
     static let engine = SmartNetworkEngine { host, until in
         if host == "api.cdnlibs.org" {
             Task { @MainActor in RateLimitState.shared.pause(until: until) }
@@ -900,9 +901,10 @@ struct RateLimitBanner: View {
                 let left = max(0, Int(min(86400 * 365, u.timeIntervalSince(ctx.date).rounded(.up))))
                 HStack(spacing: 8) {
                     Image(systemName: "hourglass").font(.footnote.weight(.semibold))
-                    Text("Сайт ограничил запросы · очередь через \(left) с")
+                    Text("Lib API · пауза \(left) с")
                         .font(.footnote.weight(.semibold).monospacedDigit())
                 }
+                .accessibilityLabel("Общий API временно ограничил запросы. Осталось \(left) секунд.")
                 .foregroundStyle(.white)
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 .background(Capsule().fill(Color.black.opacity(0.75)))
@@ -919,9 +921,10 @@ struct RateLimitBanner: View {
 actor AnimelibAPI {
     static let shared = AnimelibAPI()
 
-    private func send(_ req: URLRequest) async throws -> (Data, URLResponse) {
+    private func send(_ req: URLRequest, metadata: Bool = false) async throws -> (Data, URLResponse) {
         try await RequestGate.engine.data(for: req, session: session,
-                                          background: RequestGate.background, coalesce: true)
+                                          background: RequestGate.background, coalesce: true,
+                                          cacheMetadata: metadata, refresh: RequestGate.refreshMetadata)
     }
 
     private let apiURL = "https://api.cdnlibs.org/api"
@@ -933,6 +936,9 @@ actor AnimelibAPI {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
         cfg.httpMaximumConnectionsPerHost = 2
+        // Metadata cache is private to the scheduler and scoped to site and auth.
+        // Avoid URLCache reusing JSON across Site-Id headers if the server omits Vary.
+        cfg.urlCache = nil
         session = URLSession(configuration: cfg)
     }
 
@@ -956,10 +962,10 @@ actor AnimelibAPI {
         // вошедшему пользователю сайт показывает и тайтлы 18+ (гостям они скрыты)
         let tok = Keychain.get("lib.token")
         if let t = tok { req.setValue("Bearer " + t, forHTTPHeaderField: "Authorization") }
-        var (data, resp) = try await send(req)
+        var (data, resp) = try await send(req, metadata: true)
         if tok != nil, let http = resp as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 403 {
             req.setValue(nil, forHTTPHeaderField: "Authorization")   // токен устарел: пробуем как гость
-            (data, resp) = try await send(req)
+            (data, resp) = try await send(req, metadata: true)
         }
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             let body = String(data: data.prefix(1500), encoding: .utf8) ?? ""
@@ -992,8 +998,7 @@ actor AnimelibAPI {
         return (r.data.filter { $0.id > 0 && !$0.name.isEmpty }, r.meta?.hasNextPage ?? !r.data.isEmpty)
     }
 
-    func catalog(filter: CatalogFilter, page: Int) async throws -> (items: [Anime], hasNext: Bool) {
-        let site = LibSite.current
+    func catalog(filter: CatalogFilter, page: Int, site: LibSite = .current) async throws -> (items: [Anime], hasNext: Bool) {
         var lastError: Error = APIError.badURL
         for sort in filter.sortBy.aliases(site) {
             for withSite in [true, false] {
@@ -1008,9 +1013,9 @@ actor AnimelibAPI {
     }
 
     /// «По рейтингу» без тайтлов с парой оценок: иначе наверх попадает всё, что оценили один-два человека на десятку.
-    func catalogRated(filter: CatalogFilter, startPage: Int) async throws -> (items: [Anime], hasNext: Bool, next: Int) {
+    func catalogRated(filter: CatalogFilter, startPage: Int, site: LibSite = .current) async throws -> (items: [Anime], hasNext: Bool, next: Int) {
         // мало оценок — не «лучшее»: иначе наверху тайтлы с парой десяток
-        let minVotes = LibSite.current.isBook ? 300 : 500
+        let minVotes = site.isBook ? 300 : 500
         var page = startPage
         var out: [Anime] = []
         var firstRaw: [Anime] = []
@@ -1021,7 +1026,7 @@ actor AnimelibAPI {
         for _ in 0..<6 {
             try Task.checkCancellation()
             do {
-                let r = try await catalog(filter: filter, page: page)
+                let r = try await catalog(filter: filter, page: page, site: site)
                 if firstRaw.isEmpty { firstRaw = r.items }
                 out += r.items.filter { ($0.rateVotes ?? 0) >= minVotes }
                 hasNext = r.hasNext
@@ -1044,7 +1049,7 @@ actor AnimelibAPI {
                 var pool: [Anime] = []
                 var seen = Set<Int>()
                 for pg in 1...3 {
-                    guard let r = try? await catalog(filter: f, page: pg) else { break }
+                    guard let r = try? await catalog(filter: f, page: pg, site: site) else { break }
                     pool += r.items.filter { seen.insert($0.id).inserted }
                     if !r.hasNext { break }
                 }
@@ -4386,6 +4391,8 @@ struct SettingsView: View {
             }
             .padding(.vertical, 9)
             .onAppear { imageCacheBytes = ImageLoader.cachesBytes }
+            rowDivider
+            linkRow("network", "Сеть и запросы", "Очередь, ограничения, кэш") { NetworkStatusView() }
         }
     }
 
@@ -4700,6 +4707,7 @@ final class HistoryStore: ObservableObject {
 // MARK: - Главная
 @MainActor
 final class HomeViewModel: ObservableObject {
+    private let networkSite = LibSite.current
     @Published var fresh: [Anime] = []
     @Published var popular: [Anime] = []
     @Published var newest: [Anime] = []
@@ -4718,24 +4726,12 @@ final class HomeViewModel: ObservableObject {
         var f = CatalogFilter()
         f.sortBy = sort
         if sort == .rating {
-            // «Лучшее» меняется редко: сутки берём из памяти телефона, а обновляем в фоне
-            let key = "home.top2.\(LibSite.current.key)"
-            if page == 1, let d = UserDefaults.standard.object(forKey: key + ".at") as? Date,
-               Date().timeIntervalSince(d) < 86400,
-               let data = UserDefaults.standard.data(forKey: key),
-               let list = try? JSONDecoder().decode([Anime].self, from: data), !list.isEmpty {
-                return (list, true)
-            }
             guard let r = try? await RequestGate.inBackground({
-                try await AnimelibAPI.shared.catalogRated(filter: f, startPage: page)
+                try await AnimelibAPI.shared.catalogRated(filter: f, startPage: page, site: networkSite)
             }) else { return nil }
-            if page == 1, !r.items.isEmpty, let data = try? JSONEncoder().encode(r.items) {
-                UserDefaults.standard.set(data, forKey: key)
-                UserDefaults.standard.set(Date(), forKey: key + ".at")
-            }
             return (r.items, r.hasNext)
         }
-        do { return try await AnimelibAPI.shared.catalog(filter: f, page: page) } catch {
+        do { return try await AnimelibAPI.shared.catalog(filter: f, page: page, site: networkSite) } catch {
             if !(error is CancellationError) { lastFail = error.localizedDescription }
             return nil
         }
@@ -5764,7 +5760,7 @@ struct HomeView: View {
                     .padding(.top, 6)
                 }
                 .scrollDismissesKeyboard(.immediately)
-                .refreshable { await vm.load(force: true) }
+                .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.load(force: true) } }
                 .statusBarBlur()
 
             }
@@ -6044,7 +6040,7 @@ final class CatalogViewModel: ObservableObject {
         f.sortBy = .newest
         var ids = Set<Int>()
         for pg in 1...3 {
-            guard let r = try? await RequestGate.inBackground({ try await AnimelibAPI.shared.catalog(filter: f, page: pg) }) else { break }
+            guard let r = try? await RequestGate.inBackground({ try await AnimelibAPI.shared.catalog(filter: f, page: pg, site: site) }) else { break }
             ids.formUnion(r.items.map { $0.id })
             if !r.hasNext { break }
         }
@@ -6070,9 +6066,9 @@ final class CatalogViewModel: ObservableObject {
         do {
             let r: (items: [Anime], hasNext: Bool, next: Int)
             if filter.sortBy == .rating {
-                r = try await AnimelibAPI.shared.catalogRated(filter: requestedFilter, startPage: page)
+                r = try await AnimelibAPI.shared.catalogRated(filter: requestedFilter, startPage: page, site: site)
             } else {
-                let x = try await AnimelibAPI.shared.catalog(filter: requestedFilter, page: page)
+                let x = try await AnimelibAPI.shared.catalog(filter: requestedFilter, page: page, site: site)
                 r = (x.items, x.hasNext, page + 1)
             }
             guard gen == generation, !Task.isCancelled else { return }
@@ -6613,7 +6609,7 @@ struct CatalogView: View {
                 }
             }
             .scrollDismissesKeyboard(.immediately)
-            .refreshable { await vm.reload() }
+            .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.reload() } }
             .ignoresSafeArea(edges: .top)
             .overlay(alignment: .top) {
                 // мягкое размытие под строкой состояния: обложки заезжают под неё, как в системных приложениях
@@ -9079,6 +9075,7 @@ final class AuthStore: ObservableObject {
     func signIn(access: String, refresh: String?) async {
         token = access
         Keychain.set(access, key: "lib.token")
+        await RequestGate.engine.clearMetadataCache()
         if let r = refresh { Keychain.set(r, key: "lib.refresh") }
         await refreshUser()
     }
@@ -9088,6 +9085,7 @@ final class AuthStore: ObservableObject {
         user = nil
         Keychain.delete("lib.token")
         Keychain.delete("lib.refresh")
+        Task { await RequestGate.engine.clearMetadataCache() }
         WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
                                                 modifiedSince: .distantPast) {}
     }
