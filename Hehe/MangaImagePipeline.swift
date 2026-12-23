@@ -75,6 +75,7 @@ enum ReaderPageCache {
 private struct ReaderImageError: LocalizedError {
     let message: String
     var retryable = true
+    var rateLimited = false
     var errorDescription: String? { message }
 }
 
@@ -127,8 +128,9 @@ actor MangaImageStore {
             ReaderDiagnostics.event("URLSessionAttempt")
             let span = ReaderDiagnostics.begin("ReaderHTTPAttempt")
             defer { ReaderDiagnostics.end("ReaderHTTPAttempt", span) }
-            let (data, response) = try await session.data(for: req)
+            let (data, response) = try await RequestGate.engine.data(for: req, session: session, background: priority != .visible, retries: 0)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 429 { throw ReaderImageError(message: "Сайт ограничил загрузку страниц. Повторите позже.", retryable: false, rateLimited: true) }
             guard (200..<300).contains(code) else {
                 throw ReaderImageError(message: "HTTP \(code) · \(url.host ?? "")", retryable: ReaderImageFetchPolicy.retryHTTP(code))
             }
@@ -229,6 +231,7 @@ actor MangaImageStore {
                         } catch {
                             try Task.checkCancellation()
                             note = url.isFileURL ? "файл страницы не читается" : error.localizedDescription
+                            if (error as? ReaderImageError)?.rateLimited == true { return ReaderImageResult(image: nil, note: note) }
                             if !url.isFileURL, (error as? ReaderImageError)?.retryable != false { retry.insert(url) }
                         }
                     }
@@ -277,6 +280,7 @@ actor MangaImageStore {
                 } catch {
                     try Task.checkCancellation()
                     lastError = error
+                    if (error as? ReaderImageError)?.rateLimited == true { throw error }
                     if !url.isFileURL, (error as? ReaderImageError)?.retryable != false { retry.insert(url) }
                 }
             }
@@ -306,7 +310,7 @@ actor MangaImageStore {
                                                seconds: min(remaining, ReaderImageFetchPolicy.attemptTimeout))
                 return
             } catch {
-                if Task.isCancelled || error is CancellationError { return }
+                if Task.isCancelled || error is CancellationError || (error as? ReaderImageError)?.rateLimited == true { return }
             }
         }
     }
