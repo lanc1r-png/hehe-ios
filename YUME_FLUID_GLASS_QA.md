@@ -41,3 +41,19 @@ Swift/Xcode and physical iPhone unavailable in this environment. Native compilat
 ## Follow-up
 
 Review physical device video before changing reader controls. Do not merge the draft PR automatically.
+
+## Stage 2 — architecture and compact glass (2026-12-24)
+
+Physical iPhone 17 recording of stage 1: the bar could disappear after changing platform; oversized 68 pt capsule, full-height selection, plastic backing and detached-looking motion. The prior CI run 51603801019 was cancelled; the owner demonstrated a local installed build.
+
+- Stable root shell with a real bottom layout slot; only platform content is rebuilt by the existing platform ID. The 54 pt surface (48 pt touch targets, 3 pt vertical insets) plus 2 pt bottom spacing never intentionally overlays rows. The Home indicator remains in the system safe area. Native fallback and keyboard/push visibility remain.
+- Root lifecycle is scoped to platform and root visit, with deferred validation against current platform and selected tab. Stale callbacks and A-B-A changes cannot classify a replaced root as the current navigation push. The native TabView remains the navigation owner.
+- One actual system glass surface on the whole capsule, one compact 42 pt translucent selection (no second glass effect or custom rim/shadow stack), 19 pt icons. Plain buttons avoid competing press scaling. A single short non-overshooting animation drives selection; finger preview updates icons/labels and lens together, high-priority horizontal scrub commits once on release. Reduce Motion uses discrete positions. Existing haptic observer still runs for committed changes only.
+- Native glass samples the themed navigation slot rather than scrolling covers; this intentionally prioritizes unobstructed content. Platform transition snapshot, reader, player, routes, data and settings are unchanged.
+- Added standalone Swift policy/geometry tests to existing regression runner for platform replacement, deferred tab changes, push/back, stale root visits, repeat notifications, A-B-A and layout/drag bounds. Source checks and bash syntax checks only locally; Swift/Xcode unavailable. CI and device acceptance pending.
+
+### Stage 2 device gate
+- Switch all four platforms via Home and Settings, including A-B-A and repeated quick taps; panel stays present after transition and updates accent; no duplicate native tab bar.
+- Compare light/dark and native toggle; verify 54 pt capsule feels compact and every label fits, bottom of settings/favorites/catalog can be seen unobstructed. Verify Home indicator and tap targets.
+- Rapidly switch 0→4→1→0, then drag between tabs and release, cancel vertical/edge drag, test reduced motion; no unintended navigation, no independent bouncing, one haptic for a committed tab.
+- Enter titles, downloads, statistics, reader/player; test Back, interactive back cancellation/completion, sheets, keyboard, widget routing and accessibility fallback. Confirm content safe area on device; visual fidelity and frame performance cannot be certified without physical QA.

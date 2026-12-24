@@ -5905,7 +5905,8 @@ struct RootView: View {
         }
     }
 
-    var body: some View {
+    // Platform content can be recreated without replacing the chrome or its selection state.
+    private var platformTabs: some View {
         TabView(selection: $router.tab) {
             HomeView()
                 .modifier(YumeNativeTabBarVisibility(hidden: usesFluidGlass))
@@ -5929,17 +5930,28 @@ struct RootView: View {
                 .tabItem { Label("Настройки", systemImage: "gearshape") }
                 .tag(4)
         }
+        .environment(\.yumeFluidPlatform, platform)
         .id(platform)
         .modifier(TabBarMinimize())
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+    }
+
+    var body: some View {
+        // The bottom chrome owns a real layout slot, rather than overlaying scroll rows.
+        // Its identity stays outside the platform-specific (resettable) TabView.
+        VStack(spacing: 0) {
+            ZStack {
+                platformTabs
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
             if #available(iOS 26.0, *), usesFluidGlass,
-               fluidNavigation.showsBar(for: router.tab), !keyboardVisible {
+               fluidNavigation.showsBar(for: router.tab, platform: platform), !keyboardVisible {
                 YumeFluidTabBar(selection: $router.tab, badge: newBadge, accent: Color(hex: accentHex))
             }
         }
         .environmentObject(fluidNavigation)
         .environment(\.yumeFluidEnabled, usesFluidGlass)
-        .onChange(of: platform) { _ in fluidNavigation.reset() }
+        .onChange(of: platform) { value in fluidNavigation.platformChanged(value) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardVisible = true
         }
