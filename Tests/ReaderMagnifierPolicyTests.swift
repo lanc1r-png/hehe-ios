@@ -12,6 +12,13 @@ struct ReaderMagnifierPolicyTests {
         let focus = CGPoint(x: 200, y: 300)
         precondition(p.lensCenter(around: focus).y < focus.y)
         precondition(p.lensCenter(around: CGPoint(x: 0, y: 0)).y >= p.diameter / 2)
+        for side in [ReaderMagnifierGeometry.Side.above, .below] {
+            for y in 1...600 {
+                let a=p.lensCenter(around:CGPoint(x:200,y:y-1),side:side)
+                let b=p.lensCenter(around:CGPoint(x:200,y:y),side:side)
+                precondition(abs(a.y-b.y)<=1.0001)
+            }
+        }
         let sample = CGPoint(x: 0.2, y: 0.8)
         let c = p.magnifiedCenter(at: sample, zoom: 3)
         precondition(abs(c.x + (sample.x - 0.5) * p.imageRect.width * 3 - p.diameter / 2) < 0.001)

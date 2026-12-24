@@ -14,13 +14,14 @@ struct YumeWidgetBundle: WidgetBundle {
 private struct YumeEntry: TimelineEntry {
     let date: Date
     let snapshot: YumeWidgetSnapshot?
+    var unavailable = false
 }
 
 private struct YumeProvider: TimelineProvider {
     let kind: YumeWidgetKind
     func placeholder(in context: Context) -> YumeEntry { YumeEntry(date: Date(), snapshot: nil) }
     func getSnapshot(in context: Context, completion: @escaping (YumeEntry) -> Void) {
-        completion(YumeEntry(date: Date(), snapshot: YumeWidgetStorage.read()))
+        completion(YumeEntry(date: Date(), snapshot: YumeWidgetStorage.read(), unavailable: YumeWidgetStorage.fileURL == nil))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<YumeEntry>) -> Void) {
         let now = Date()
@@ -28,7 +29,7 @@ private struct YumeProvider: TimelineProvider {
         // Explicit entries invalidate known dates even if the app has not opened again.
         let dates = Set((snapshot?.releases ?? []).map { $0.expiry() }.filter { $0 > now })
         let entries = [now] + Array(dates.sorted().prefix(16))
-        completion(Timeline(entries: entries.map { YumeEntry(date: $0, snapshot: snapshot) },
+        completion(Timeline(entries: entries.map { YumeEntry(date: $0, snapshot: snapshot, unavailable: YumeWidgetStorage.fileURL == nil) },
                             policy: .after(now.addingTimeInterval(3600))))
     }
 }
@@ -126,7 +127,7 @@ private struct YumeWidgetEntryView: View {
                 } else {
                     Spacer(minLength: 0)
                     Image(systemName: kind.symbol).font(.title2).foregroundStyle(.secondary)
-                    Text(entry.snapshot == nil ? "Включите данные виджетов в настройках Yume" :
+                    Text(entry.unavailable ? "Нет доступа к App Groups. Проверьте подпись Yume." : entry.snapshot == nil ? "Откройте настройки виджетов Yume" :
                          kind == .releases ? "Нет актуальных дат" : "Нет истории")
                         .font(.footnote.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)

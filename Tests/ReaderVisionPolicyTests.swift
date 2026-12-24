@@ -20,6 +20,17 @@ struct ReaderVisionPolicyTests {
         precondition(ltr.rects[0].midY < ltr.rects[2].midY)
         let dark = pixels.map { $0 == 255 ? UInt8(0) : $0 }
         precondition(ReaderVisionPolicy.panels(pixels:dark,width:w,height:h,rtl:false,aspect:1.5).rects.count == 4)
+        var thin = [UInt8](repeating:170,count:w*h)
+        for x in 0..<w { thin[70*w+x]=0 }
+        for y in 71..<h { thin[y*w+50+(y-71)/12]=0 }
+        let thinResult=ReaderVisionPolicy.panels(pixels:thin,width:w,height:h,rtl:false,aspect:1.5)
+        precondition(thinResult.rects.count >= 3 && !thinResult.usedFallback)
+        var balloon=[UInt8](repeating:90,count:w*h)
+        for y in 20..<80 { for x in 20..<80 { balloon[y*w+x]=255 } }
+        for y in [35,48,61] { for x in 34..<66 { balloon[y*w+x]=0 } }
+        let p=CGPoint(x:0.42,y:0.27)
+        let bubble=ReaderVisionPolicy.bubbleAt(p,pixels:balloon,width:w,height:h,hints:[])!
+        precondition(bubble.contains(CGPoint(x:0.2,y:0.13)) && bubble.contains(CGPoint(x:0.6,y:0.42)))
         let full = ReaderVisionPolicy.panels(pixels:[UInt8](repeating:100,count:w*h),width:w,height:h,rtl:false,aspect:1.5)
         precondition(full.usedFallback && full.rects == [ReaderVisionPolicy.unit])
         let tall = ReaderVisionPolicy.fallback(aspect:12)

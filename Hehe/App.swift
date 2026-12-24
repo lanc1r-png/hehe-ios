@@ -16171,6 +16171,8 @@ struct MangaReaderView: View {
                 ReaderVisionNavigator(session: session) { page in
                     pendingVisionJump = (session.chapterID, page)
                 }
+            } else if session.mode == .bubbles {
+                ReaderBubbleView(session: session)
             } else {
                 ReaderVisionGuidedView(session: session) { page in
                     if page != session.start { pendingVisionJump = (session.chapterID, page) }

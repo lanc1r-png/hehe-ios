@@ -17,6 +17,9 @@ struct MangaMagnifierView: View {
     @State private var scroll = 0.0
     @State private var location: CGPoint?
     @State private var memoryConstrained = false
+    @State private var dragActive = false
+    @State private var lensSide: ReaderMagnifierGeometry.Side?
+    @State private var pendingDetail: UIImage?
 
     var body: some View {
         NavigationStack {
@@ -52,13 +55,9 @@ struct MangaMagnifierView: View {
                                     .accessibilityValue("\(Int(scroll * 100)) процентов")
                             }
                         }
-                        if loading {
-                            Label("Уточняю качество изображения…", systemImage: "arrow.down.circle")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else if !detailed {
-                            Text(error ?? "Используется изображение из читалки.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text(loading ? "Уточняю качество изображения…" : detailed ? "Изображение высокого качества" : (error ?? "Изображение из читалки"))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).frame(height: 20, alignment: .leading)
                         Text("Коснитесь страницы или проведите пальцем. Лупа показывает выбранную область, не закрывая её пальцем.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
@@ -72,6 +71,7 @@ struct MangaMagnifierView: View {
             .task(id: retry) { await load() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 memoryConstrained = true
+                pendingDetail = nil
                 image = ReaderPageCache.cachedImage(page)
                 detailed = false
                 loading = false
@@ -86,7 +86,7 @@ struct MangaMagnifierView: View {
         let rect = geometry.imageRect
         let focus = geometry.focus(location ?? CGPoint(x: viewport.width / 2, y: viewport.height / 2))
         let sample = geometry.point(at: focus)
-        let center = geometry.lensCenter(around: focus)
+        let center = geometry.lensCenter(around: focus, side: lensSide)
         let diameter = geometry.diameter
         let scale = CGFloat(zoom)
         let lensImageCenter = geometry.magnifiedCenter(at: sample, zoom: scale)
@@ -119,8 +119,14 @@ struct MangaMagnifierView: View {
         .clipped()
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local).onChanged { value in
-            location = geometry.focus(value.location)
+            let point = geometry.focus(value.location)
+            if !dragActive { lensSide = geometry.preferredSide(at: point); dragActive = true }
+            location = point
+        }.onEnded { _ in
+            dragActive = false
+            if let pendingDetail { self.image = pendingDetail; detailed = true; self.pendingDetail = nil }
         })
+        .transaction { $0.animation = nil }
         .accessibilityLabel("Область страницы под лупой")
         .accessibilityHint("Переместите фокус действиями вверх, вниз, влево, вправо")
         .accessibilityAction(named: Text("Вверх")) { move(dx: 0, dy: -36, geometry: geometry, focus: focus) }
@@ -156,7 +162,8 @@ struct MangaMagnifierView: View {
                 // horizontal resolution for a larger nominal long-edge size.
                 if let current = image, current.size.width > decoded.size.width {
                     error = "Используется более чёткое изображение из читалки."
-                } else { image = decoded; detailed = true }
+                } else if dragActive { pendingDetail = decoded }
+                else { image = decoded; detailed = true }
             } else { error = "Не удалось открыть оригинал." }
         } catch is CancellationError { return }
         catch { self.error = image == nil ? error.localizedDescription : "Оригинал недоступен. Используется изображение из читалки." }

@@ -11,6 +11,7 @@ targets:
     info:
       path: AppInfo.plist
       properties:
+        YumeAppGroup: "$(YUME_APP_GROUP)"
         CFBundleURLTypes:
           - CFBundleURLName: com.example.hehe.widgets
             CFBundleURLSchemes: [yume-widget]
@@ -20,6 +21,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.hehe
+        YUME_APP_GROUP: group.com.example.hehe.widgets
         CODE_SIGN_ENTITLEMENTS: YumeWidgets.entitlements
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
@@ -45,11 +47,13 @@ targets:
       path: DownloadActivityExtension/Info.plist
       properties:
         CFBundleDisplayName: Yume
+        YumeAppGroup: "$(YUME_APP_GROUP)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.hehe.DownloadActivity
+        YUME_APP_GROUP: group.com.example.hehe.widgets
         CODE_SIGN_ENTITLEMENTS: YumeWidgets.entitlements
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"

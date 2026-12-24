@@ -8,10 +8,12 @@ final class WidgetBridge: ObservableObject {
     static let enabledKey = "widgets.enabled"
     static let lockKey = "widgets.showLockTitles"
     @Published private(set) var warning: String?
+    @Published private(set) var snapshotReady = false
     private var lastReload = Date.distantPast
     private var pendingReload: Task<Void, Never>?
 
     func refresh(force: Bool = false) {
+        snapshotReady = false
         guard let url = YumeWidgetStorage.fileURL else {
             warning = "Общий контейнер недоступен. Проверьте подпись App Groups приложения и виджетов."
             return
@@ -30,6 +32,11 @@ final class WidgetBridge: ObservableObject {
                 try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 reload(force: force)
             } else if force { reload(force: true) }
+            guard YumeWidgetStorage.read() == snapshot else {
+                warning = "Снимок не удалось прочитать из общего контейнера."
+                return
+            }
+            snapshotReady = true
             warning = nil
         } catch { warning = "Не удалось обновить виджеты: \(error.localizedDescription)" }
     }
@@ -108,6 +115,11 @@ struct WidgetSettingsPanel: View {
             }
             if let warning = bridge.warning {
                 Label(warning, systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text(YumeWidgetStorage.group).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            } else if enabled && bridge.snapshotReady {
+                Label("Данные записаны. iOS обновит виджет.", systemImage: "checkmark.circle")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
