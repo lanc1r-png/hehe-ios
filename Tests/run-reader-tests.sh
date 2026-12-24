@@ -75,3 +75,6 @@ swiftc Hehe/MangaReaderPreferences.swift Hehe/ReaderVisionPolicy.swift Tests/Rea
 
 swiftc Hehe/SmartNetworkEngine.swift Tests/SmartNetworkEngineTests.swift -o "$temp/smart-network-tests"
 "$temp/smart-network-tests"
+
+swiftc Hehe/YumeFluidNavigationPolicy.swift Tests/YumeFluidNavigationPolicyTests.swift -o "$temp/fluid-glass-tests"
+"$temp/fluid-glass-tests"
