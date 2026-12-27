@@ -2,6 +2,13 @@ import Foundation
 
 /// Shared dimensions in points. Minimums allow larger accessibility sizes.
 enum YumeDesign {
+    static let tabTopGap: CGFloat = 10
+
+    /// Protect the clock as soon as the profile controls start scrolling underneath.
+    static func profileShield(at y: CGFloat) -> Double {
+        0.4 + 0.6 * Double(min(1, max(0, -y / control)))
+    }
+
     static let gutter: CGFloat = 14
     static let control: CGFloat = 44
     static let search: CGFloat = 48

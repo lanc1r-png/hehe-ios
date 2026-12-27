@@ -140,6 +140,7 @@ final class RateLimitState: ObservableObject {
 }
 
 struct RateLimitBanner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var state = RateLimitState.shared
     var body: some View {
         if let u = state.until {
@@ -151,13 +152,11 @@ struct RateLimitBanner: View {
                         .font(.footnote.weight(.semibold).monospacedDigit())
                 }
                 .accessibilityLabel("Общий API временно ограничил запросы. Осталось \(left) секунд.")
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(Capsule().fill(Color.black.opacity(0.75)))
                 .glassCapsule()
-                .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
             }
-            .transition(.move(edge: .top).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             .padding(.top, 6)
             .allowsHitTesting(false)
         }

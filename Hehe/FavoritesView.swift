@@ -352,10 +352,10 @@ struct FavoritesView: View {
                     }
                     Color.clear.frame(height: 24)
                 }
-                .padding(.top, 6)
+                .padding(.top, YumeDesign.tabTopGap)
             }
             .refreshable { await refresh(force: true) }
-            .statusBarBlur()
+            .yumeTabEdges()
             .task { await refresh(force: false) }
             .onAppear { applyPending() }
             .onChange(of: favRouter.tab) { _ in applyPending() }
