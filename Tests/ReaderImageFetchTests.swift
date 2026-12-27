@@ -22,6 +22,9 @@ struct ReaderImageFetchTests {
     }
 
     @MainActor static func main() async {
+        precondition(!ReaderImageFetchPolicy.needsBase("https://cdn.example/1.jpg"))
+        precondition(ReaderImageFetchPolicy.needsBase("//manga/title/1.jpg"))
+        precondition(ReaderImageFetchPolicy.needsBase("manga/1.png"))
         let a = URL(string: "https://a.example/page")!
         let b = URL(string: "https://b.example/page")!
         let c = URL(fileURLWithPath: "/tmp/page.jpg")
@@ -53,6 +56,23 @@ struct ReaderImageFetchTests {
         precondition(!state.0.contains(4) && !state.1.contains(2) && !state.1.contains(3))
         pool.cancel()
         await eventually { let s = await probe.snapshot(); return Set(s.1) == [1, 2, 3, 5] }
+        var warmed: [Int] = []
+        func enqueue(_ ids: [Int]) {
+            pool.update(near: [], disk: ids, batch: 1, decode: { _ in },
+                        warm: { id in warmed.append(id) })
+        }
+        let long = Array(0..<500)
+        enqueue(long + long)
+        await eventually { warmed.count == 500 }
+        precondition(warmed == long)
+        enqueue(Array(200..<502))
+        await eventually { warmed.count == 502 }
+        precondition(warmed == Array(0..<502))
+        pool.cancel()
+        enqueue([0,1])
+        await eventually { warmed.count == 504 }
+        precondition(Array(warmed.suffix(2)) == [0,1])
+        pool.cancel()
         print("Reader image fetch: mirror ordering, retry budget, stable strip edits, overlapping prefetch and cancellation passed")
     }
 }

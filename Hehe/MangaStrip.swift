@@ -59,8 +59,9 @@ final class MangaStripLayout: UICollectionViewLayout {
 
 /// One native vertical scroll view; no horizontal pager or nested image scroll.
 struct MangaStrip: UIViewRepresentable {
-    let pages: [MangaPage]
-    let keys: [ReaderStripKey]
+    let strip: ReaderStripProjection<MangaPage>.Snapshot
+    var pages: [MangaPage] { strip.pages }
+    var keys: [ReaderStripKey] { strip.keys }
     let position: MangaStripPosition
     let jump: Int
     let autoBG: Bool
@@ -171,7 +172,7 @@ struct MangaStrip: UIViewRepresentable {
             let old = parent
             let zoomChanged = old.options.inlineZoomEnabled != value.options.inlineZoomEnabled
             let geometryChanged = old.options.widthFactor != value.options.widthFactor || old.options.gap != value.options.gap || zoomChanged
-            let pagesChanged = old.keys != value.keys || old.pages != value.pages
+            let pagesChanged = old.strip !== value.strip && (old.keys != value.keys || old.pages != value.pages)
             if geometryChanged || pagesChanged {
                 pending = currentAnchor()
                 pendingFocal = nil
@@ -198,7 +199,7 @@ struct MangaStrip: UIViewRepresentable {
                    let edits = ReaderStripEdits.between(old: old.keys, new: value.keys),
                    !edits.removed.isEmpty || !edits.inserted.isEmpty,
                    zip(old.keys, old.pages).allSatisfy({ pair in
-                       guard let next = value.keys.firstIndex(of: pair.0) else { return true }
+                       guard let next = value.strip.offsets[pair.0] else { return true }
                        return value.pages[next] == pair.1
                    }) {
                     UIView.performWithoutAnimation {
@@ -394,7 +395,7 @@ struct MangaStrip: UIViewRepresentable {
         }
 
         private func learnRatio(_ key: ReaderStripKey, page: MangaPage, ratio: CGFloat) {
-            guard mounted, let index = parent.keys.firstIndex(of: key), parent.pages.indices.contains(index), parent.pages[index] == page,
+            guard mounted, let index = parent.strip.offsets[key], parent.pages.indices.contains(index), parent.pages[index] == page,
                   ReaderStripGeometry.shouldLearn(old: learned[index] ?? ratios[index], new: ratio) else { return }
             learned[index] = ratio
             guard !ratioScheduled else { return }

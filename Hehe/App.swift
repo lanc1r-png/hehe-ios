@@ -8134,118 +8134,6 @@ struct NovelDetailView: View {
 }
 
 // MARK: - Манга: страницы и читалка
-struct MangaPage: Identifiable, Hashable {
-    let id: Int
-    let urls: [URL]
-    let width: CGFloat
-    let height: CGFloat
-    var sourcePage: Int? = nil
-
-    var commentPage: Int { sourcePage ?? id + 1 }
-    var url: URL { urls[0] }
-    var ratio: CGFloat { width > 0 && height > 0 ? height / width : 0 }
-    /// Страница должна занять по ширине экран, поэтому длинным полосам разрешаем больше пикселей.
-    var maxPixel: CGFloat { min(4096, max(1300, 1300 * (ratio > 0 ? ratio : 1.5))) }
-}
-
-actor MangaImageServers {
-    static let shared = MangaImageServers()
-    private var cachedBy: [String: [String]] = [:]
-    private let fallback = "https://img3.cdnlibs.org"
-
-    func bases(site: LibSite? = nil) async -> [String] {
-        let siteID = (site ?? LibSite.current).id
-        if let c = cachedBy[siteID] { return c }
-        var list: [String] = []
-        let q = [URLQueryItem(name: "fields[]", value: "imageServers")]
-        if let data = try? await AnimelibAPI.shared.rawData("/constants", query: q, site: site),
-           let root = J.obj(data) as? [String: Any],
-           let d = root["data"] as? [String: Any],
-           let arr = d["imageServers"] as? [[String: Any]] {
-            let matched = arr.filter { srv in
-                guard let ids = srv["site_ids"] as? [Any], !ids.isEmpty else { return true }
-                return ids.contains { J.int($0) == Int(siteID) }
-            }
-            let mine = matched.isEmpty ? arr : matched
-            let main = mine.filter { ($0["id"] as? String) == "main" }
-            let rest = mine.filter { ($0["id"] as? String) != "main" }
-            list = (main + rest).compactMap { J.str($0["url"]) }
-            if !list.isEmpty { cachedBy[siteID] = list + (list.contains(fallback) ? [] : [fallback]) }
-        }
-        if !list.contains(fallback) { list.append(fallback) }
-        return list
-    }
-
-    /// Адрес «как есть»: сервер + путь без правок (так делают сайт и сторонние клиенты).
-    static func raw(_ path: String, base: String) -> URL? {
-        if path.hasPrefix("http") { return nil }
-        return URL(string: base + (path.hasPrefix("/") ? path : "/" + path))
-    }
-
-    static func resolve(_ path: String, base: String) -> URL? {
-        // Путь страницы приходит как «//manga/…»: это часть адреса на сервере картинок, а не хост.
-        if path.hasPrefix("http") { return URL(string: path) }
-        var b = base
-        while b.hasSuffix("/") { b.removeLast() }
-        var p = path
-        while p.hasPrefix("/") { p.removeFirst() }
-        return URL(string: b + "/" + p)
-    }
-}
-
-enum MangaService {
-    private static func num(_ v: Any?) -> CGFloat {
-        if let x = v as? Double { return CGFloat(x) }
-        return CGFloat(J.int(v) ?? 0)
-    }
-
-    /// Скачанная глава: страницы лежат файлами на телефоне, сеть не нужна.
-    @MainActor
-    static func localPages(novel: Int, chapter: Int) async -> [MangaPage]? {
-        let store = OfflineStore.manga
-        return await store.readChapter(novel: novel, chapter: chapter) { data -> [MangaPage]? in
-            guard let root = J.obj(data) as? [String: Any],
-                  let d = root["data"] as? [String: Any] else { return nil }
-            let parsed = parse(d, bases: ["https://img3.cdnlibs.org"])
-            guard !parsed.isEmpty else { return nil }
-            var out: [MangaPage] = []
-            for page in parsed {
-                let f = store.mangaPageFile(novel, chapter, page.id)
-                guard OfflineChapterPolicy.hasLocalFile(f) else { return nil }
-                out.append(MangaPage(id: page.id, urls: [f], width: page.width, height: page.height, sourcePage: page.sourcePage))
-            }
-            return out
-        }
-    }
-
-    static func pages(slug: String, chapter c: NovelChapter) async throws -> [MangaPage] {
-        try Task.checkCancellation()
-        let data = try await AnimelibAPI.shared.rawData(NovelService.chapterPath(slug: slug),
-                                                        query: NovelService.chapterQuery(c))
-        guard let root = J.obj(data) as? [String: Any],
-              let d = root["data"] as? [String: Any] else { throw APIError.badURL }
-        let bases = await MangaImageServers.shared.bases()
-        return parse(d, bases: bases)
-    }
-
-    static func parse(_ d: [String: Any], bases: [String]) -> [MangaPage] {
-        let raw = (d["pages"] as? [[String: Any]]) ?? []
-        var out: [MangaPage] = []
-        for (ordinal, p) in raw.enumerated() {
-            guard let path = J.str(p["url"]) ?? J.str(p["image"]) else { continue }
-            var urls: [URL] = []
-            for b in bases {
-                for u in [MangaImageServers.resolve(path, base: b), MangaImageServers.raw(path, base: b)] {
-                    if let u = u, !urls.contains(u) { urls.append(u) }
-                }
-            }
-            if urls.isEmpty { continue }
-            out.append(MangaPage(id: out.count, urls: urls, width: num(p["width"]), height: num(p["height"]), sourcePage: ordinal + 1))
-        }
-        return out
-    }
-}
-
 struct MangaPageView: View {
     let page: MangaPage
     var vertical = false
@@ -9388,8 +9276,10 @@ struct MangaReaderView: View {
     let chapters: [NovelChapter]
     private let offlineOnly: Bool
     @State private var index: Int
-    @State private var pages: [MangaPage] = []
+    @State private var chapterPages = MangaChapterPages([])
+    private var pages: [MangaPage] { chapterPages.pages }
     @State private var chapterWindow: [Int: [MangaPage]] = [:]
+    @State private var stripProjection = ReaderStripProjection<MangaPage>()
     @State private var loadEpoch = 0
     @State private var seamlessSession = false
     @State private var commentsContext: ReaderCommentContext?
@@ -9406,7 +9296,7 @@ struct MangaReaderView: View {
     @State private var jumpTick = 0
     /// Комментарии глав подгружаются заранее, чтобы открывались сразу
     @State private var commentsCache = ChapterCommentsCache()
-    @State private var prefetchWindow = ReaderPrefetchWindow<MangaPage>()
+    @State private var prefetchWindow = ReaderPrefetchWindow<Int>()
     // Read thermalState before SwiftUI subscribes to the change notification.
     @State private var resourceBudget = ReaderResourcePolicy.system(memoryWarning: false)
     // A warning stays sticky until this reader is dismissed. No oscillation
@@ -9524,15 +9414,13 @@ struct MangaReaderView: View {
     private var autoVertical: Bool {
         let t = [novel.type?.title, novel.type?.slug].compactMap { $0 }.joined(separator: " ").lowercased()
         if ["манхв", "маньхуа", "манхуа", "веб", "manhwa", "manhua", "webtoon"].contains(where: { t.contains($0) }) { return true }
-        let r = pages.map { $0.ratio }.filter { $0 > 0 }.sorted()
-        if r.isEmpty { return false }
-        return r[r.count / 2] > 1.9
+        return chapterPages.layout.tall
     }
 
     private var shown: Int { vertical ? scrollPage : current }
 
     private var spreadPlan: ReaderSpreadPlan {
-        ReaderSpreadPlan(ratios: pages.map(\.ratio), enabled: options.spreadsEnabled)
+        chapterPages.layout.plan(enabled: options.spreadsEnabled)
     }
 
     private var visibleSourceIndices: [Int] {
@@ -9550,17 +9438,9 @@ struct MangaReaderView: View {
 
     private func pagesForChapter(_ i: Int) -> [MangaPage] { i == index ? pages : chapterWindow[i] ?? [] }
 
-    private var stripPages: [MangaPage] { stripChapterIndices.flatMap { pagesForChapter($0) } }
-
-    private var stripKeys: [ReaderStripKey] {
-        stripChapterIndices.flatMap { i in
-            pagesForChapter(i).indices.map { ReaderStripKey(chapterID: chapters[i].id, sourceIndex: $0) }
-        }
-    }
-
-    private var flatPosition: MangaStripPosition {
+    private func flatPosition(in strip: ReaderStripProjection<MangaPage>.Snapshot) -> MangaStripPosition {
         let key = ReaderStripKey(chapterID: chapter?.id ?? -1, sourceIndex: stripPosition.page)
-        return .init(page: stripKeys.firstIndex(of: key) ?? 0, fraction: stripPosition.fraction)
+        return .init(page: strip.offsets[key] ?? 0, fraction: stripPosition.fraction)
     }
 
     private var stripSnapshot: (ReaderStripKey, Double)? {
@@ -9638,7 +9518,8 @@ struct MangaReaderView: View {
             chapterWindow[index] = pages
             seamlessSession = true
             index = target
-            pages = next
+            prefetchWindow.cancel() // indices belong to the previous chapter
+            chapterPages = MangaChapterPages(next)
             loadedChapterID = chapters[target].id
             chapterWindow = chapterWindow.filter { abs($0.key - target) <= 1 }
             ReadStore.shared.mark(novel.readKey, chapters[target].id)
@@ -9791,18 +9672,19 @@ struct MangaReaderView: View {
         let list = pages
         guard scenePhase == .active, !list.isEmpty else { prefetchWindow.cancel(); return }
         let first = min(max(start, 0), list.count - 1)
+        // Downloaded chapters have only file URLs. Warming them would create
+        // a task for every file even though warm() immediately returns.
         let window = resourceBudget.prefetchWindow(current: first, count: list.count,
                                                  requestedDecoded: options.decodedAhead(strip: vertical),
-                                                 requestedDisk: options.diskAhead(cellular: DownloadManager.shared.expensive, count: list.count),
-                                                 backwardWarm: !DownloadManager.shared.expensive && options.prefetch == "extended")
+                                                 requestedDisk: chapterPages.local ? 0 : options.diskAhead(cellular: DownloadManager.shared.expensive, count: list.count),
+                                                 backwardWarm: !chapterPages.local && !DownloadManager.shared.expensive && options.prefetch == "extended")
         // The visible cell/pager owns the current request. Keep overlapping
         // speculative subscriptions rather than cancelling the whole queue.
-        prefetchWindow.update(near: window.near.map { list[$0] },
-                              disk: window.disk.map { list[$0] }, batch: window.batchSize,
-                              decode: { page in
-            _ = await MangaImageStore.shared.image(for: page, priority: .near)
-        }, warm: { page in
-            await MangaImageStore.shared.warm(page)
+        prefetchWindow.update(near: window.near, disk: window.disk, batch: window.batchSize,
+                              decode: { i in
+            _ = await MangaImageStore.shared.image(for: list[i], priority: .near)
+        }, warm: { i in
+            await MangaImageStore.shared.warm(list[i])
         })
     }
 
@@ -10406,7 +10288,11 @@ struct MangaReaderView: View {
             Group {
             if !pages.isEmpty, loadedChapterID == chapter?.id {
                 if vertical {
-                    MangaStrip(pages: stripPages, keys: stripKeys, position: flatPosition, jump: jumpTick,
+                    let indices = stripChapterIndices
+                    let strip = stripProjection.resolve(indices.map { i in
+                        .init(id: chapters[i].id, pages: pagesForChapter(i))
+                    })
+                    MangaStrip(strip: strip, position: flatPosition(in: strip), jump: jumpTick,
                                autoBG: effAutoBG, options: options,
                                onTap: handleTap, onZoom: { page in
                                    pauseForInteraction()
@@ -10418,7 +10304,7 @@ struct MangaReaderView: View {
                                    updateStrip(key, fraction: fraction, end: end)
                                }, onScrollView: { [epoch = loadEpoch] view in
                                    if epoch == loadEpoch { scroller.scrollView = view }
-                               }, end: AnyView(endCard(onTap: handleTap, chapterIndex: stripChapterIndices.last)))
+                               }, end: AnyView(endCard(onTap: handleTap, chapterIndex: indices.last)))
                         .id("v\(loadEpoch)")
                         .modifier(MangaImmersiveLayout(enabled: options.immersive))
                 } else {
@@ -10518,7 +10404,9 @@ struct MangaReaderView: View {
                 current = min(stripPosition.page, pages.count - 1)
                 scroller.scrollView = nil
             }
+            if !v { stripProjection.clear() }
             if !v && autoOn { setAuto(false) }
+            preload(from: shown)
         }
         .onChange(of: effSpeed) { v in scroller.speed = CGFloat(v) }
         .onChange(of: options.keepAwake) { UIApplication.shared.isIdleTimerDisabled = $0 }
@@ -10647,6 +10535,7 @@ struct MangaReaderView: View {
             autoOn = false
             scroller.stop()
             scroller.detach()
+            stripProjection.clear()
             ReaderPageCache.clear()
         }
     }
@@ -10678,10 +10567,11 @@ struct MangaReaderView: View {
                                             mangaFraction: $0.mangaFraction, mangaSourcePage: $0.mangaSourcePage) }
             ?? chapterPositions[ch.id] ?? ReadPosStore.shared.get(novel.readKey).flatMap { $0.c == ch.id ? $0 : nil }
         prefetchWindow.cancel()
+        stripProjection.clear()
         loading = true
         loadedChapterID = nil
         error = nil
-        pages = []
+        chapterPages = MangaChapterPages([])
         chapterWindow.removeAll()
         seamlessSession = false
         current = 0
@@ -10698,7 +10588,7 @@ struct MangaReaderView: View {
             else if let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch) }
             else { throw APIError.badURL }
             guard !Task.isCancelled, token.matches(epoch: loadEpoch, chapterID: chapter?.id) else { return }
-            pages = result
+            chapterPages = MangaChapterPages(result)
             if result.isEmpty {
                 error = "У главы нет страниц или она недоступна."
             } else {
