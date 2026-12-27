@@ -82,3 +82,62 @@ struct ReaderChapterLoadToken: Equatable {
         self.epoch == epoch && self.chapterID == chapterID
     }
 }
+
+/// Only metadata for the last strip, never images. Unchanged chapter arrays
+/// share their backing buffers across position, chrome and slider updates.
+final class ReaderStripProjection<Page: Equatable> {
+    struct Chapter: Equatable {
+        let id: Int
+        let pages: [Page]
+    }
+
+    final class Snapshot {
+        let chapters: [Chapter]
+        let pages: [Page]
+        let keys: [ReaderStripKey]
+        let offsets: [ReaderStripKey: Int]
+
+        init(_ chapters: [Chapter]) {
+            self.chapters = chapters
+            pages = chapters.count == 1 ? chapters[0].pages : chapters.flatMap { $0.pages }
+            let keys = chapters.flatMap { chapter in
+                chapter.pages.indices.map { ReaderStripKey(chapterID: chapter.id, sourceIndex: $0) }
+            }
+            self.keys = keys
+            offsets = Dictionary(zip(keys, keys.indices), uniquingKeysWith: { first, _ in first })
+        }
+    }
+
+    private var last: Snapshot?
+
+    func resolve(_ chapters: [Chapter]) -> Snapshot {
+        if let last, last.chapters == chapters { return last }
+        let next = Snapshot(chapters)
+        last = next
+        return next
+    }
+
+    func clear() { last = nil }
+}
+
+/// Same upper-median threshold as sorted[count / 2], in a single pass.
+/// Spread tables are lazy so a vertical-only session allocates neither.
+final class ReaderChapterLayout {
+    private let ratios: [CGFloat]
+    let tall: Bool
+    private lazy var single = ReaderSpreadPlan(ratios: ratios, enabled: false)
+    private lazy var double = ReaderSpreadPlan(ratios: ratios, enabled: true)
+
+    init(_ ratios: [CGFloat]) {
+        self.ratios = ratios
+        var valid = 0
+        var long = 0
+        for ratio in ratios where ratio > 0 {
+            valid += 1
+            if ratio > 1.9 { long += 1 }
+        }
+        tall = valid > 0 && long * 2 >= valid
+    }
+
+    func plan(enabled: Bool) -> ReaderSpreadPlan { enabled ? double : single }
+}

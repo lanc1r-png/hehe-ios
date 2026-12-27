@@ -10,6 +10,9 @@ enum ReaderImageFetchPolicy {
         max(0, totalTimeout - max(0, now - start))
     }
 
+    // Keep the existing CDN interpretation of //manga/... as a path.
+    static func needsBase(_ path: String) -> Bool { !path.hasPrefix("http") }
+
     static func retryHTTP(_ status: Int) -> Bool {
         status == 408 || status == 429 || (500...599).contains(status)
     }
@@ -34,6 +37,7 @@ final class ReaderPrefetchWindow<Key: Hashable> {
     private var doneDisk = Set<Key>()
     private var desiredDisk: [Key] = []
     private var diskLimit = 1
+    private var cursor = 0
     private var warm: ((Key) async -> Void)?
     private var generations: [Key: UUID] = [:]
 
@@ -49,12 +53,19 @@ final class ReaderPrefetchWindow<Key: Hashable> {
             generations.removeValue(forKey: key)
         }
         doneDisk.formIntersection(diskSet)
-        self.desiredDisk = desired.filter { diskSet.contains($0) }
+        // One ordered pass per window. Completions advance the cursor
+        // instead of scanning the entire completed prefix on every page.
+        var pending = diskSet.subtracting(doneDisk)
+        self.desiredDisk = desired.filter { pending.remove($0) != nil }
+        cursor = 0
         self.diskLimit = max(1, batch)
         self.warm = warm
         // New foreground-adjacent requests go through the bounded image pool.
         for key in desiredNear where near[key] == nil {
-            near[key] = Task { await decode(key) }
+            near[key] = Task {
+                guard !Task.isCancelled else { return }
+                await decode(key)
+            }
         }
         // A lower resource budget must also constrain outstanding warm work.
         if disk.count > diskLimit {
@@ -68,11 +79,14 @@ final class ReaderPrefetchWindow<Key: Hashable> {
 
     private func pump() {
         guard let warm else { return }
-        for key in desiredDisk where disk.count < diskLimit {
+        while disk.count < diskLimit && cursor < desiredDisk.count {
+            let key = desiredDisk[cursor]
+            cursor += 1
             guard disk[key] == nil, !doneDisk.contains(key) else { continue }
             let generation = UUID()
             generations[key] = generation
             disk[key] = Task { [weak self] in
+                guard !Task.isCancelled else { return }
                 await warm(key)
                 guard let self, self.generations[key] == generation else { return }
                 self.generations.removeValue(forKey: key)
@@ -87,7 +101,7 @@ final class ReaderPrefetchWindow<Key: Hashable> {
         for task in near.values { task.cancel() }
         for task in disk.values { task.cancel() }
         near.removeAll(); disk.removeAll(); generations.removeAll()
-        doneDisk.removeAll(); desiredDisk.removeAll(); warm = nil
+        doneDisk.removeAll(); desiredDisk.removeAll(); cursor = 0; warm = nil
     }
 }
 

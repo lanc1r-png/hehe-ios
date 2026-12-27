@@ -5,6 +5,28 @@ import CoreGraphics
 struct ReaderAdvancedLayoutTests {
     static func main() throws {
         let ratios: [CGFloat] = [1.5, 1.5, 1.7, 0.7, 1.5, 0, 1.6, 1.8, 1.5]
+        for sample: [CGFloat] in [[], [0, -1], [1.9], [1.9, 2], [1, 2, 1], [2, 1, 3], ratios] {
+            let sorted = sample.filter { $0 > 0 }.sorted()
+            let expected = !sorted.isEmpty && sorted[sorted.count / 2] > 1.9
+            let layout = ReaderChapterLayout(sample)
+            precondition(layout.tall == expected)
+            for paired in [true, false, true] {
+                precondition(layout.plan(enabled: paired).slots == ReaderSpreadPlan(ratios: sample, enabled: paired).slots)
+            }
+        }
+        let projection = ReaderStripProjection<Int>()
+        let chapters = [ReaderStripProjection<Int>.Chapter(id: 12, pages: Array(0..<300))]
+        let first = projection.resolve(chapters)
+        for _ in 0..<100 { precondition(projection.resolve(chapters) === first) }
+        let key = ReaderStripKey(chapterID: 12, sourceIndex: 100)
+        let extended = projection.resolve([.init(id: 11, pages: [4,5])] + chapters)
+        precondition(extended.offsets[key] == 102 && extended.pages[102] == 100)
+        precondition(extended.keys[102] == key && extended.keys.count == 302)
+        let replaced = projection.resolve([.init(id: 12, pages: [1,2])])
+        let updated = projection.resolve([.init(id: 12, pages: [1,3])])
+        precondition(replaced !== updated && updated.pages == [1,3])
+        projection.clear()
+        precondition(projection.resolve([.init(id: 12, pages: [1,3])]) !== updated)
         let normal = ReaderSpreadPlan(ratios: ratios, enabled: false)
         precondition(normal.slots == ratios.indices.map { [$0] })
         let spread = ReaderSpreadPlan(ratios: ratios, enabled: true)

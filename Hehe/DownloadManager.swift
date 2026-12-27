@@ -542,8 +542,7 @@ final class DownloadManager: ObservableObject {
     /// Манга: все страницы главы кладём в файлы 〈глава〉_〈номер〉.img. Глава сохраняется, только если скачались все.
     private func downloadManga(_ job: Job, raw: Data, data d: [String: Any]) async throws {
         let c = job.chapter
-        let bases = await MangaImageServers.shared.bases(site: job.site)
-        let pages = MangaService.parse(d, bases: bases)
+        let pages = try await MangaService.resolvedPages(d, site: job.site)
         if pages.isEmpty {
             throw NSError(domain: "offline", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "У главы нет страниц или она недоступна"])

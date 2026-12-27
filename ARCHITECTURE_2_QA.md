@@ -58,3 +58,10 @@ Compare to 22c2b1d using the same signed setup, data and device. Repeat each 60 
 - Change a status, then remove and re-add the title. Check badges in catalog and home without a manual refresh. Exercise profile folder deep links, catalog genre links and switching platforms.
 - With a large library compare all six sorts, tied keys, missing history, custom folders, tag search, empty statuses, collection editing, bulk selection, list/grid and Continue. Check VoiceOver, Dynamic Type and Liquid Glass in light and dark modes.
 - Verify signed in-place update with original accounts, history, bookmarks, downloads, settings and backup. No schema changes intended.
+
+## 06 · Reader
+Baseline 54aca61. Use identical signed Release configurations and content on iPhone 17. Separate cold HTTP cache, repeat reads and downloaded files in airplane mode. Record 10 launches per case, median and p90 to first visible decoded page (ChapterLoad alone ends before display). Use -YumeReaderDiagnostics and Instruments. Count URLSessionAttempt, PageDecode and DiskWarm. Test absolute, mixed and //manga/ paths. Downloaded chapters should have zero DiskWarm events while adjacent decode remains available.
+
+- Compare a 300+ page strip, long webtoon and standard paged manga. Scroll the same 60 s path in each build. Compare peak footprint, CPU, hitch time/s and energy. Check memory warning and background cancellation. No quality, pixel or cache-budget changes intended.
+- Verify source anchor and fraction while crossing previous/next chapters, returning by bookmark, toggling seamless mode, rotating, pinch zoom and switching to book, slide and double-page layouts. Test extended/off and low power. Confirm chapter-scoped prefetch after jumping between equal indices.
+- Compare exported original hashes, zoomed detail and saved chapter reopen. Confirm comments keep original page numbers and status/history update only on entry. Test HentaiLib fallback and a signed in-place update with existing accounts, settings, backups and offline data.

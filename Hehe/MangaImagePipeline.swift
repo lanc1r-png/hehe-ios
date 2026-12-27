@@ -245,7 +245,7 @@ actor MangaImageStore {
                             let candidate = ReaderPageKey(urls: [url], referer: key.referer, width: key.width)
                             let decoded = try await Self.decodes.value(for: candidate, priority: admittedPriority) {
                                 try Task.checkCancellation()
-                                return Self.decodePage(data, width: key.width)
+                                return autoreleasepool { Self.decodePage(data, width: key.width) }
                             }
                             try Task.checkCancellation()
                             if let decoded {
@@ -324,7 +324,7 @@ actor MangaImageStore {
                 if let image = ReaderPageCache.image(pageKey) {
                     let mini = try await Self.decodes.value(for: key, priority: .warm) {
                         try Task.checkCancellation()
-                        return Self.thumbnail(from: image)
+                        return autoreleasepool { Self.thumbnail(from: image) }
                     }
                     try Task.checkCancellation()
                     if let mini {
@@ -348,7 +348,7 @@ actor MangaImageStore {
                                                               seconds: min(remaining, ReaderImageFetchPolicy.attemptTimeout))
                         let mini = try await Self.decodes.value(for: key, priority: .warm) {
                             try Task.checkCancellation()
-                            return Self.thumbnail(from: data)
+                            return autoreleasepool { Self.thumbnail(from: data) }
                         }
                         try Task.checkCancellation()
                         if let mini {
