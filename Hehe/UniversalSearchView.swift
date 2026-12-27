@@ -314,17 +314,18 @@ final class UniversalSearchModel: ObservableObject {
 }
 
 struct UniversalSearchLauncher: View {
+    var compact = false
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.accent)
-                Text("Поиск по всем платформам").foregroundStyle(.secondary)
+                Text(compact ? "Поиск везде" : "Поиск по всем платформам").foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Image(systemName: "globe").foregroundStyle(.secondary)
             }
             .font(.subheadline)
-            .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: YumeDesign.search)
+            .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: compact ? YumeDesign.control : YumeDesign.search)
             .glassShape(Capsule())
         }.buttonStyle(.pressable)
         .accessibilityLabel("Открыть универсальный поиск")

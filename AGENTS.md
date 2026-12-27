@@ -406,3 +406,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Design 03
 - design2/03-home on design2/reader-comments (#85). HomeView, HomeFeedPolicy, DiscoveryView, ReleaseCalendarView, NovelDetailView in App.swift. Compact history, scoped updates, unique shelves and positive matches, next chapter choice for completed online chapters. HomeFeedTests in regression runner. Python checks locally, Swift/Release via Actions, DESIGN_2.md on device pending. Next 04.
+
+## 2026-12-27 · Design 04
+- design2/04-catalog after #86. CatalogView, CatalogFilterPolicy, UniversalSearchView and CatalogFilterPolicyTests. Adaptive compact toolbar, removable conditions, one task per committed filter, duplicate ID guard. Retain year ranges, local query, universal search and platform settings. Local Python tests, Swift and Release via Actions. Verify device scenarios in DESIGN_2.md. Stop before 05.

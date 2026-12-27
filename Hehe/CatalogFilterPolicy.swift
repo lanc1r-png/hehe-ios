@@ -2,6 +2,11 @@ import Foundation
 
 /// Catalog-only validation and wire parameters, shared by UI and requests.
 enum CatalogFilterPolicy {
+    static func uniquePage<T>(_ incoming: [T], existing: Set<Int>, id: (T) -> Int) -> [T] {
+        var seen = existing
+        return incoming.filter { seen.insert(id($0)).inserted }
+    }
+
     static var maxYear: Int { Calendar.current.component(.year, from: Date()) + 10 }
 
     static func parseInput(_ text: String) -> Int? {
