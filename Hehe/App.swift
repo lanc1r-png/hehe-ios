@@ -210,7 +210,7 @@ final class PlatformSwitcher: ObservableObject {
 
     private func wait(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
 
-    func switchTo(_ id: String, title: String, site: String, icon: String) {
+    func switchTo(_ id: String, title: String, site: String, icon: String, fromDock: Bool = false) {
         let ud = UserDefaults.standard
         let old = ud.string(forKey: "set.platform") ?? "anime"
         guard UniversalSearchPolicy.sites.contains(id), old != id, !busy else { return }
@@ -221,8 +221,8 @@ final class PlatformSwitcher: ObservableObject {
         let newHex = ud.string(forKey: "accent.hex.\(id)") ?? Self.defaultHex(id)
         Haptics.soft(0.5)
 
-        // Respect system Reduce Motion.
-        if UIAccessibility.isReduceMotionEnabled {
+        // The settings dock already provides its own transition.
+        if fromDock || UIAccessibility.isReduceMotionEnabled {
             Self.applyAccent(newHex, platform: id)
             ud.set(id, forKey: "set.platform")
             busy = false
@@ -1955,28 +1955,6 @@ struct SettingsView: View {
         ("Фиолетовый", "A87AFF"), ("Розовый", "FF6FA8"), ("Синий", "4F9DFF"),
         ("Бирюзовый", "2EC4B6"), ("Зелёный", "5BD16A"), ("Оранжевый", "FF9F43"), ("Красный", "FF5A5F")
     ]
-    private let platforms: [(String, String, String, Bool)] = [
-        ("anime", "Аниме", "AnimeLib", true),
-        ("ranobe", "Ранобэ", "RanobeLib", true),
-        ("manga", "Манга", "MangaLib", true),
-        ("hentai", "Хентай", "HentaiLib", true)
-    ]
-
-    private func platformIcon(_ id: String) -> String {
-        switch id {
-        case "ranobe": return "text.book.closed.fill"
-        case "manga": return "books.vertical.fill"
-        case "hentai": return "flame.fill"
-        default: return "play.rectangle.fill"
-        }
-    }
-
-    private func choosePlatform(_ id: String) {
-        guard platform != id else { return }
-        let p = platforms.first { $0.0 == id }
-        PlatformSwitcher.shared.switchTo(id, title: p?.1 ?? "", site: p?.2 ?? "", icon: platformIcon(id))
-    }
-
     private func card<Content: View>(_ title: String, icon: String = "gearshape.fill", tint: Color = Theme.accent,
                                      @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -2118,7 +2096,7 @@ struct SettingsView: View {
 
     /// Версия — внизу экрана, здесь только сайт
     private var heroSubtitle: String {
-        let pl = platforms.first { $0.0 == platform }?.2 ?? "AnimeLib"
+        let pl = SettingsPlatform.all.first { $0.id == platform }?.service ?? "AnimeLib"
         return auth.user == nil ? pl + " · вход не выполнен" : pl
     }
 
@@ -2286,24 +2264,10 @@ struct SettingsView: View {
     }
 
     private var platformSwitch: some View {
-        let selection = Binding(get: { platform }, set: { choosePlatform($0) })
-        return Group {
-            if settingsType.isAccessibilitySize {
-                Picker("Платформа", selection: selection) {
-                    ForEach(platforms, id: \.0) { item in
-                        Label(item.1, systemImage: platformIcon(item.0)).tag(item.0)
-                    }
-                }.pickerStyle(.menu).frame(minHeight: 44)
-            } else {
-                Picker("Платформа", selection: selection) {
-                    ForEach(platforms, id: \.0) { item in
-                        Image(systemName: platformIcon(item.0)).accessibilityLabel(item.1).tag(item.0)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .accessibilityValue(platforms.first { $0.0 == platform }?.1 ?? platform)
-            }
-        }.tint(Theme.accent)
+        SettingsPlatformDock(platform: platform) { item in
+            PlatformSwitcher.shared.switchTo(item.id, title: item.name, site: item.service,
+                                             icon: item.symbol, fromDock: true)
+        }
     }
 
     private var appearanceBlock: some View {

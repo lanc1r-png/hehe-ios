@@ -447,3 +447,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-28 · Settings 2.0 · 04
 - settings2/04-polish on settings2/03-pages (d617e253). After #98. App, SettingsLayout, SettingsStorage, PrivacyRules, SettingsLayoutTests. iPhone 17 QA — проверить навигацию назад и поиск Wi-Fi, контраст и VoiceOver с крупным шрифтом, смену четырёх платформ, экспорт и отмену, очистку кэша с офлайн-чтением. No merge. Local Python IPA checks, icon and runner syntax before push. Swift tests and Release via Actions, visual and device validation pending.
+
+## 2026-12-28 · Settings 2.1 · 01
+- settings21/01-dock on settings2/04-polish (7cac48a1). After #99. App, SettingsLayout, SettingsPlatformDock, SettingsLayoutTests. Switch using saved accents, with no second splash in Settings. Next 02 finishing touches. Local Python IPA checks, icon and runner syntax before push. Swift tests and Release via Actions, visual and device validation pending.
