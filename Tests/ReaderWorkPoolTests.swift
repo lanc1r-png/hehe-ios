@@ -76,7 +76,13 @@ struct ReaderWorkPoolTests {
             let probe = Probe()
             let warm = Task { try await pool.value(for: "warm", priority: .warm) { try await probe.work("warm", result: 1) } }
             await eventually { await probe.started("warm") }
-            let queued = Task { try await pool.value(for: "queued", priority: .warm) { try await probe.work("queued", result: 2) } }
+            let queued = Task {
+                try await pool.valueWithPriority(for: "queued", priority: .warm) { priority in
+                    // A promoted waiter must affect the nested operation, not
+                    // merely the order of this pool's admission.
+                    try await probe.work("queued", result: priority.rawValue + 10)
+                }
+            }
             await eventually { await pool.counts().waiters == 2 }
             let near = Task { try await pool.value(for: "near", priority: .near) { try await probe.work("near", result: 3) } }
             await eventually { await pool.counts().waiters == 3 }
@@ -97,9 +103,32 @@ struct ReaderWorkPoolTests {
             let f = try await foreground.value
             let p = try await promoted.value
             let results = [w, q, f, p]
-            precondition(results == [1, 2, 4, 2])
+            precondition(results == [1, 12, 4, 12])
             let finalOrder = await probe.order()
             precondition(finalOrder == ["warm", "current", "queued"])
+        }
+        // Navigator dismissal cancels queued/active thumbnail subscriptions
+        // without blocking the independent foreground page on a shared pool.
+        do {
+            let pool = ReaderWorkPool<String, Int>(limit: 2, backgroundLimit: 1)
+            let probe = Probe()
+            let preview = Task { try await pool.value(for: "thumb1", priority: .warm) { try await probe.work("thumb1", result: 1) } }
+            await eventually { await probe.started("thumb1") }
+            let queued = Task { try await pool.value(for: "thumb2", priority: .warm) { try await probe.work("thumb2", result: 2) } }
+            await eventually { await pool.counts().waiters == 2 }
+            let active = Task { try await pool.value(for: "visible", priority: .visible) { try await probe.work("visible", result: 3) } }
+            await eventually { await probe.started("visible") }
+            queued.cancel()
+            await cancelled(queued)
+            preview.cancel()
+            await cancelled(preview)
+            await probe.release("thumb1")
+            await probe.release("visible")
+            let actual = try await active.value
+            precondition(actual == 3)
+            await eventually { let counts = await pool.counts(); return counts.jobs == 0 && counts.running == 0 }
+            let order = await probe.order()
+            precondition(order == ["thumb1", "visible"])
         }
         // Failure doesn't poison a key, different keys stay independent.
         do {
@@ -130,6 +159,6 @@ struct ReaderWorkPoolTests {
             }
         }
         precondition(ReaderDecodePolicy.maxPixel(width: 0, height: 20, targetWidth: 1300) == 4096)
-        print("Reader work pool: sharing, cancellation, generation safety, queue promotion, reservation, failure retry and decode quality passed")
+        print("Reader work pool: sharing, cancellation, generation safety, priority promotion, reservation, failure retry and legacy decode quality passed")
     }
 }

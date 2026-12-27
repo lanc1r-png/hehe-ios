@@ -16,7 +16,7 @@ actor ReaderWorkPool<Key: Hashable, Value> {
     private struct Job {
         let id: UUID
         let sequence: UInt64
-        let operation: @Sendable () async throws -> Value
+        let operation: @Sendable (ReaderWorkPriority) async throws -> Value
         var waiters: [UUID: Waiter]
         var priority: ReaderWorkPriority { waiters.values.map(\.priority).max() ?? .warm }
     }
@@ -41,6 +41,14 @@ actor ReaderWorkPool<Key: Hashable, Value> {
 
     func value(for key: Key, priority: ReaderWorkPriority,
                operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        try await valueWithPriority(for: key, priority: priority) { _ in try await operation() }
+    }
+
+    /// The queued job can be promoted by a visible subscriber. Pass the
+    /// effective priority at admission down to the next work pool/transport.
+    /// A transport already running is not restarted or duplicated.
+    func valueWithPriority(for key: Key, priority: ReaderWorkPriority,
+                           operation: @escaping @Sendable (ReaderWorkPriority) async throws -> Value) async throws -> Value {
         let waiterID = UUID()
         let result = try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, Error>) in
@@ -97,7 +105,7 @@ actor ReaderWorkPool<Key: Hashable, Value> {
                 let result: Result<Value, Error>
                 do {
                     try Task.checkCancellation()
-                    result = .success(try await job.operation())
+                    result = .success(try await job.operation(priority))
                 } catch { result = .failure(error) }
                 await self.finish(key: key, id: job.id, result: result)
             }
@@ -133,5 +141,21 @@ enum ReaderDecodePolicy {
         let target = height / width <= 2.2 ? targetWidth * 1.7 : targetWidth
         let scale = min(1, target / width)
         return min(max(max(width, height) * scale, 64), 16000)
+    }
+}
+
+/// Separate thumbnail resource policy; thumbnail images are memory-only,
+/// never a substitute for the full reading/export image.
+enum ReaderThumbnailPolicy {
+    static let maxPixel = 240
+    static let cacheBytes = 12 * 1024 * 1024
+    static let cacheCount = 128
+    static let concurrency = 1
+
+    static func dimensions(width: Int, height: Int) -> (width: Int, height: Int)? {
+        guard width > 0, height > 0 else { return nil }
+        let scale = min(1, Double(maxPixel) / Double(max(width, height)))
+        return (max(1, Int((Double(width) * scale).rounded(.down))),
+                max(1, Int((Double(height) * scale).rounded(.down))))
     }
 }
