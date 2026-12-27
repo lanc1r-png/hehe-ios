@@ -148,18 +148,32 @@ struct FavoritesView: View {
         await FavUpdater.refresh(FavoritesStore.store(for: site).items, force: force, site: site, session: session)
     }
 
-    /// Где остановился: последняя открытая глава/серия, иначе сколько всего вышло
-    private func cardSubtitle(_ a: Anime, last: HistoryItem?) -> String? {
-        if let h = last, !h.episodeTitle.isEmpty { return h.episodeTitle }
-        if let n = meta.items[FavMetaStore.key(a)]?.count, n > 0 { return book ? "\(n) гл." : "\(n) эп." }
-        return nil
+    private func position(_ anime: Anime, last: HistoryItem?) -> LibraryPosition {
+        if book {
+            let chapter = readStore.lastChapter(anime.readKey) ?? last?.episodeID
+            let title = chapter == last?.episodeID ? last?.episodeTitle : nil
+            return .reading(ReadPosStore.shared.get(anime.readKey), chapter: chapter, title: title)
+        }
+        let watch = last.flatMap { ProgressStore.shared.get($0.episodeID) }
+        return .watching(title: last?.episodeTitle, position: watch?.position, duration: watch?.duration)
     }
 
-    /// Прочитано глав из вышедших (для манги и ранобэ)
-    private func cardProgress(_ a: Anime) -> Double? {
-        guard book, let total = meta.items[FavMetaStore.key(a)]?.count, total > 0 else { return nil }
-        let done = readStore.read[String(a.readKey)]?.count ?? 0
-        return done > 0 ? min(1, Double(done) / Double(total)) : nil
+    private func started(_ anime: Anime, last: HistoryItem?) -> Bool {
+        last != nil || (book && readStore.lastChapter(anime.readKey) != nil)
+    }
+
+    private var updatesLink: some View {
+        let count = meta.totalNew(favorites.items)
+        return Button { showNew = true } label: {
+            HStack(spacing: 10) {
+                Image(systemName: count > 0 ? "bell.badge.fill" : "bell").foregroundStyle(Theme.accent)
+                Text(book ? "Новые главы" : "Новые серии").font(.headline)
+                Spacer()
+                if count > 0 { Text("Тайтлов: \(count)").font(.subheadline.monospacedDigit()) }
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12).frame(minHeight: 48).yumePanel()
+        }.buttonStyle(.pressable).padding(.horizontal, YumeDesign.gutter)
     }
 
     private func headerButton(_ icon: String) -> some View {
@@ -170,16 +184,9 @@ struct FavoritesView: View {
 
     /// Шапка как в «Каталоге»: заголовок слева, кнопки на той же строке
     private var header: some View {
-        let updates = meta.totalNew(favorites.items)
         return HStack(spacing: YumeDesign.rowGap) {
             Text("Избранное").font(.largeTitle.bold())
             Spacer()
-            Button { showNew = true } label: {
-                headerButton(updates > 0 ? "bell.badge.fill" : "bell")
-            }
-            .buttonStyle(.pressable)
-            .accessibilityLabel("Обновления избранного")
-            .accessibilityValue(String(updates))
             Menu {
                 Picker("Сортировка", selection: $sortRaw) {
                     ForEach(FavSort.allCases, id: \.rawValue) { o in
@@ -212,7 +219,8 @@ struct FavoritesView: View {
     }
 
     private func favoriteRow(_ anime: Anime, last: HistoryItem?) -> some View {
-        HStack(spacing: 12) {
+        let saved = position(anime, last: last)
+        return HStack(spacing: 12) {
             TitleLink(anime: anime) {
                 HStack(spacing: 12) {
                     RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 240)
@@ -221,12 +229,16 @@ struct FavoritesView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(anime.displayTitle).font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary).lineLimit(3)
-                        Text(cardSubtitle(anime, last: last) ?? "Не начато")
+                        if let status = meta.status(anime) {
+                            Label(status.title(book: book), systemImage: status.badgeIcon(book: book))
+                                .font(.caption.weight(.medium))
+                        }
+                        Text(saved.label ?? "Нет сохранённой позиции")
                             .font(.caption).foregroundStyle(.secondary)
                         if let rating = library.personal(anime.id, site: librarySite).rating {
                             Label("\(rating)/10", systemImage: "star.fill").font(.caption).foregroundStyle(Theme.accent)
                         }
-                        if let progress = cardProgress(anime) {
+                        if let progress = saved.fraction {
                             ProgressView(value: progress).tint(Theme.accent)
                         }
                         if meta.newCount(anime) > 0 {
@@ -247,7 +259,7 @@ struct FavoritesView: View {
                 } label: {
                     headerButton(meta.status(anime)?.badgeIcon(book: book) ?? "tag")
                 }.accessibilityLabel("Статус произведения")
-                if last != nil {
+                if started(anime, last: last) {
                     Button {
                         continueAnime = anime
                         pushContinue = true
@@ -277,6 +289,7 @@ struct FavoritesView: View {
                                                 meta: meta, read: readStore)
                     } else {
                     if !favorites.items.isEmpty {
+                        updatesLink
                         SearchBar(text: $query) {}.padding(.horizontal, 14)
                     }
                     if !favorites.items.isEmpty {
@@ -330,10 +343,11 @@ struct FavoritesView: View {
                     } else {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(visible) { anime in
+                            let saved = position(anime, last: historyByID[anime.id])
                             FavCard(anime: anime, status: meta.status(anime), book: book, newCount: meta.newCount(anime),
-                                    subtitle: cardSubtitle(anime, last: historyByID[anime.id]) ?? "Не начато", progress: cardProgress(anime),
+                                    subtitle: saved.label ?? "Нет сохранённой позиции", progress: saved.fraction,
                                     muted: filter != nil && filter == meta.status(anime),
-                                    canContinue: historyByID[anime.id] != nil,
+                                    canContinue: started(anime, last: historyByID[anime.id]),
                                     onStatus: { st in
                                         meta.setStatus(anime, st)
                                         Haptics.select()

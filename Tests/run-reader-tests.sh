@@ -110,3 +110,5 @@ swiftc Hehe/DesignPolicy.swift Tests/DesignPolicyTests.swift -o "$temp/design-po
 "$temp/design-policy"
 swiftc Hehe/HomeFeedPolicy.swift Tests/HomeFeedTests.swift -o "$temp/home-tests"
 "$temp/home-tests"
+swiftc Hehe/ReadingPosition.swift Hehe/LibraryPosition.swift Tests/LibraryPositionTests.swift -o "$temp/library-position"
+"$temp/library-position"

@@ -409,3 +409,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Design 04
 - design2/04-catalog after #86. CatalogView, CatalogFilterPolicy, UniversalSearchView and CatalogFilterPolicyTests. Adaptive compact toolbar, removable conditions, one task per committed filter, duplicate ID guard. Retain year ranges, local query, universal search and platform settings. Local Python tests, Swift and Release via Actions. Verify device scenarios in DESIGN_2.md. Stop before 05.
+
+## 2026-12-27 · Design 05
+- design2/05-library on #87. FavoritesView, App, CatalogView, LibraryPosition and LibraryChapters. Separate status, saved position and release notices. Load one chapter list on demand with session checks. Added LibraryPositionTests to the runner. Local Python and shell checks, Swift/Release via Actions, device scenarios in DESIGN_2.md pending. Next 06.
