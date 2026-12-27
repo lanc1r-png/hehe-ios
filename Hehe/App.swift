@@ -8172,23 +8172,17 @@ final class ChapterCommentsCache {
 struct MangaCommentButton: View {
     @ObservedObject var vm: CommentsViewModel
     let page: Int
-    let floating: Bool
+    let preload: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Image(systemName: "bubble.left").font(.system(size: 16, weight: .semibold))
-                if floating {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(vm.pageCountLabel(page) ?? "—").font(.subheadline.weight(.semibold).monospacedDigit())
-                        Text("Стр. \(page)").font(.caption2).foregroundStyle(.secondary)
-                    }
-                } else {
-                    Text(vm.pageCountLabel(page) ?? "—").font(.caption.weight(.semibold).monospacedDigit())
+                if let count = vm.pageCountLabel(page) {
+                    Text(count).font(.caption.weight(.semibold).monospacedDigit()).lineLimit(1)
                 }
             }
-            .padding(.horizontal, floating ? 14 : 8)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Capsule())
         }
@@ -8196,6 +8190,7 @@ struct MangaCommentButton: View {
         .accessibilityLabel("Комментарии к странице \(page)")
         .accessibilityValue(vm.pageCountLabel(page) ?? "Количество неизвестно")
         .task(id: page) {
+            guard preload else { return }
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
             let requestedPage = page
@@ -8906,6 +8901,7 @@ struct MangaReaderView: View {
     @State private var stripProjection = ReaderStripProjection<MangaPage>()
     @State private var loadEpoch = 0
     @State private var seamlessSession = false
+    @State private var pendingComments: ReaderCommentContext?
     @State private var commentsContext: ReaderCommentContext?
     @State private var loading = true
     @State private var error: String?
@@ -9459,7 +9455,7 @@ struct MangaReaderView: View {
     }
 
     @ViewBuilder private var commentControl: some View {
-        if !offlineOnly, let c = chapter, loadedChapterID == c.id, !pages.isEmpty, !loading {
+        if let c = chapter, loadedChapterID == c.id, !pages.isEmpty, !loading {
             let sources = visibleSourceIndices.map { pages[$0].commentPage }
             if sources.count > 1 {
                 Menu {
@@ -9472,7 +9468,7 @@ struct MangaReaderView: View {
                 }
                 .accessibilityLabel("Комментарии к двум страницам")
             } else if let p = sources.first {
-                MangaCommentButton(vm: commentsCache.vm(c, novel: novel), page: p, floating: vertical,
+                MangaCommentButton(vm: commentsCache.vm(c, novel: novel), page: p, preload: !offlineOnly,
                                    action: { openComments(page: p, chapterID: c.id) })
                     .id(c.id)
             }
@@ -9735,15 +9731,7 @@ struct MangaReaderView: View {
     }
 
     private var lowerChrome: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            if vertical && !loading && !pages.isEmpty && loadedChapterID == chapter?.id {
-                commentControl
-                    .mangaReaderGlass(Capsule())
-                    .padding(.trailing, 12)
-            }
-            bottomBar
-        }
-        .foregroundStyle(.primary)
+        bottomBar.foregroundStyle(.primary)
     }
 
     private var progressText: String {
@@ -9853,7 +9841,7 @@ struct MangaReaderView: View {
     private var readerToolIsland: some View {
         HStack(spacing: 4) {
             extraControls
-            if !vertical { commentControl }
+            commentControl
         }
         .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, minHeight: 48)
@@ -10059,6 +10047,21 @@ struct MangaReaderView: View {
                 changeChapter(i)
             }
         }
+        .alert("Комментарии к скачанной главе", isPresented: Binding(
+            get: { pendingComments != nil }, set: { if !$0 { pendingComments = nil } }
+        ), presenting: pendingComments) { request in
+            if LibSite.current.isManga {
+                Button("Загрузить комментарии") {
+                    guard request.chapterID == loadedChapterID, !loading else { return }
+                    commentsContext = request
+                }
+            }
+            Button("Закрыть", role: .cancel) {}
+        } message: { _ in
+            Text(LibSite.current.isManga
+                 ? "Для комментариев нужен интернет. Источник — \(LibSite.current.title). Страницы останутся на устройстве."
+                 : "Откройте скачанную главу с выбранной платформы манги, чтобы загрузить комментарии.")
+        }
         .sheet(item: $commentsContext) { context in
             if let c = chapters.first(where: { $0.id == context.chapterID }) {
                 ChapterCommentsView(chapter: c, context: context,
@@ -10166,14 +10169,14 @@ struct MangaReaderView: View {
 
     /// Only the visible lower control opens comments; freeze the source page while the sheet is open.
     private func openComments(page: Int, chapterID: Int) {
-        guard !offlineOnly, !chromeHidden, commentsContext == nil, !loading, loadedChapterID == chapterID,
+        guard !chromeHidden, commentsContext == nil, pendingComments == nil, !loading, loadedChapterID == chapterID,
               chapter?.id == chapterID,
               let context = ReaderCommentContext(chapterID: chapterID,
                                                   pageNumbers: pages.map(\.commentPage),
                                                   initialPage: page) else { return }
         pauseForInteraction()
         Haptics.tap()
-        commentsContext = context
+        if offlineOnly { pendingComments = context } else { commentsContext = context }
     }
 
     private func scheduleHistory(_ ch: NovelChapter) {
