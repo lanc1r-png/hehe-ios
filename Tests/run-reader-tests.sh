@@ -90,3 +90,6 @@ swiftc Hehe/ReaderWorkPool.swift Tests/ReaderThumbnailPolicyTests.swift -o "$tem
 
 swiftc Hehe/SessionContextPolicy.swift Hehe/ProfileScope.swift Tests/ProfileScopeTests.swift -o "$temp/profile-scope-tests"
 "$temp/profile-scope-tests"
+
+swiftc Hehe/CoverRequestPolicy.swift Tests/CoverRequestTests.swift -o "$temp/cover-request-tests"
+"$temp/cover-request-tests"

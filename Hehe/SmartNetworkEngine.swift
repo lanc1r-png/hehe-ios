@@ -114,6 +114,7 @@ actor SmartNetworkEngine {
         let metadata: Bool
     }
     private struct Waiter {
+        let speculative: Bool
         let background: Bool
         let continuation: CheckedContinuation<Response, Error>
     }
@@ -197,7 +198,7 @@ actor SmartNetworkEngine {
     }
 
     func data(for request: URLRequest, session: URLSession, background: Bool = false,
-              retries: Int = 1, coalesce: Bool = false, cacheMetadata: Bool = false, refresh: Bool = false) async throws -> Response {
+              retries: Int = 1, coalesce: Bool = false, cacheMetadata: Bool = false, refresh: Bool = false, speculative: Bool = false) async throws -> Response {
         try Task.checkCancellation()
         // Existing image sessions explicitly allow cached bytes even when offline.
         // Never extend this exception to API sessions or a reload policy.
@@ -236,13 +237,19 @@ actor SmartNetworkEngine {
         let result = try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Response, Error>) in
                 guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
-                let waiter = Waiter(background: background, continuation: continuation)
+                let waiter = Waiter(speculative: speculative && background, background: background, continuation: continuation)
                 if !refresh, let key, let id = keys[key], var job = jobs[id],
                    job.cacheGeneration == cacheGeneration {
                     joined += 1
                     job.waiters[waiterID] = waiter
                     jobs[id] = job
                 } else {
+                    // Do not fill the queue with new speculative cover reads
+                    // during a cooldown. Joining an existing job is still safe.
+                    if waiter.speculative, let until = hosts[host]?.cooldown, until > now {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     // Explicit refresh starts a new read rather than joining a
                     // possibly stale one. Later ordinary callers may join it.
                     // Replacing only this key leaves other metadata cached.
@@ -348,10 +355,19 @@ actor SmartNetworkEngine {
             }
         }
         hosts[host] = state
+        if limited {
+            let stale = jobs.values.filter {
+                $0.host == host && running[$0.id] == nil && $0.waiters.values.allSatisfy(\.speculative)
+            }
+            for job in stale {
+                remove(job)
+                for waiter in job.waiters.values { waiter.continuation.resume(throwing: CancellationError()) }
+            }
+        }
         let completed = running.removeValue(forKey: id)
         if completed?.mutation == true && host == "api.cdnlibs.org" { clearMetadataCache() }
         if var job = jobs[id] {
-            if limited && job.attempts < job.maxRetries {
+            if limited && job.attempts < job.maxRetries && job.waiters.values.contains(where: { !$0.speculative }) {
                 job.attempts += 1
                 jobs[id] = job
             } else {
