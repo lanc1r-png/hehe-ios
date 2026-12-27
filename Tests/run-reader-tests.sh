@@ -75,3 +75,6 @@ swiftc Hehe/MangaReaderPreferences.swift Hehe/ReaderVisionPolicy.swift Tests/Rea
 
 swiftc Hehe/SmartNetworkEngine.swift Tests/SmartNetworkEngineTests.swift -o "$temp/smart-network-tests"
 "$temp/smart-network-tests"
+
+swiftc Hehe/DataSafetyPolicy.swift Tests/DataSafetyPolicyTests.swift -o "$temp/data-safety-tests"
+"$temp/data-safety-tests"

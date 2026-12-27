@@ -3284,15 +3284,35 @@ enum BackupManager {
     private static let prefixes = ["favorites", "history", "progress", "read", "search.", "set.",
                                    "accent.", "reader.", "manga.", "novel.", "off.",
                                    "activity", "bookmarks", "highlights", "favmeta", "fav.", "friends", "profile."]
+    private static let lock = NSRecursiveLock()
+    private static let mineKey = "backup.mine"
+    private static let mineMTimeKey = "backup.mine.mtime"
+    private static let pendingKey = "backup.pendingRestoreID"
+    private static var pendingFailed = false
 
     private static func allowed(_ key: String) -> Bool {
-        if key.hasPrefix("friends.cache") { return false }   // кэш, подтянется заново
+        if key.hasPrefix("friends.cache") { return false }
         return prefixes.contains { key.hasPrefix($0) }
     }
 
     static var autoURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Yume-backup.plist")
+    }
+
+    private static func pendingURL(_ id: String) -> URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Yume-pending-restore-\(id).plist")
+    }
+
+    static var hasPendingRestore: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return UserDefaults.standard.string(forKey: pendingKey) != nil
+    }
+
+    static var restoreNeedsAttention: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pendingFailed
     }
 
     static func snapshot() -> [String: Any] {
@@ -3302,111 +3322,199 @@ enum BackupManager {
 
     static func data(date: Date = Date()) -> Data? {
         var root: [String: Any] = ["app": "Yume", "version": 1, "date": date, "defaults": snapshot()]
-        let files = ProfileLook.backupFiles()   // своя шапка/аватарка (фото и GIF)
+        let files = ProfileLook.backupFiles()
         if !files.isEmpty { root["files"] = files }
         return try? PropertyListSerialization.data(fromPropertyList: root, format: .binary, options: 0)
     }
 
-    // Копия живёт только в папке приложения (Файлы → На iPhone → Yume).
-    private static let mineKey = "backup.mine"
-    /// Время изменения файла копии, записанной самим приложением: позволяет не читать файл при каждом запуске.
-    private static let mineMTimeKey = "backup.mine.mtime"
     private static func fileMTime() -> Double? {
         (try? FileManager.default.attributesOfItem(atPath: autoURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970
-    }   // дата последней копии, записанной самим приложением
-    /// После восстановления в работающем приложении копии не пишутся, чтобы старые данные в памяти не затёрли файл.
-    private static var frozen = false
-
-    private static func fileDate(_ d: Data) -> Date? {
-        guard let root = (try? PropertyListSerialization.propertyList(from: d, format: nil)) as? [String: Any],
-              (root["app"] as? String) == "Yume" else { return nil }
-        return root["date"] as? Date
     }
 
-    /// Дата копии в папке приложения, если её положил пользователь (а не записало само приложение).
+    private static func isOwnCopy(_ m: Double) -> Bool {
+        guard let mine = UserDefaults.standard.object(forKey: mineMTimeKey) as? Double else { return false }
+        return abs(m - mine) < 0.001
+    }
+
     static func externalCopyDate() -> Date? {
-        // Быстрая проверка без чтения файла: если файла нет или он ровно тот, что записали мы сами, читать нечего.
-        guard let m = fileMTime() else { return nil }
-        if let mine = UserDefaults.standard.object(forKey: mineMTimeKey) as? Double, abs(m - mine) < 0.001 { return nil }
-        guard let d = try? Data(contentsOf: autoURL), !d.isEmpty, let fd = fileDate(d) else { return nil }
-        if let m = UserDefaults.standard.object(forKey: mineKey) as? Date, abs(m.timeIntervalSince(fd)) < 1.5 { return nil }
-        return fd
+        lock.lock(); defer { lock.unlock() }
+        guard let m = fileMTime(), !isOwnCopy(m),
+              let d = try? Data(contentsOf: autoURL) else { return nil }
+        return BackupSafetyPolicy.decode(d)?.date
     }
 
-    /// «Не нужно»: считаем лежащую копию своей, дальше она будет обычно обновляться.
+    private static func markOwnCopy(_ date: Date) {
+        UserDefaults.standard.set(date, forKey: mineKey)
+        if let m = fileMTime() { UserDefaults.standard.set(m, forKey: mineMTimeKey) }
+    }
+
+    /// Declining a valid external copy preserves it under another filename
+    /// before ordinary autosaving may replace the active backup.
     static func acceptExternal() {
-        if let d = try? Data(contentsOf: autoURL), let fd = fileDate(d) {
-            UserDefaults.standard.set(fd, forKey: mineKey)
-            if let m = fileMTime() { UserDefaults.standard.set(m, forKey: mineMTimeKey) }
-        }
+        lock.lock(); defer { lock.unlock() }
+        guard let d = try? Data(contentsOf: autoURL), let doc = BackupSafetyPolicy.decode(d) else { return }
+        let preserved = autoURL.deletingLastPathComponent()
+            .appendingPathComponent("Yume-external-\(UUID().uuidString).plist")
+        do {
+            try d.write(to: preserved, options: .atomic)
+            if let current = try? Data(contentsOf: autoURL), current == d { markOwnCopy(doc.date) }
+        } catch { return }
     }
 
-    /// Вызывается до создания хранилищ: тихо подхватывает копию, которую положили в папку приложения.
-    @discardableResult
-    static func restoreOnLaunch() -> Bool {
-        UserDefaults.standard.removeObject(forKey: "backup.folder.bookmark")
-        guard let m = fileMTime() else { return false }
-        if let mine = UserDefaults.standard.object(forKey: mineMTimeKey) as? Double, abs(m - mine) < 0.001 { return false }
-        guard let d = try? Data(contentsOf: autoURL), !d.isEmpty, let fd = fileDate(d) else { return false }
-        if let mine = UserDefaults.standard.object(forKey: mineKey) as? Date, abs(mine.timeIntervalSince(fd)) < 1.5 { return false }
-        guard restore(d) != nil else { return false }
-        UserDefaults.standard.set(fd, forKey: mineKey)
-        if let current = fileMTime(), current == m {
-            UserDefaults.standard.set(current, forKey: mineMTimeKey)
+    /// Stage a validated copy. Never mutate the live stores while they can
+    /// still flush old data: the selected snapshot is applied before they
+    /// are initialized on the next launch.
+    static func restore(_ bytes: Data) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        guard !hasPendingRestore, let doc = BackupSafetyPolicy.decode(bytes),
+              validProfileMedia(doc) else { return nil }
+        let id = UUID().uuidString
+        let url = pendingURL(id)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: url, options: .atomic)
+            UserDefaults.standard.set(id, forKey: pendingKey)
+            UserDefaults.standard.synchronize()
+            pendingFailed = false
+            return doc.defaults.keys.filter(allowed).count
+        } catch { return nil }
+    }
+
+    /// Leave failed staged bytes intact; cancelling only clears the request.
+    static func cancelPendingRestore() {
+        lock.lock(); defer { lock.unlock() }
+        UserDefaults.standard.removeObject(forKey: pendingKey)
+        pendingFailed = false
+    }
+
+    private static func validProfileMedia(_ doc: BackupSafetyPolicy.Document) -> Bool {
+        for key in ["profile.header", "profile.avatar"] {
+            guard let value = doc.defaults[key] else { continue }
+            guard let data = value as? Data,
+                  let m = try? JSONDecoder().decode(ProfileMedia.self, from: data),
+                  BackupSafetyPolicy.safeLeaf(m.file) else { return false }
         }
-        frozen = false
         return true
     }
 
-    /// Пишет копию в папку приложения. Если там лежит чужая (новая) копия, не затирает её.
-    @discardableResult
-    static func writeAuto() -> URL? {
-        if frozen || externalCopyDate() != nil { return nil }
-        let stamp = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
-        guard let d = data(date: stamp) else { return nil }
-        do {
-            try d.write(to: autoURL, options: .atomic)
-            UserDefaults.standard.set(stamp, forKey: mineKey)
-            if let m = fileMTime() { UserDefaults.standard.set(m, forKey: mineMTimeKey) }
-            return autoURL
-        } catch {
-            return nil
+    /// Apply only on launch. Persist the current snapshot before changing
+    /// anything. Incoming files may be added, never overwrite different
+    /// existing media bytes. Missing media was not included in v1 copies.
+    private static func apply(_ doc: BackupSafetyPolicy.Document) -> Bool {
+        guard validProfileMedia(doc), let bid = Bundle.main.bundleIdentifier else { return false }
+        let currentDefaults = UserDefaults.standard.persistentDomain(forName: bid) ?? [:]
+        if !snapshot().isEmpty {
+            guard let old = data() else { return false }
+            let rollback = autoURL.deletingLastPathComponent()
+                .appendingPathComponent("Yume-before-restore-\(UUID().uuidString).plist")
+            do { try old.write(to: rollback, options: .atomic) } catch { return false }
         }
+
+        let fm = FileManager.default
+        do {
+            for (file, bytes) in doc.files {
+                let target = ProfileLook.dir.appendingPathComponent(file)
+                if fm.fileExists(atPath: target.path) {
+                    guard try Data(contentsOf: target) == bytes else { return false }
+                } else {
+                    let temporary = target.deletingLastPathComponent().appendingPathComponent(".restore-\(UUID().uuidString)")
+                    defer { try? fm.removeItem(at: temporary) }
+                    try bytes.write(to: temporary, options: .atomic)
+                    try fm.moveItem(at: temporary, to: target)
+                }
+            }
+        } catch { return false }
+
+        var incoming = doc.defaults.filter { allowed($0.key) }
+        for key in ["profile.header", "profile.avatar"] {
+            if let bytes = incoming[key] as? Data,
+               let m = try? JSONDecoder().decode(ProfileMedia.self, from: bytes),
+               !fm.fileExists(atPath: ProfileLook.url(m).path) {
+                // Videos/large GIFs were deliberately omitted from v1.
+                incoming.removeValue(forKey: key)
+                incoming.removeValue(forKey: key + ".on")
+            }
+        }
+        var merged = currentDefaults
+        for (key, value) in incoming { merged[key] = value }
+        merged.removeValue(forKey: pendingKey)
+        UserDefaults.standard.setPersistentDomain(merged, forName: bid)
+        UserDefaults.standard.synchronize()
+        return true
     }
 
-    /// Файл для кнопки «Отправить»: свежая копия или та, что уже лежит.
+    @discardableResult
+    static func restoreOnLaunch() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        UserDefaults.standard.removeObject(forKey: "backup.folder.bookmark")
+        if let id = UserDefaults.standard.string(forKey: pendingKey) {
+            guard UUID(uuidString: id) != nil else { pendingFailed = true; return false }
+            let staged = pendingURL(id)
+            guard let bytes = try? Data(contentsOf: staged),
+                  let doc = BackupSafetyPolicy.decode(bytes), apply(doc) else {
+                pendingFailed = true
+                return false
+            }
+            // The request was consumed in the persistent-domain update.
+            try? FileManager.default.removeItem(at: staged)
+            if let external = try? Data(contentsOf: autoURL), external == bytes { markOwnCopy(doc.date) }
+            return true
+        }
+        // Fresh installs can restore automatically. Existing data requires
+        // the confirmation dialog, regardless of the incoming file date.
+        guard BackupSafetyPolicy.allowsAutomaticRestore(hasLocalData: !snapshot().isEmpty),
+              let m = fileMTime(), !isOwnCopy(m), let bytes = try? Data(contentsOf: autoURL),
+              let doc = BackupSafetyPolicy.decode(bytes), apply(doc) else { return false }
+        if fileMTime() == m { markOwnCopy(doc.date) }
+        return true
+    }
+
+    @discardableResult
+    static func writeAuto() -> URL? {
+        lock.lock(); defer { lock.unlock() }
+        guard !hasPendingRestore else { return nil }
+        let fm = FileManager.default
+        // Do not overwrite any unrecognized file, even if it is corrupt.
+        let hadFile = fm.fileExists(atPath: autoURL.path)
+        let before = fileMTime()
+        if hadFile {
+            guard let m = before, isOwnCopy(m),
+                  let existing = try? Data(contentsOf: autoURL), BackupSafetyPolicy.decode(existing) != nil else { return nil }
+        }
+        let stamp = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        guard let bytes = data(date: stamp) else { return nil }
+        do {
+            // Recheck identity after serializing profile files.
+            guard fm.fileExists(atPath: autoURL.path) == hadFile, fileMTime() == before else { return nil }
+            try bytes.write(to: autoURL, options: .atomic)
+            markOwnCopy(stamp)
+            return autoURL
+        } catch { return nil }
+    }
+
     static func shareURL() -> URL? {
+        lock.lock(); defer { lock.unlock() }
         if let u = writeAuto() { return u }
-        return FileManager.default.fileExists(atPath: autoURL.path) ? autoURL : nil
+        // Export today's local state without replacing an external/blocked copy.
+        guard let d = data() else { return nil }
+        let export = autoURL.deletingLastPathComponent()
+            .appendingPathComponent("Yume-export-\(UUID().uuidString).plist")
+        do { try d.write(to: export, options: .atomic); return export } catch { return nil }
     }
 
     static var lastAuto: Date? {
         (try? FileManager.default.attributesOfItem(atPath: autoURL.path))?[.modificationDate] as? Date
     }
 
-    /// Читает копию из папки приложения.
     static func readAppFolderCopy() -> (Data?, String) {
+        lock.lock(); defer { lock.unlock() }
         guard FileManager.default.fileExists(atPath: autoURL.path) else {
             return (nil, "в папке приложения нет файла Yume-backup.plist")
         }
-        guard let d = try? Data(contentsOf: autoURL), !d.isEmpty else { return (nil, "файл пустой или не читается") }
-        return (d, "")
-    }
-
-    /// Возвращает число восстановленных записей.
-    static func restore(_ data: Data) -> Int? {
-        guard let root = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              (root["app"] as? String) == "Yume",
-              let defs = root["defaults"] as? [String: Any] else { return nil }
-        var n = 0
-        for (k, v) in defs where allowed(k) {
-            UserDefaults.standard.set(v, forKey: k)
-            n += 1
+        guard let d = try? Data(contentsOf: autoURL), BackupSafetyPolicy.decode(d) != nil else {
+            return (nil, "копия повреждена или её формат не поддерживается; исходный файл сохранён")
         }
-        if let files = root["files"] as? [String: Data] { ProfileLook.restoreFiles(files) }
-        UserDefaults.standard.synchronize()
-        frozen = true
-        return n
+        return (d, "")
     }
 
     /// Что лежит в копии: для сообщения после восстановления.
@@ -3906,6 +4014,7 @@ struct SettingsView: View {
     @State private var showExporter = false
     @State private var restored = false
     @State private var showRestartAlert = false
+    @State private var confirmBackupRestore = false
     @State private var showFolderImporter = false
     @State private var backupInfo = ""
     @State private var confirmSignOut = false
@@ -3920,12 +4029,12 @@ struct SettingsView: View {
         }
         let sum = BackupManager.summary(d)
         if let n = BackupManager.restore(d) {
-            backupInfo = "Восстановлено записей: \(n). \(sum)"
+            backupInfo = "Копия подготовлена (\(n) записей). Применится при следующем запуске. \(sum)"
             restored = true
             showRestartAlert = true
             Haptics.success()
         } else {
-            backupInfo = "Это не файл копии Yume (или он повреждён)."
+            backupInfo = "Не удалось подготовить копию. Действующие данные сохранены. Проверьте формат, свободное место и незавершённое восстановление."
         }
     }
 
@@ -4464,7 +4573,7 @@ struct SettingsView: View {
     /// Внутри только действия, пояснение — подписью под карточкой
     private var backupBlock: some View {
         section("Резервная копия", tint: SettingsTint.backup,
-                footer: "Прогресс, избранное, история и настройки. Файл сам обновляется при каждом сворачивании. Перед удалением приложения скопируй его, а после установки положи в ту же папку — всё подхватится само.") {
+                footer: "Прогресс, избранное, история и настройки. Скачанные главы и видео профиля не входят в копию. Перед удалением приложения экспортируй её. Восстановление существующих данных требует подтверждения и перезапуска.") {
             HStack(spacing: 12) {
                 iconBadge("folder.fill")
                 rowText("Файл копии",
@@ -4474,9 +4583,7 @@ struct SettingsView: View {
             .padding(.vertical, 9)
             rowDivider
             actionRow("arrow.down.doc.fill", "Загрузить копию", "из папки приложения") {
-                let r = BackupManager.readAppFolderCopy()
-                BackupManager.acceptExternal()
-                finishRestore(r.0, r.1)
+                confirmBackupRestore = true
             }
             rowDivider
             actionRow("square.and.arrow.up.fill", "Отправить копию", "в Telegram, Файлы и т. п.") {
@@ -4486,6 +4593,15 @@ struct SettingsView: View {
             if restored {
                 rowDivider
                 actionRow("power", "Закрыть приложение", "чтобы применить копию") { exit(0) }
+            }
+            if BackupManager.restoreNeedsAttention {
+                rowDivider
+                textRow("Не удалось применить отложенную копию. Исходные данные и файл копии сохранены.")
+                actionRow("xmark.circle", "Отменить отложенное восстановление", "не удалять исходный файл") {
+                    BackupManager.cancelPendingRestore()
+                    backupInfo = "Восстановление отменено. Файл сохранён."
+                    restored = false
+                }
             }
             if !backupInfo.isEmpty {
                 rowDivider
@@ -4593,7 +4709,16 @@ struct SettingsView: View {
                 Button("Выйти", role: .destructive) { auth.signOut() }
                 Button("Отмена", role: .cancel) {}
             }
-            .alert("Данные восстановлены", isPresented: $showRestartAlert) {
+            .confirmationDialog("Применить резервную копию?", isPresented: $confirmBackupRestore, titleVisibility: .visible) {
+                Button("Подготовить восстановление", role: .destructive) {
+                    let r = BackupManager.readAppFolderCopy()
+                    finishRestore(r.0, r.1)
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Копия заменит соответствующие записи при следующем запуске. Перед изменениями текущие данные сохранятся отдельным файлом.")
+            }
+            .alert("Копия подготовлена", isPresented: $showRestartAlert) {
                 Button("Закрыть приложение") { UserDefaults.standard.synchronize(); exit(0) }
             } message: {
                 Text("Чтобы всё подхватилось, приложение закроется. Открой Yume снова.")
@@ -5832,7 +5957,6 @@ struct RootView: View {
     private func applyFound() {
         let r = BackupManager.readAppFolderCopy()
         if let d = r.0, BackupManager.restore(d) != nil {
-            BackupManager.acceptExternal()
             Haptics.success()
             showDone = true
         }
@@ -5912,7 +6036,7 @@ struct RootView: View {
             if phase != .active { ProgressStore.shared.flush(); ReadPosStore.shared.flush(); ActivityStore.shared.flush(); WidgetBridge.shared.refresh() }
             if phase == .background { BackupManager.writeAuto() }
             if phase == .active { WidgetBridge.shared.refresh(); Task { await FavUpdater.refreshIfDue() } }
-            if phase == .active, let d = BackupManager.externalCopyDate() {
+            if phase == .active, !BackupManager.hasPendingRestore, let d = BackupManager.externalCopyDate() {
                 foundText = ruDate(d)
                 showFound = true
             }
@@ -5928,6 +6052,10 @@ struct RootView: View {
         .sheet(item: $widgetDestination) { WidgetDestinationView(destination: $0) }
         .task {
             WidgetBridge.shared.refresh()
+            if !BackupManager.hasPendingRestore, let d = BackupManager.externalCopyDate() {
+                foundText = ruDate(d)
+                showFound = true
+            }
             // Копия при запуске пишется в фоне: сборка и запись всего хранилища не задерживают первый экран.
             Task.detached(priority: .utility) { BackupManager.writeAuto() }
             newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
@@ -10381,8 +10509,8 @@ final class ProfileLook: ObservableObject {
     nonisolated static func backupFiles() -> [String: Data] {
         var out: [String: Data] = [:]
         for key in ["profile.header", "profile.avatar"] {
-            guard let m = read(key), !m.isVideo,
-                  let d = try? Data(contentsOf: url(m)), d.count < 12_000_000 else { continue }
+            guard let m = read(key), !m.isVideo, BackupSafetyPolicy.safeLeaf(m.file),
+                  let d = try? Data(contentsOf: url(m)), !d.isEmpty, d.count < 12_000_000 else { continue }
             out[m.file] = d
         }
         return out
@@ -12403,6 +12531,8 @@ final class OfflineStore: ObservableObject {
     static let manga = OfflineStore(folder: "OfflineManga")
     static var current: OfflineStore { LibSite.current.isManga ? manga : shared }
     @Published private(set) var entries: [Int: OfflineEntry] = [:]
+    @Published private(set) var storageIssue: String?
+    @Published private(set) var writeBlocked = false
     nonisolated let root: URL
 
     init(folder: String = "Offline") {
@@ -12413,8 +12543,12 @@ final class OfflineStore: ObservableObject {
         rv.isExcludedFromBackup = true
         try? dir.setResourceValues(rv)
         root = dir
-        if let d = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")),
-           let v = try? JSONDecoder().decode([Int: OfflineEntry].self, from: d) { entries = v }
+        let loaded = OfflineManifestPolicy.load(root: dir, empty: [Int: OfflineEntry]())
+        entries = loaded.value
+        writeBlocked = loaded.blocked
+        if loaded.blocked {
+            storageIssue = "Индекс загрузок повреждён или недоступен. Исходные файлы сохранены; запись заблокирована."
+        }
     }
 
     nonisolated func folder(_ novel: Int) -> URL { root.appendingPathComponent(String(novel), isDirectory: true) }
@@ -12429,9 +12563,24 @@ final class OfflineStore: ObservableObject {
         return folder(novel).appendingPathComponent("\(chapter)_\(String(h, radix: 36)).img")
     }
 
-    private func persist() {
-        if let d = try? JSONEncoder().encode(entries) {
-            try? d.write(to: root.appendingPathComponent("manifest.json"), options: .atomic)
+    func ensureWritable() throws {
+        if writeBlocked {
+            throw NSError(domain: "offline", code: 5, userInfo: [
+                NSLocalizedDescriptionKey: storageIssue ?? "Индекс загрузок недоступен"
+            ])
+        }
+    }
+
+    private func persist(_ proposed: [Int: OfflineEntry]) throws {
+        try ensureWritable()
+        do {
+            try OfflineManifestPolicy.commit(proposed, root: root)
+            entries = proposed
+            storageIssue = nil
+        } catch {
+            writeBlocked = true
+            storageIssue = "Не удалось записать индекс загрузок. Исходные файлы сохранены; запись заблокирована."
+            throw error
         }
     }
 
@@ -12476,11 +12625,13 @@ final class OfflineStore: ObservableObject {
         e.novel = novel
         e.chapters = OfflineChapterPolicy.mergeMetadata(incoming: chapters.map(\.saved), previous: e.chapters,
                                                         downloaded: Set(e.files.keys), id: { $0.id })
-        entries[novel.id] = e
-        persist()
+        var proposed = entries
+        proposed[novel.id] = e
+        do { try persist(proposed) } catch { /* storageIssue remains visible */ }
     }
 
     func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int) throws {
+        try ensureWritable()
         try FileManager.default.createDirectory(at: folder(novel.id), withIntermediateDirectories: true)
         try raw.write(to: chapterFile(novel.id, chapter.id), options: .atomic)
         var e = entries[novel.id] ?? OfflineEntry(novel: novel, chapters: [], files: [:], updated: Date())
@@ -12493,53 +12644,63 @@ final class OfflineStore: ObservableObject {
         e.updated = Date()
         var updatedEntries = entries
         updatedEntries[novel.id] = e
-        let manifest = try JSONEncoder().encode(updatedEntries)
-        try manifest.write(to: root.appendingPathComponent("manifest.json"), options: .atomic)
-        entries = updatedEntries
+        try persist(updatedEntries)
     }
 
-    func remove(novel: Int, chapter: Int) {
-        guard var e = entries[novel] else { return }
-        try? FileManager.default.removeItem(at: chapterFile(novel, chapter))
-        let prefix = "\(chapter)_"
-        if let names = try? FileManager.default.contentsOfDirectory(atPath: folder(novel).path) {
-            for n in names where n.hasPrefix(prefix) {
-                try? FileManager.default.removeItem(at: folder(novel).appendingPathComponent(n))
-            }
-        }
+    /// Commit the new index before removing media. If the manifest write
+    /// fails, not a single chapter file is deleted. Leftover files from an
+    /// interrupted cleanup are preserved; never sweep them automatically.
+    @discardableResult
+    func remove(novel: Int, chapter: Int) -> Bool {
+        guard var e = entries[novel], e.files[chapter] != nil else { return false }
+        if e.files.count == 1 { return remove(novel: novel) }
         e.files[chapter] = nil
-        if e.files.isEmpty {
-            remove(novel: novel)
-        } else {
-            entries[novel] = e
-            persist()
+        var proposed = entries
+        proposed[novel] = e
+        do {
+            try persist(proposed)
+            let fm = FileManager.default
+            let raw = chapterFile(novel, chapter)
+            if fm.fileExists(atPath: raw.path) { try fm.removeItem(at: raw) }
+            let prefix = "\(chapter)_"
+            for name in try fm.contentsOfDirectory(atPath: folder(novel).path) where name.hasPrefix(prefix) {
+                try fm.removeItem(at: folder(novel).appendingPathComponent(name))
+            }
+            return true
+        } catch {
+            storageIssue = "Не удалось завершить удаление главы: \(error.localizedDescription). Оставшиеся файлы не удалены."
+            return false
         }
     }
 
-    /// Explicit title deletion reports disk/manifest failures rather than silently
-    /// pretending that space was freed. No history or server data is touched.
     func deleteSavedTitle(_ id: Int) throws {
+        var proposed = entries
+        proposed[id] = nil
+        try persist(proposed)
         let directory = folder(id)
-        if FileManager.default.fileExists(atPath: directory.path) {
-            try FileManager.default.removeItem(at: directory)
+        do {
+            if FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.removeItem(at: directory)
+            }
+        } catch {
+            storageIssue = "Индекс обновлён, но не удалось удалить все файлы тайтла."
+            throw error
         }
-        var updated = entries
-        updated[id] = nil
-        let manifest = try JSONEncoder().encode(updated)
-        try manifest.write(to: root.appendingPathComponent("manifest.json"), options: .atomic)
-        entries = updated
     }
 
-    func remove(novel: Int) {
-        try? FileManager.default.removeItem(at: folder(novel))
-        entries[novel] = nil
-        persist()
+    @discardableResult
+    func remove(novel: Int) -> Bool {
+        do { try deleteSavedTitle(novel); return true }
+        catch {
+            if storageIssue == nil { storageIssue = error.localizedDescription }
+            return false
+        }
     }
 
     func removeAll() {
-        for id in Array(entries.keys) { try? FileManager.default.removeItem(at: folder(id)) }
-        entries = [:]
-        persist()
+        for id in Array(entries.keys) {
+            if !remove(novel: id) { break }
+        }
     }
 
     /// Глава с телефона: картинки подменяются локальными файлами.
@@ -12639,7 +12800,7 @@ final class DownloadManager: ObservableObject {
             do {
                 jobs = try JSONDecoder().decode([Job].self, from: data)
                 for i in jobs.indices { jobs[i].state = jobs[i].state.restored }
-                jobs.removeAll { $0.store.isDownloaded($0.novel.id, $0.chapter.id) && !$0.repair }
+                jobs.removeAll { !$0.store.writeBlocked && $0.store.isDownloaded($0.novel.id, $0.chapter.id) && !$0.repair }
                 total = jobs.count
             } catch {
                 notice = "Не удалось восстановить очередь. Скачанные главы не затронуты."
@@ -12730,6 +12891,9 @@ final class DownloadManager: ObservableObject {
             return store.entries[key.title] != nil
         }
         guard !targets.isEmpty else { return [] }
+        guard !targets.contains(where: {
+            ($0.storage == .manga ? OfflineStore.manga : OfflineStore.shared).writeBlocked
+        }) else { return ["Индекс загрузок недоступен. Файлы и задания не изменены."] }
         deletingTitles = targets
         defer { deletingTitles = []; startIfNeeded(); syncActivity(force: true) }
         let isSelected: (DownloadKey) -> Bool = { job in targets.contains { $0.matches(job) } }
@@ -12796,6 +12960,7 @@ final class DownloadManager: ObservableObject {
         objectWillChange.send()
     }
     func observedChapters(novel: Anime, chapters: [NovelChapter], site: LibSite) {
+        guard !(site.isManga ? OfflineStore.manga : OfflineStore.shared).writeBlocked else { return }
         let key = automaticKey(novel: novel.id, site: site)
         guard let old = defaults.array(forKey: key) as? [Int], !chapters.isEmpty else { return }
         let known = Set(old)
@@ -12825,7 +12990,7 @@ final class DownloadManager: ObservableObject {
         list.sort { $0.3 < $1.3 }
         for (st, nid, cid, _) in list {
             if OfflineStore.usedBytes <= target { break }
-            st.remove(novel: nid, chapter: cid)
+            if !st.remove(novel: nid, chapter: cid) { return false }
         }
         return OfflineStore.usedBytes <= target
     }
@@ -12834,6 +12999,7 @@ final class DownloadManager: ObservableObject {
         guard site.isBook, !deletingTitles.contains(where: { $0.matches(DownloadKey(site: site.key, title: novel.id, chapter: 0)) }) else { return }
         notice = nil
         let store = site.isManga ? OfflineStore.manga : OfflineStore.shared
+        guard !store.writeBlocked else { notice = store.storageIssue; return }
         for c in targets {
             let key = DownloadKey(site: site.key, title: novel.id, chapter: c.id)
             if let i = jobs.firstIndex(where: { $0.id == key }) {
@@ -12959,6 +13125,7 @@ final class DownloadManager: ObservableObject {
     private var pageConcurrency: Int { max(1, min(6, defaults.object(forKey: "off.pageConcurrency") as? Int ?? 6)) }
 
     private func download(_ job: Job) async throws {
+        try job.store.ensureWritable()
         guard let slug = job.novel.slugUrl else { throw APIError.badURL }
         let c = job.chapter
         var raw: Data?
@@ -13054,10 +13221,13 @@ final class DownloadManager: ObservableObject {
         try store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes)
     }
 
+    nonisolated static func validImageData(_ data: Data) -> Bool {
+        guard !data.isEmpty, let image = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return CGImageSourceGetCount(image) > 0 && CGImageSourceGetStatus(image) == .statusComplete
+    }
+
     nonisolated static func validImageBytes(_ file: URL) -> Int? {
-        guard let data = try? Data(contentsOf: file), !data.isEmpty,
-              let image = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetCount(image) > 0, CGImageSourceGetStatus(image) == .statusComplete else { return nil }
+        guard let data = try? Data(contentsOf: file), validImageData(data) else { return nil }
         return data.count
     }
 
@@ -13077,8 +13247,7 @@ final class DownloadManager: ObservableObject {
                 if let (data, resp) = try? await RequestGate.engine.data(for: req, session: DownloadManager.session, background: true) {
                     if (resp as? HTTPURLResponse)?.statusCode == 429 { return 0 }
                     if let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code),
-                   !data.isEmpty,
-                   let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) > 0 {
+                   validImageData(data) {
                     guard !Task.isCancelled else { return 0 }
                     do {
                         try data.write(to: file, options: .atomic)
@@ -13104,7 +13273,7 @@ final class DownloadManager: ObservableObject {
             if let (data, resp) = try? await RequestGate.engine.data(for: req, session: DownloadManager.session, background: true) {
                 if (resp as? HTTPURLResponse)?.statusCode == 429 { return 0 }
                 if (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-               !data.isEmpty, UIImage(data: data) != nil {
+               validImageData(data) {
                 guard !Task.isCancelled else { return 0 }
                 do {
                     try data.write(to: file, options: .atomic)
@@ -13607,8 +13776,7 @@ struct NovelDetailView: View {
         }
         .confirmationDialog("Удалить загруженные главы этого тайтла?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) {
-                store.remove(novel: vm.anime.id)
-                if vm.offline { vm.chapters = [] }
+                if store.remove(novel: vm.anime.id) && vm.offline { vm.chapters = [] }
             }
         }
         .fullScreenCover(item: $reader) { r in
