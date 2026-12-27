@@ -5,6 +5,8 @@ struct PrivacyRules: Codable, Equatable {
     var sections: Set<String> = []
     var titles: [String: String] = [:]
 
+    func allowsWidgets(optedIn: Bool) -> Bool { optedIn && !enabled }
+
     func hides(_ section: String) -> Bool { enabled && sections.contains(section) }
 
     func hiddenIDs(site: String) -> Set<Int> {

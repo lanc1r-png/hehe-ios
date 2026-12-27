@@ -432,3 +432,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Design 10
 - design2/10-reader-player after #93. App.swift, ReaderChromePolicy, AnimePlayer, PlayerEpisodePicker, AnimePlaybackPolicy and policy tests. Local Python/runner checks, CI and manual checks in DESIGN_2.md. No changes to image decoding, export, storage formats or full-screen AVKit ownership.
+
+## 2026-12-27 · Design 11
+- design2/11-stabilization on #94 (d6f73cc, successful CI 52152663052), separate draft PR. App, BackupManager/DataSafetyPolicy, DownloadManager/DownloadQueuePolicy, FavoritesView/PrivacyRules/WidgetBridge, ReaderCommentSelection, ReadPosStore/ReadingPosition, PlayerEpisodePicker/WatchProgressStore. Six regression suites extended. Local Python, icon and runner checks before push. Check the push workflow for the Release IPA. Device comparison and acceptance scenarios in DESIGN_2.md. No merge or changes to stable.

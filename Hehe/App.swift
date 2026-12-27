@@ -1907,9 +1907,11 @@ struct SettingsView: View {
         Task { @MainActor in
             defer { preparingBackup = false }
             if let url = await StorageIO.run(on: StorageIO.backups, { BackupManager.shareURL() }) {
-                backupSent = Date().timeIntervalSince1970
                 shareItem = ShareItem(url: url)
-            } else { backupInfo = "Не удалось подготовить файл." }
+            } else {
+                expanded.insert(.backup)
+                backupInfo = "Не удалось подготовить файл."
+            }
         }
     }
 
@@ -2562,7 +2564,6 @@ struct SettingsView: View {
             }
         }
         .task { await readBackupStatus() }
-        .sheet(item: $shareItem) { item in ShareSheet(url: item.url) }
     }
 
     private var devBlock: some View {
@@ -2638,6 +2639,9 @@ struct SettingsView: View {
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Выйти", role: .destructive) { auth.signOut() }
                 Button("Отмена", role: .cancel) {}
+            }
+            .sheet(item: $shareItem, onDismiss: { Task { await readBackupStatus() } }) { item in
+                ShareSheet(url: item.url) { backupSent = Date().timeIntervalSince1970 }
             }
             .confirmationDialog("Применить резервную копию?", isPresented: $confirmBackupRestore, titleVisibility: .visible) {
                 Button("Подготовить восстановление", role: .destructive) {
@@ -2840,6 +2844,15 @@ struct RootView: View {
         }
     }
 
+    private func updateBadge(_ rules: PrivacyRules) {
+        let site = LibSite.current
+        let count = rules.hides("updates") ? 0 : FavoritesStore.store(for: site).items.reduce(0) { count, anime in
+            guard !rules.hidden(anime.id, site: site.key), FavMetaStore.shared.newCount(anime) > 0 else { return count }
+            return count + 1
+        }
+        if newBadge != count { newBadge = count }
+    }
+
     private func openWidget(_ url: URL) {
         guard let route = YumeWidgetRoute(url: url) else { return }
         switch route {
@@ -2861,7 +2874,7 @@ struct RootView: View {
                 resume = false
                 anime = ReleaseCalendarStore.shared.snapshots["\(key):\(id)"]?.title.anime
             }
-            guard UserDefaults.standard.bool(forKey: WidgetBridge.enabledKey), let anime else {
+            guard PrivacyStore.shared.rules.allowsWidgets(optedIn: UserDefaults.standard.bool(forKey: WidgetBridge.enabledKey)), let anime else {
                 router.tab = 0
                 router.toast = "Данные виджета больше не актуальны."
                 return
@@ -2928,10 +2941,16 @@ struct RootView: View {
         .sheet(item: $widgetDestination) { WidgetDestinationView(destination: $0) }
         .task {
             WidgetBridge.shared.refresh()
-            newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
+            updateBadge(PrivacyStore.shared.rules)
+        }
+        .onReceive(PrivacyStore.shared.$rules.removeDuplicates()) { rules in
+            updateBadge(rules)
+        }
+        .onReceive(FavoritesStore.current.membership.removeDuplicates().receive(on: RunLoop.main)) { _ in
+            updateBadge(PrivacyStore.shared.rules)
         }
         .onReceive(FavMetaStore.shared.$items.debounce(for: .seconds(1), scheduler: RunLoop.main)) { _ in
-            newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
+            updateBadge(PrivacyStore.shared.rules)
         }
         .overlay(alignment: .top) {
             if let t = router.toast {
@@ -3527,6 +3546,13 @@ final class CommentsViewModel: ObservableObject {
     private var page = 1
     private var finished = false
     private var generation = ReaderCommentGeneration()
+    private var pageWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+
+    private func finishPage(_ pp: Int) {
+        loadingPages.remove(pp)
+        let waiting = pageWaiters.removeValue(forKey: pp) ?? []
+        for waiter in waiting { waiter.resume() }
+    }
 
     init(animeID: Int, slug: String, postType: String? = nil, alternatives: [String] = []) {
         self.animeID = animeID
@@ -3561,18 +3587,26 @@ final class CommentsViewModel: ObservableObject {
 
     func pageCountLabel(_ pp: Int) -> String? {
         guard pageIDs[pp] != nil else { return nil }
-        let count = items.filter { onPostPage($0, pp) }.count
+        let count = items.lazy.filter { self.onPostPage($0, pp) }.count
         return "\(count)" + (nextBatch[pp] == nil ? "" : "+")
     }
 
     /// Commit each response before requesting another batch. Never discard an earlier success on retry.
     func loadPostPage(_ pp: Int, more: Bool = false) async {
-        guard !loadingPages.contains(pp), pageIDs[pp] == nil || (more && nextBatch[pp] != nil) else { return }
         let ticket = generation.ticket
         let pg = nextBatch[pp] ?? 1
+        // A disappearing preview can cancel the request that the sheet needs.
+        // Wait for that owner and retry only if it left this batch unresolved.
+        while loadingPages.contains(pp) {
+            await withCheckedContinuation { waiter in pageWaiters[pp, default: []].append(waiter) }
+            guard !Task.isCancelled, generation.matches(ticket),
+                  ReaderCommentBatch.canTakeOver(requested: pg, next: nextBatch[pp],
+                                                 loaded: pageIDs[pp] != nil, failed: pageErrors.contains(pp)) else { return }
+        }
+        guard !Task.isCancelled, pageIDs[pp] == nil || (more && nextBatch[pp] != nil) else { return }
         loadingPages.insert(pp)
         pageErrors.remove(pp)
-        defer { if generation.matches(ticket) { loadingPages.remove(pp) } }
+        defer { if generation.matches(ticket) { finishPage(pp) } }
         do {
             let (list, hasNext) = try await fetch(page: pg, postPage: pp)
             guard generation.matches(ticket), !Task.isCancelled else { return }
@@ -3682,7 +3716,7 @@ final class CommentsViewModel: ObservableObject {
         repliesLoaded = [:]
         loadingReplies = []
         pageIDs = [:]
-        loadingPages = []
+        for pp in Array(loadingPages) { finishPage(pp) }
         nextBatch = [:]
         pageErrors = []
         page = 1
@@ -6842,10 +6876,7 @@ struct Novel: Codable, Identifiable, Hashable {
 
 extension Anime {
     /// Ключ в хранилище прочитанного: у манги и ранобэ id тайтлов могут совпасть.
-    var readKey: Int {
-        let site = LibSite.current
-        return site.isHentai ? -(id + 500_000_000) : (site.isManga ? -id : id)
-    }
+    var readKey: Int { DownloadQueuePolicy.readKey(title: id, site: LibSite.current.key) }
 }
 
 struct NovelChapter: Identifiable, Hashable, Codable {
@@ -8224,7 +8255,7 @@ struct MangaCommentButton: View {
         .accessibilityLabel("Комментарии к странице \(page)")
         .accessibilityValue(vm.pageCountLabel(page) ?? "Количество неизвестно")
         .task(id: page) {
-            guard preload else { return }
+            guard preload, vm.pageIDs[page] == nil else { return }
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
             await vm.loadPostPage(page)
@@ -11686,7 +11717,7 @@ struct NovelReaderView: View {
             .allowsHitTesting(false)
         }
         .sheet(isPresented: $listPresented) {
-            MangaChapterPicker(chapters: chapters, current: index, readKey: novel.readKey) { target in
+            MangaChapterPicker(chapters: chapters, current: index, readKey: novel.id) { target in
                 changeChapter(target)
             }
         }
@@ -11756,7 +11787,7 @@ struct NovelReaderView: View {
 
     private func scheduleHistory(_ ch: NovelChapter) {
         historyTask?.cancel()
-        HistoryStore.current.recordChapter(anime: novel, chapterID: ch.id, title: ch.title)
+        HistoryStore.novels.recordChapter(anime: novel, chapterID: ch.id, title: ch.title)
     }
 
     private func load() async {

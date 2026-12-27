@@ -14,6 +14,7 @@ final class ProgressStore: ObservableObject {
     private(set) var items: [String: WatchProgress] = [:]
     private let key = "progress.v1"
 
+    private var publishedPosition: [Int: Double] = [:]
     private let defaults: UserDefaults
     private var revision: UInt64 = 0
     private var encoding: Task<Void, Never>?
@@ -44,6 +45,7 @@ final class ProgressStore: ObservableObject {
         lastSave = .distantPast
         objectWillChange.send()
         items = [:]
+        publishedPosition.removeAll()
         defaults.removeObject(forKey: key)
     }
 
@@ -65,8 +67,12 @@ final class ProgressStore: ObservableObject {
         guard old?.position != position || old?.duration != knownDuration else { return }
         let new = WatchProgress(position: position, duration: knownDuration, updated: Date())
         // перерисовываем экраны только при заметных изменениях, а не каждые 5 секунд
-        if old == nil || old?.finished != new.finished || abs((old?.position ?? 0) - position) >= 30 {
+        let baseline = publishedPosition[id] ?? old?.position ?? 0
+        if old == nil || old?.finished != new.finished || abs(baseline - position) >= 30 {
+            publishedPosition[id] = position
             objectWillChange.send()
+        } else if publishedPosition[id] == nil {
+            publishedPosition[id] = baseline
         }
         items[String(id)] = new
         if new.finished && !(old?.finished ?? false) { ActivityStore.shared.addEpisode() }

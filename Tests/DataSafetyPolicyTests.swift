@@ -5,6 +5,9 @@ struct DataSafetyPolicyTests {
     struct Fixture: Codable, Equatable { let chapters: [Int] }
     struct InjectedFailure: Error {}
     static func main() throws {
+        precondition(BackupSafetyPolicy.exportSucceeded(completed: true, failed: false))
+        precondition(!BackupSafetyPolicy.exportSucceeded(completed: false, failed: false))
+        precondition(!BackupSafetyPolicy.exportSucceeded(completed: true, failed: true))
         func encoded(_ dict: [String: Any]) throws -> Data {
             try PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
         }

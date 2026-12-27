@@ -16,7 +16,7 @@ final class WidgetBridge: ObservableObject {
     func refresh(force: Bool = false) {
         snapshotReady = false
         hasWidgetContent = false
-        let enabled = UserDefaults.standard.bool(forKey: Self.enabledKey) && !PrivacyStore.shared.rules.enabled
+        let enabled = PrivacyStore.shared.rules.allowsWidgets(optedIn: UserDefaults.standard.bool(forKey: Self.enabledKey))
         let showLockTitles = UserDefaults.standard.bool(forKey: Self.lockKey)
         guard let url = YumeWidgetStorage.fileURL else {
             warning = enabled
@@ -57,10 +57,6 @@ final class WidgetBridge: ObservableObject {
                 let hidingTitles = prior.snapshot?.showLockTitles == true && !snapshot.showLockTitles
                 reload(force: force || hidingTitles)
             } else if force { reload(force: true) }
-            guard YumeWidgetStorage.readState() == .ready(snapshot) else {
-                warning = "Снимок не удалось прочитать из общего контейнера."
-                return
-            }
             snapshotReady = true
             let now = Date()
             hasWidgetContent = !snapshot.titles(.reading).isEmpty || !snapshot.titles(.watching).isEmpty ||

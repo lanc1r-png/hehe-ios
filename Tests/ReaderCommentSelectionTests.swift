@@ -1,6 +1,11 @@
 @main
 struct ReaderCommentSelectionTests {
     static func main() {
+        precondition(ReaderCommentBatch.canTakeOver(requested: 1, next: nil, loaded: false, failed: false))
+        precondition(!ReaderCommentBatch.canTakeOver(requested: 1, next: nil, loaded: true, failed: false))
+        precondition(!ReaderCommentBatch.canTakeOver(requested: 1, next: nil, loaded: false, failed: true))
+        precondition(ReaderCommentBatch.canTakeOver(requested: 3, next: 3, loaded: true, failed: false))
+        precondition(!ReaderCommentBatch.canTakeOver(requested: 3, next: 4, loaded: true, failed: false))
         precondition(ReaderCommentBatch.next(page: 1, added: 2, hasNext: true) == 2)
         precondition(ReaderCommentBatch.next(page: 2, added: 1, hasNext: nil) == 3)
         precondition(ReaderCommentBatch.next(page: 3, added: 0, hasNext: true) == nil)

@@ -23,6 +23,8 @@ final class ReadPosStore {
     private var changedDuringEncode = false
 
     func set(_ k: Int, _ pos: ReadPos) {
+        // The reader can report the same position on inactive, background and dismissal.
+        guard items[String(k)] != pos else { return }
         dirty = true
         changedDuringEncode = true
         items[String(k)] = pos

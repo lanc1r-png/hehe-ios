@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct PlayerEpisodePicker: View {
+    @ObservedObject private var progressStore = ProgressStore.shared
     let episodes: [EpisodeShort]
     let currentID: Int
     let choose: (EpisodeShort) -> Void
@@ -11,14 +12,14 @@ struct PlayerEpisodePicker: View {
     private var results: [EpisodeShort] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return episodes.filter { episode in
-            if unfinished && ProgressStore.shared.get(episode.id)?.finished == true { return false }
+            if unfinished && progressStore.get(episode.id)?.finished == true { return false }
             return AnimePlaybackPolicy.matches(term, number: episode.number, title: episode.title)
         }
     }
 
     private func row(_ episode: EpisodeShort) -> some View {
         let selected = episode.id == currentID
-        let progress = ProgressStore.shared.get(episode.id)
+        let progress = progressStore.get(episode.id)
         return Button {
             if !selected { choose(episode) }
             dismiss()
