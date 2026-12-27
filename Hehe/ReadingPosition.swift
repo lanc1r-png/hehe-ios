@@ -1,5 +1,14 @@
 import Foundation
 
+/// Source position, independent of how a chapter is laid out.
+enum NovelReadingAnchor: Codable, Equatable {
+    case start
+    case textOffset(Int)     // UTF-16 offset in the existing chapter text stream
+    case block(Int)          // source block, useful in scroll mode
+    case illustration(Int)   // source image block ID, not a rendered page index
+    case end
+}
+
 /// Где остановился читатель: глава и место внутри неё (страница манги или смещение в тексте ранобэ).
 struct ReadPos: Codable {
     var c: Int      // id главы
@@ -10,6 +19,7 @@ struct ReadPos: Codable {
     var n: Int? = nil   // манга: всего страниц в главе
     var mangaFraction: Double? = nil // положение внутри исходной страницы ленты
     var mangaSourcePage: Int? = nil // номер страницы источника (post_page)
+    var novelAnchor: NovelReadingAnchor? = nil // stable, optional for old saves and manga
 }
 
 /// Position relative to a source image, independent of screen width.
