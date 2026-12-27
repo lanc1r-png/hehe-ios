@@ -38,7 +38,6 @@ final class CatalogViewModel: ObservableObject {
     private var page = 1
     private var hasNext = true
     private var generation = 0
-    private(set) var loadedQuery = ""
     private var displayedFilter: CatalogFilter?
     /// id недавно добавленных тайтлов: нужны только для пометок в списке «Последние обновления»
     @Published private(set) var newIDs: Set<Int> = []
@@ -89,12 +88,16 @@ final class CatalogViewModel: ObservableObject {
         newIDsLoaded = true
     }
 
+    func loadIfNeeded() async {
+        guard !Task.isCancelled, displayedFilter != filter || items.isEmpty else { return }
+        await reload()
+    }
+
     func reload() async {
         covers.cancel()
         generation += 1
-        loadedQuery = filter.query
         page = 1; hasNext = true; error = nil
-        if displayedFilter != filter { items = [] }
+        if displayedFilter != filter { displayedFilter = nil; items = [] }
         isLoading = false
         await loadMore()
     }
@@ -114,16 +117,15 @@ final class CatalogViewModel: ObservableObject {
                 let x = try await AnimelibAPI.shared.catalog(filter: requestedFilter, page: page, site: site)
                 r = (x.items, x.hasNext, page + 1)
             }
-            guard gen == generation, !Task.isCancelled else { return }
+            guard gen == generation, requestedFilter == filter, !Task.isCancelled else { return }
             if page == 1 { items = []; displayedFilter = requestedFilter }
-            let known = Set(items.map(\.id))
-            let fresh = r.items.filter { !known.contains($0.id) }
+            let fresh = CatalogFilterPolicy.uniquePage(r.items, existing: Set(items.map(\.id)), id: \.id)
             items += fresh
             covers.start(fresh.compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 520, site: site)
             hasNext = r.hasNext
             page = r.next
         } catch {
-            guard gen == generation, !Task.isCancelled else { return }
+            guard gen == generation, requestedFilter == filter, !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
     }
@@ -347,10 +349,8 @@ struct FilterSheet: View {
         draft.yearFrom = CatalogFilterPolicy.parseInput(fromYear)
         draft.yearTo = CatalogFilterPolicy.parseInput(toYear)
         draft.query = draft.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        vm.filter = draft
-        vm.persistFilters()
+        if vm.filter != draft { vm.filter = draft }
         dismiss()
-        Task { await vm.reload() }
     }
 
     var body: some View {
@@ -412,7 +412,7 @@ struct FilterSheet: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Button(action: apply) {
-                    Text("Показать результаты")
+                    Text("Показать результаты").foregroundStyle(Theme.onAccent)
                         .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 48)
                 }
@@ -526,6 +526,9 @@ struct CatalogView: View {
         }
         var out: [ActiveItem] = []
         let f = vm.filter, o = vm.options
+        if !f.query.isEmpty {
+            out.append(.init(id: "query", title: "«\(f.query)»") { vm.filter.query = "" })
+        }
         for id in f.types.sorted() { out.append(.init(id: "t\(id)", title: name(o.types, id, "Тип")) { vm.filter.types.remove(id) }) }
         for id in f.statuses.sorted() { out.append(.init(id: "s\(id)", title: name(o.statuses, id, "Статус")) { vm.filter.statuses.remove(id) }) }
         for id in f.genres.sorted() { out.append(.init(id: "g\(id)", title: name(o.genres, id, "Жанр")) { vm.filter.genres.remove(id) }) }
@@ -534,90 +537,102 @@ struct CatalogView: View {
         return out
     }
 
-    /// Строка под поиском: текущая сортировка (меню) и выбранные фильтры
-    private var activeRow: some View {
+    private var sortMenu: some View {
         let book = LibSite.current.isBook
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Menu {
-                    ForEach(CatalogFilter.SortOption.allCases) { so in
-                        Button {
-                            vm.filter.sortBy = so
-                            Task { await vm.reload() }
-                        } label: {
-                            if so == vm.filter.sortBy { Label(so.label(book), systemImage: "checkmark") } else { Text(so.label(book)) }
-                        }
-                    }
+        return Menu {
+            ForEach(CatalogFilter.SortOption.allCases) { option in
+                Button {
+                    if vm.filter.sortBy != option { vm.filter.sortBy = option }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.up.arrow.down").font(.caption.weight(.bold))
-                        Text(vm.filter.sortBy.label(book))
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(Theme.chip, in: Capsule())
+                    if option == vm.filter.sortBy {
+                        Label(option.label(book), systemImage: "checkmark")
+                    } else { Text(option.label(book)) }
                 }
-                ForEach(activeItems) { it in
+            }
+        } label: {
+            Label(vm.filter.sortBy.label(book), systemImage: "arrow.up.arrow.down")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: YumeDesign.control, minHeight: YumeDesign.control)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Сортировка")
+        .accessibilityValue(vm.filter.sortBy.label(book))
+    }
+
+    private func activeRow(_ items: [ActiveItem]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button("Сбросить") {
+                    Haptics.select()
+                    vm.resetFilters()
+                    vm.filter.query = ""
+                }
+                .font(.subheadline.weight(.medium))
+                .frame(minHeight: YumeDesign.control)
+                .accessibilityLabel("Сбросить поиск и фильтры, сохранив сортировку")
+                ForEach(items) { item in
                     Button {
                         Haptics.select()
-                        it.remove()
-                        Task { await vm.reload() }
+                        item.remove()
                     } label: {
                         HStack(spacing: 5) {
-                            Text(it.title).lineLimit(1)
+                            Text(item.title).lineLimit(1).frame(maxWidth: 240)
                             Image(systemName: "xmark").font(.caption2.weight(.bold))
                         }
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.onAccent)
                         .padding(.horizontal, 12).padding(.vertical, 7)
                         .background(Theme.accent, in: Capsule())
+                        .frame(minHeight: YumeDesign.control)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.pressable)
-                }
-                if !activeItems.isEmpty {
-                    Button("Сбросить") {
-                        Haptics.select()
-                        vm.resetFilters()
-                        Task { await vm.reload() }
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Theme.accent)
+                    .accessibilityLabel("Убрать фильтр: " + item.title)
                 }
             }
         }
-        .task { if vm.filter.activeCount > 0 { await vm.loadOptionsIfNeeded() } }
+        .task(id: vm.filter.activeCount) { if vm.filter.activeCount > 0 { await vm.loadOptionsIfNeeded() } }
+    }
+
+    private var catalogHeader: some View {
+        let items = activeItems
+        let title = Text(LibSite.current.title).font(.title.bold()).accessibilityAddTraits(.isHeader)
+        return VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    HStack(spacing: 8) {
+                        title.fixedSize()
+                        Spacer(minLength: 0)
+                        sortMenu.fixedSize()
+                        randomButton
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    title
+                    HStack(spacing: 8) {
+                        sortMenu
+                        Spacer(minLength: 0)
+                        randomButton
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                UniversalSearchLauncher(compact: true) { router.openUniversalSearch() }
+                filterButton
+            }
+            if !items.isEmpty { activeRow(items) }
+        }
+        .padding(.horizontal, YumeDesign.gutter)
+        .padding(.top, YumeDesign.tabTopGap)
+        .padding(.bottom, 8)
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
-                    HStack {
-                        Text(LibSite.current.title)
-                            .font(.largeTitle.bold())
-                        Spacer()
-                        randomButton
-                    }
-                    UniversalSearchLauncher { router.openUniversalSearch() }
-                    if !vm.filter.query.isEmpty {
-                        Button {
-                            vm.filter.query = ""
-                            Task { await vm.reload() }
-                        } label: {
-                            Label(vm.filter.query, systemImage: "xmark.circle")
-                                .lineLimit(1)
-                        }.buttonStyle(.bordered)
-                    }
-                    HStack(spacing: 10) {
-                        activeRow
-                        filterButton
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, YumeDesign.tabTopGap)
-                .padding(.bottom, 10)
-
+                catalogHeader
                 if let e = vm.error, vm.items.isEmpty {
                     VStack(spacing: 12) {
                         Text(e).multilineTextAlignment(.center).foregroundStyle(.secondary)
@@ -625,9 +640,13 @@ struct CatalogView: View {
                     }
                     .padding(.top, 60).padding(.horizontal)
                 } else if vm.items.isEmpty && !vm.isLoading {
-                    Text("Ничего не найдено")
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 80)
+                    VStack(spacing: 8) {
+                        Text("Ничего не найдено").foregroundStyle(.secondary)
+                        if !activeItems.isEmpty {
+                            Button("Изменить фильтры") { showFilters = true }
+                                .frame(minHeight: YumeDesign.control)
+                        }
+                    }.padding(.top, 32)
                 }
                 LazyVGrid(columns: columns, spacing: 18) {
                     ForEach(vm.items) { anime in
@@ -661,28 +680,23 @@ struct CatalogView: View {
             .navigationDestination(isPresented: $showRandom) { randomDestination }
             .sheet(isPresented: $showFilters) { FilterSheet(vm: vm) }
             .onChange(of: vm.filter) { _ in vm.persistFilters() }
-            .task { if vm.items.isEmpty { await vm.reload() } }
             .task(id: vm.marksLoadID) { await vm.loadNewIDs() }
             .onDisappear { vm.covers.cancel() }
             .task { await SiteListSync.syncIfDue() }
 
-            .task(id: vm.filter.query) {
-                // живой поиск: ждём, пока вы закончите печатать
-                guard vm.filter.query != vm.loadedQuery else { return }
-                try? await Task.sleep(nanoseconds: 450_000_000)
-                if Task.isCancelled || vm.filter.query == vm.loadedQuery { return }
-                await vm.reload()
-            }
-            .onAppear {
-                var changed = false
-                if let q = router.pendingQuery { vm.filter.query = q; router.pendingQuery = nil; changed = true }
-                if let so = router.pendingSort { vm.filter.sortBy = so; router.pendingSort = nil; changed = true }
-                if let g = router.pendingGenres, let t = router.pendingTags {
-                    vm.resetFilters()
-                    vm.filter.genres = g; vm.filter.tags = t
-                    router.pendingGenres = nil; router.pendingTags = nil; changed = true
+            // The sheet edits a draft. Only the committed filter starts a request.
+            .task(id: vm.filter) {
+                let initial = vm.filter
+                var next = initial
+                if let query = router.pendingQuery { next.query = query; router.pendingQuery = nil }
+                if let sort = router.pendingSort { next.sortBy = sort; router.pendingSort = nil }
+                if let genres = router.pendingGenres, let tags = router.pendingTags {
+                    next.types = []; next.statuses = []; next.yearFrom = nil; next.yearTo = nil
+                    next.genres = genres; next.tags = tags
+                    router.pendingGenres = nil; router.pendingTags = nil
                 }
-                if changed { Task { await vm.reload() } }
+                if next != initial { vm.filter = next; return }
+                await vm.loadIfNeeded()
             }
         }
     }

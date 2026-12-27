@@ -3,6 +3,9 @@ import Foundation
 @main
 struct CatalogFilterPolicyTests {
     static func main() {
+        let deduped = CatalogFilterPolicy.uniquePage([4, 3, 3, 2, 1, 4], existing: [1, 2], id: { $0 })
+        precondition(deduped == [4, 3])
+        precondition(CatalogFilterPolicy.uniquePage([1, 1], existing: [1], id: { $0 }).isEmpty)
         precondition(CatalogFilterPolicy.validInput(from: "", to: ""))
         precondition(CatalogFilterPolicy.validInput(from: "2020", to: "2020"))
         precondition(CatalogFilterPolicy.validInput(from: " 2020 ", to: ""))
