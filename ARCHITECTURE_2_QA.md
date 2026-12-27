@@ -20,3 +20,10 @@ Use the same physical iPhone 17, OS, signing identity, power mode, brightness, n
 | 10 player transitions | first frame, stalls, PiP, AirPlay, remaining sessions | pending | pending |
 
 ChapterLoad alone does not measure first visible content. Compare original download and export hashes, decoded dimensions and identical crops at fit, 2× and maximum zoom. Check RTL, reading anchor, theme, native tabs and accessibility. Upgrade in place and verify account, history, favorites, notes, settings, backups, queue and offline files. Block on any quality or data regression.
+
+## 01 · Account-scoped remote profile
+
+- Tests/ProfileScopeTests.swift exercises site, owner, target, cancellation, logout and A → B → A. Stable disk keys contain no bearer or generation. Friend folders stay in the model only.
+- On device, sign in as A, load own folders, inspect friend B, then reopen A offline. Repeat with manga/anime, log out and log back in with another account. Check folder counts, friend list and genres separately. Temporarily delay requests and change folder twice. Only the final selection may publish results or clear its loading flag.
+- Legacy profile.folders.*, friends.cache.v1, friends.endpoint and userstats.genres.* lack an owner. Leave untouched and never attribute them to the next user. A first online refresh is required to populate scoped caches. Manual local friends, personalization and local library are unchanged.
+- Verify that exports do not add remoteProfile.v2 keys. Verify backup restore, login sheet, own profile and a friend's pagination after an in-place update.

@@ -87,3 +87,6 @@ swiftc Hehe/ReadingPosition.swift Hehe/NovelAnchorPolicy.swift Tests/NovelAnchor
 
 swiftc Hehe/ReaderWorkPool.swift Tests/ReaderThumbnailPolicyTests.swift -o "$temp/reader-thumbnail-tests"
 "$temp/reader-thumbnail-tests"
+
+swiftc Hehe/SessionContextPolicy.swift Hehe/ProfileScope.swift Tests/ProfileScopeTests.swift -o "$temp/profile-scope-tests"
+"$temp/profile-scope-tests"
