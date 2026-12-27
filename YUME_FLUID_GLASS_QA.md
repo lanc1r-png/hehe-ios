@@ -1,3 +1,7 @@
+# Archived experiment — superseded on 2026-12-27
+
+Owner rejected this custom tab bar. Stabilization 1.0 Stage 01 restores native iOS Liquid Glass navigation. This document is historical only; its experiment checks are no longer active requirements. Verify native tabs, platform switching, badge, keyboard, pushed destinations, accessibility, and preserved reader/download/network behavior on iPhone 17. Do not delete user data or reinstall to test.
+
 # Yume Fluid Glass — iPhone, stage 1
 
 Base: network/smart-engine-2 (eafcfdcaa8f83d21cfe370109dca79a072c6e087).
