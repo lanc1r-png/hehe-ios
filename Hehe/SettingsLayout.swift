@@ -92,3 +92,14 @@ struct SettingsUsage: Sendable {
         total > 0 && bytes.indices.contains(index) ? Double(bytes[index]) / Double(total) : 0
     }
 }
+
+extension SettingsUsage {
+    static func chapters(_ count: Int) -> String {
+        if (11...14).contains(count % 100) { return "\(count) глав" }
+        switch count % 10 {
+        case 1: return "\(count) глава"
+        case 2...4: return "\(count) главы"
+        default: return "\(count) глав"
+        }
+    }
+}

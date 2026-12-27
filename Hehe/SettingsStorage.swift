@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SettingsStorageView: View {
+    @Environment(\.dynamicTypeSize) private var size
     @State private var summary: SettingsUsage?
     @State private var clearing = false
     @State private var confirm = false
@@ -39,9 +40,17 @@ struct SettingsStorageView: View {
                     ForEach(names.indices, id: \.self) { i in
                         HStack(spacing: 10) {
                             Circle().fill(colors[i]).frame(width: 9, height: 9)
-                            Text(names[i])
-                            Spacer(minLength: 0)
-                            Text(fmtBytes(summary.bytes[i])).foregroundStyle(.secondary).monospacedDigit()
+                            if size.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(names[i])
+                                    Text(fmtBytes(summary.bytes[i])).foregroundStyle(.secondary).monospacedDigit()
+                                }
+                                Spacer(minLength: 0)
+                            } else {
+                                Text(names[i])
+                                Spacer(minLength: 0)
+                                Text(fmtBytes(summary.bytes[i])).foregroundStyle(.secondary).monospacedDigit()
+                            }
                         }.font(.subheadline).accessibilityElement(children: .combine)
                     }
                 }.padding(16).modifier(SettingsSurface())
