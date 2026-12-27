@@ -423,3 +423,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Design 07
 - design2/07-chapters on #90. App, PartHistory and VisitLog, bounded per-platform history and ID-based navigation. VisitLogTests added. Local Python/runner checks, CI and device cases per DESIGN_2.md. Next 08 without Wrapped.
+
+## 2026-12-27 · Design 08
+- design2/08-activity after #91. App.swift, ActivityCalendar, MonthDays and MonthDaysTests. Preserve existing profile header. Calendar reads activity.v1 with no new persistence. Local Python/runner checks, CI and device cases per DESIGN_2.md. Next optional privacy and settings.

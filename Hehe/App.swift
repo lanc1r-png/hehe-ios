@@ -6372,20 +6372,6 @@ private struct ProfileContent: View {
         return counts.sorted { $0.value > $1.value || ($0.value == $1.value && $0.key < $1.key) }.prefix(5).map { ($0.key, $0.value) }
     }
 
-    /// Последние 7 дней: сколько глав (или серий) за день
-    private var week: [(String, Int)] {
-        let cal = Calendar.current
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ru_RU")
-        f.dateFormat = "EEEEEE"
-        return (0..<7).reversed().map { back in
-            let d = cal.date(byAdding: .day, value: -back, to: Date()) ?? Date()
-            let a = activity.days[ActivityStore.dayKey(d)]
-            let n = book ? ((a?.manga ?? 0) + (a?.novels ?? 0)) : (a?.episodes ?? 0)
-            return (f.string(from: d).capitalized, n)
-        }
-    }
-
     private var showcaseCard: AnyShapeStyle { cardFill }
 
     private func cardBox<C: View>(@ViewBuilder _ c: () -> C) -> some View {
@@ -6599,38 +6585,6 @@ private struct ProfileContent: View {
         }
     }
 
-    // MARK: За неделю
-
-    private var weekCard: some View {
-        let days = week
-        let total = days.map { $0.1 }.reduce(0, +)
-        let top = max(days.map { $0.1 }.max() ?? 0, 1)
-        return cardBox {
-            HStack(alignment: .firstTextBaseline) {
-                Text(total == 0 ? "Пока ни одной \(book ? "главы" : "серии")" : "\(total) \(book ? "гл." : "эп.")")
-                    .font(.title3.bold().monospacedDigit())
-                Spacer()
-                Text("за 7 дней").font(.subheadline).foregroundStyle(.secondary)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(Array(days.enumerated()), id: \.offset) { i, d in
-                    VStack(spacing: 6) {
-                        Text(d.1 > 0 ? "\(d.1)" : " ").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(d.1 > 0
-                                  ? AnyShapeStyle(LinearGradient(colors: [Theme.accent2, Theme.accent], startPoint: .top, endPoint: .bottom))
-                                  : AnyShapeStyle(Color.primary.opacity(0.1)))
-                            .frame(height: 80 * CGFloat(d.1) / CGFloat(top))
-                        Text(d.0).font(.caption2.weight(i == days.count - 1 ? .bold : .regular))
-                            .foregroundStyle(i == days.count - 1 ? Theme.accent : Color.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            }
-            .frame(height: 118, alignment: .bottom)
-        }
-    }
-
     // MARK: Достижения — уровни по тому, что уже известно
 
     private struct Achievement: Identifiable {
@@ -6732,8 +6686,8 @@ private struct ProfileContent: View {
             genresCard
         }
 
-        showcaseHeader("За неделю").padding(.top, 6)
-        weekCard
+        showcaseHeader("Календарь активности").padding(.top, 6)
+        ActivityCalendar()
 
         showcaseHeader("Достижения").padding(.top, 6)
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
@@ -6807,6 +6761,7 @@ private struct ProfileContent: View {
                     }
                     .padding(24)
                     .padding(.top, 40)
+                    ActivityCalendar().padding(.horizontal, 14)
                 }
             }
             .coordinateSpace(name: "profileScroll")
