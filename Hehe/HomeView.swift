@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import CoreImage
 
 // MARK: - Главная
 @MainActor
@@ -117,9 +118,10 @@ final class FreshInfo {
         let site = LibSite.current
         let session = AuthStore.shared.sessionStamp
         let k = "\(site.key)-\(a.id)"
-        guard !Task.isCancelled, slots.slot(k).value == nil, !loading.contains(k) else { return }
+        let slot = slots.slot(k)
+        guard !Task.isCancelled, slot.value == nil, !loading.contains(k) else { return }
         if let s = disk[k], Date().timeIntervalSince(s.at) < 6 * 3600 {
-            slots.slot(k).value = Info(count: s.count, date: s.date, num: s.num)
+            slot.value = Info(count: s.count, date: s.date, num: s.num)
             return
         }
         loading.insert(k)
@@ -136,7 +138,7 @@ final class FreshInfo {
             if v.count == nil { v.count = list.count }
         }
         guard !Task.isCancelled, AuthStore.shared.matches(session) else { return }
-        slots.slot(k).value = v
+        slot.value = v
         if v.count != nil || v.date != nil || v.num != nil {
             disk[k] = Saved(count: v.count, date: v.date, num: v.num, at: Date())
             if let d = try? JSONEncoder().encode(disk) { UserDefaults.standard.set(d, forKey: "freshinfo.v2") }
@@ -146,6 +148,7 @@ final class FreshInfo {
 
 @MainActor
 struct PosterCard: View {
+    private static let inactive = CardValue<FreshInfo.Info>()
     let anime: Anime
     var width: CGFloat = 124
     /// Необязательная пометка в правом верхнем углу («Новое» и т. п.)
@@ -162,7 +165,7 @@ struct PosterCard: View {
         self.mark = mark
         self.showFresh = showFresh
         self.showVotes = showVotes
-        self.fresh = showFresh ? FreshInfo.shared.slot(anime) : CardValue<FreshInfo.Info>()
+        self.fresh = showFresh ? FreshInfo.shared.slot(anime) : Self.inactive
     }
 
     private var subtitle: String {
