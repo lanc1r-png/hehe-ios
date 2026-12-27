@@ -11,90 +11,6 @@ import CoreImage
 import UniformTypeIdentifiers
 import PhotosUI
 
-// MARK: - Тема и общие элементы дизайна
-
-enum Theme {
-    static let defaultAccentHex = "A87AFF"
-    /// Акцентный цвет берётся из настроек и меняется на лету.
-    private static var cachedHex = ""
-    private static var cachedColor = Color(hex: defaultAccentHex)
-    private static var cachedSecondary = Color(hex: defaultAccentHex)
-    private static var dirty = true
-    private static let observer: NSObjectProtocol = NotificationCenter.default.addObserver(
-        forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in Theme.dirty = true }
-
-    /// Второй цвет фона: тот же акцент, сдвинутый по оттенку. Меняется вместе с акцентом.
-    private static func shifted(_ hex: String) -> Color {
-        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(Color(hex: hex)).getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-        let nh = (h + 0.07).truncatingRemainder(dividingBy: 1)
-        return Color(hue: Double(nh), saturation: Double(s), brightness: Double(b))
-    }
-
-    private static func refresh() {
-        _ = observer
-        let hex = UserDefaults.standard.string(forKey: "accent.hex") ?? defaultAccentHex
-        guard dirty || hex != cachedHex else { return }
-        dirty = false
-        if hex != cachedHex {
-            cachedHex = hex
-            cachedColor = Color(hex: hex)
-            cachedSecondary = shifted(hex)
-            rebuildPalette(UIColor(Color(hex: hex)))
-        }
-    }
-
-    /// Смешивает два цвета: t = доля второго.
-    static func mix(_ a: UIColor, _ b: UIColor, _ t: CGFloat) -> UIColor {
-        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
-        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
-        a.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
-        b.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
-        return UIColor(red: r1 + (r2 - r1) * t, green: g1 + (g2 - g1) * t, blue: b1 + (b2 - b1) * t, alpha: 1)
-    }
-
-    private static var cachedBase = Color(uiColor: .systemBackground)
-    private static var cachedCard = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(white: 1, alpha: 0.08) : UIColor(white: 0, alpha: 0.06) })
-    private static var cachedChip = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 0, alpha: 0.08) })
-    /// «Серый с оттенком акцента» — для неактивных иконок и подписей
-    private(set) static var mutedUI: UIColor = .secondaryLabel
-
-    /// Палитра из акцента: светлый фон — белый с 5% акцента, тёмный — почти чёрный с оттенком акцента,
-    /// плашки и чипы в светлой теме — с лёгким оттенком акцента вместо серого.
-    private static func rebuildPalette(_ acc: UIColor) {
-        let lightBase = mix(.white, acc, 0.05)
-        let darkBase = mix(UIColor(red: 0.04, green: 0.035, blue: 0.06, alpha: 1), acc, 0.07)
-        cachedBase = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? darkBase : lightBase })
-        let lightCard = acc.withAlphaComponent(0.07)
-        cachedCard = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.08) : lightCard })
-        let lightChip = acc.withAlphaComponent(0.11)
-        cachedChip = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.10) : lightChip })
-        let lightMuted = mix(UIColor(white: 0.45, alpha: 1), acc, 0.25)
-        mutedUI = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.55) : lightMuted }
-    }
-
-    static var accent2: Color { refresh(); return cachedSecondary }
-
-    /// Цвета, которые сами подстраиваются под светлую и тёмную тему.
-    static var card: Color { refresh(); return cachedCard }
-    static var chip: Color { refresh(); return cachedChip }
-    static var base: Color { refresh(); return cachedBase }
-    static var muted: Color { refresh(); return Color(uiColor: mutedUI) }
-
-    static var accent: Color { refresh(); return cachedColor }
-
-    // Preserve the chosen accent while choosing readable text on solid fills.
-    static var onAccent: Color {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        guard UIColor(accent).getRed(&r, green: &g, blue: &b, alpha: &a) else { return .primary }
-        func linear(_ x: CGFloat) -> CGFloat { x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
-        let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-        return luminance > 0.179 ? .black : .white
-    }
-}
-
 /// Сайт сети Lib, с которым сейчас работает приложение (аниме или ранобэ).
 struct LibSite: Hashable {
     let key: String
@@ -142,118 +58,6 @@ enum Settings {
     }
 }
 
-extension Color {
-    init(hex: String) {
-        let t = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        var v: UInt64 = 0
-        Scanner(string: t).scanHexInt64(&v)
-        self.init(red: Double((v >> 16) & 255) / 255,
-                  green: Double((v >> 8) & 255) / 255,
-                  blue: Double(v & 255) / 255)
-    }
-
-    var hexString: String {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
-        return String(format: "%02X%02X%02X", Int(r * 255), Int(g * 255), Int(b * 255))
-    }
-}
-
-struct AppBackground: View {
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let dark = scheme == .dark
-        ZStack {
-            // светлая: белый с 5% акцента; тёмная: почти чёрный с оттенком акцента (не чистый чёрный)
-            Theme.base
-            // мягкое пятно акцента слева сверху
-            RadialGradient(colors: [Theme.accent.opacity(dark ? 0.32 : 0.16), .clear],
-                           center: UnitPoint(x: 0.05, y: 0.0), startRadius: 10, endRadius: 380)
-            // соседний оттенок справа
-            RadialGradient(colors: [Theme.accent2.opacity(dark ? 0.22 : 0.13), .clear],
-                           center: UnitPoint(x: 1.0, y: 0.18), startRadius: 10, endRadius: 340)
-            // слабое свечение у таб-бара, чтобы стеклу было что преломлять
-            RadialGradient(colors: [Theme.accent.opacity(dark ? 0.16 : 0.07), .clear],
-                           center: UnitPoint(x: 0.5, y: 1.02), startRadius: 10, endRadius: 300)
-            // зерно 2–3%: убирает полосы на плавных переходах
-            Image(uiImage: Grain.tile)
-                .resizable(resizingMode: .tile)
-                .opacity(dark ? 0.10 : 0.08)
-                .blendMode(.softLight)
-                .allowsHitTesting(false)
-        }
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
-    }
-}
-
-/// Маленькая текстура шума, генерируется один раз.
-enum Grain {
-    static let tile: UIImage = {
-        let n = 96
-        var px = [UInt8](repeating: 0, count: n * n * 4)
-        var seed: UInt32 = 0x9E3779B9
-        for i in 0..<(n * n) {
-            seed = seed &* 1664525 &+ 1013904223
-            let v = UInt8(truncatingIfNeeded: seed >> 24)
-            px[i * 4] = v; px[i * 4 + 1] = v; px[i * 4 + 2] = v; px[i * 4 + 3] = 255
-        }
-        guard let ctx = CGContext(data: &px, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let cg = ctx.makeImage() else { return UIImage() }
-        return UIImage(cgImage: cg, scale: 2, orientation: .up)
-    }()
-}
-
-struct Chip: View {
-    let title: String
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button { Haptics.select(); action() } label: {
-            Text(title)
-                .font(.subheadline)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .foregroundStyle(selected ? Theme.onAccent : Color.primary)
-                .frame(minHeight: 44)
-                .background(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.chip), in: Capsule())
-        }
-        .buttonStyle(.pressable)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-struct Pill: View {
-    let icon: String
-    let text: String
-    var body: some View {
-        Label(text, systemImage: icon)
-            .font(.caption)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Theme.chip, in: Capsule())
-    }
-}
-
-// MARK: - Страница тайтла: общие детали оформления
-struct GlassPill: View {
-    let icon: String
-    let text: String
-    var tint: Color? = nil
-    var body: some View {
-        Label(text, systemImage: icon)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(tint ?? Color.primary)
-            .padding(.horizontal, 11).padding(.vertical, 6)
-            .glassCapsule()
-    }
-}
-
 struct TitleHero: View {
     let cover: URL?
     let title: String
@@ -296,7 +100,7 @@ struct TitleHero: View {
             if !pills.isEmpty {
                 FlowLayout(spacing: 6) {
                     ForEach(Array(pills.enumerated()), id: \.offset) { _, p in
-                        GlassPill(icon: p.0, text: p.1, tint: p.0 == "star.fill" ? .yellow : nil)
+                        TitleMetadataLabel(icon: p.0, text: p.1, tint: p.0 == "star.fill" ? .yellow : nil)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -308,28 +112,6 @@ struct TitleHero: View {
             TitleCoverViewer(title: title, urls: alternateCovers + [cover].compactMap { $0 },
                              referer: LibSite.current.referer)
         }
-    }
-}
-
-struct PrimaryActionButton: View {
-    let icon: String
-    let title: String
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon).font(.headline)
-                Text(title).font(.headline).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 54)
-            .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing),
-                        in: Capsule())
-            .shadow(color: Theme.accent.opacity(0.15), radius: 6, y: 3)
-        }
-        .buttonStyle(.pressable)
     }
 }
 
@@ -665,22 +447,6 @@ func titleURL(_ a: Anime) -> URL? {
     case "hentai": return URL(string: "https://kz.hentailib.me/ru/manga/\(slug)")
     default: return URL(string: "https://animelib.org/ru/anime/\(slug)")
     }
-}
-
-struct PressableStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        let reduced = reduceMotion
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(reduced ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
-
-extension ButtonStyle where Self == PressableStyle {
-    static var pressable: PressableStyle { PressableStyle() }
 }
 
 struct AnimatedImageView: UIViewRepresentable {
@@ -1469,7 +1235,7 @@ struct NewInFavoritesView: View {
                                 .font(.caption.weight(.bold))
                                 .padding(.horizontal, 8).padding(.vertical, 3)
                                 .background(Theme.accent, in: Capsule())
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.onAccent)
                         }
                         if let d = meta.updateDate(a) {
                             Text(ChapterAge.ago(d)).font(.caption).foregroundStyle(.secondary)
@@ -1669,8 +1435,8 @@ struct FavCard: View {
         .overlay(alignment: .topTrailing) {
             if newCount > 0 {
                 Text("+\(newCount)")
-                    .font(.system(size: 11, weight: .heavy))
-                    .foregroundStyle(.white)
+                    .font(.caption2.weight(.heavy))
+                    .foregroundStyle(Theme.onAccent)
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(Theme.accent, in: Capsule())
                     .overlay(Capsule().stroke(Color.white.opacity(0.5), lineWidth: 0.8))
@@ -2220,19 +1986,19 @@ struct SettingsView: View {
                     .foregroundStyle(Theme.accent)
                     .frame(width: 32, height: 32)
                     .background(Theme.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                Text(title).font(.headline).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
             }
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .yumePanel()
     }
 
     private func groupTitle(_ t: String) -> some View {
-        Text(t.uppercased())
-            .font(.caption.weight(.bold))
-            .tracking(1.2)
+        Text(t)
+            .font(.title3.bold())
+            .accessibilityAddTraits(.isHeader)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 10)
@@ -2428,7 +2194,7 @@ struct SettingsView: View {
                                 .frame(height: 24)
                             Text(pl.1).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                         }
-                        .foregroundStyle(on ? Color.white : Color.primary)
+                        .foregroundStyle(on ? Theme.onAccent : Color.primary)
                         .frame(maxWidth: .infinity, minHeight: 58)
                         .background {
                             if on { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Theme.accent) }
@@ -3007,49 +2773,6 @@ struct StatusBarFill: View {
             .init(color: .clear, location: 1)
         ], startPoint: .top, endPoint: .bottom))
         .allowsHitTesting(false)
-    }
-}
-
-extension View {
-    /// Маленькая стеклянная капсула для бейджей и кнопок (на iOS 26 настоящее стекло, ниже — блюр).
-    @ViewBuilder func glassCapsule() -> some View {
-        glassShape(Capsule())
-    }
-
-    /// Настоящее стекло iOS 26 (подчиняется системным настройкам прозрачности), ниже — обычный блюр.
-    @ViewBuilder func glassShape<S: Shape>(_ shape: S) -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: shape)
-        } else {
-            self.background(.ultraThinMaterial, in: shape)
-        }
-    }
-}
-
-struct SectionHeader: View {
-    let title: String
-    var action: (() -> Void)? = nil
-    var actionTitle: String? = nil
-
-    var body: some View {
-        HStack {
-            if let action, actionTitle == nil {
-                Button(action: action) {
-                    HStack(spacing: 4) {
-                        Text(title).font(.title3.bold())
-                        Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(Theme.accent)
-                    }
-                }
-                .buttonStyle(.pressable)
-            } else {
-                Text(title).font(.title3.bold())
-            }
-            Spacer()
-            if let action, let t = actionTitle {
-                Button(t, action: action).font(.footnote).foregroundStyle(Theme.accent)
-            }
-        }
-        .padding(.horizontal, 14)
     }
 }
 
@@ -5185,7 +4908,7 @@ struct FriendsView: View {
             Text(title)
                 .font(.footnote.weight(.semibold))
                 .padding(.horizontal, 14).padding(.vertical, 7)
-                .foregroundStyle(on ? Color.white : Color.primary)
+                .foregroundStyle(on ? Theme.onAccent : Color.primary)
                 .background(on ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.chip), in: Capsule())
         }
         .buttonStyle(.pressable)
@@ -6265,12 +5988,7 @@ private struct ProfileContent: View {
     private func glassCircle(_ icon: String) -> some View {
         Image(systemName: icon)
             .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 44, height: 44)
-            .background(Circle().fill(Color.black.opacity(0.28)))
-            .glassShape(Circle())
-            .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.6))
-            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+            .yumeCircleControl()
     }
 
     private func topButtons(_ u: ProfileUser) -> some View {
@@ -6510,9 +6228,8 @@ private struct ProfileContent: View {
             .font(.caption.weight(.semibold))
             .lineLimit(1)
             .minimumScaleFactor(0.8)
-            .foregroundStyle(tint)
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .glassCapsule()
+            .foregroundStyle(.primary)
+            .labelStyle(ProfileStatStyle(tint: tint))
     }
 
     private func folderTile(_ f: BookmarkFolder) -> some View {
@@ -7113,7 +6830,7 @@ private struct ProfileContent: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 14)
                                 .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.onAccent)
                         }
                         .buttonStyle(.pressable)
                     }

@@ -105,3 +105,6 @@ swiftc Hehe/AnimePlaybackPolicy.swift Hehe/WatchProgressStore.swift Tests/WatchP
 
 swiftc Hehe/ReadingPosition.swift Hehe/ReadPosStore.swift Hehe/SessionContextPolicy.swift Tests/ReleaseContinuityTests.swift -o "$temp/release-continuity"
 "$temp/release-continuity"
+
+swiftc Hehe/DesignPolicy.swift Tests/DesignPolicyTests.swift -o "$temp/design-policy"
+"$temp/design-policy"

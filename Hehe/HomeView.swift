@@ -319,8 +319,7 @@ struct PopularHero: View {
                     Label("№1 сейчас", systemImage: "flame.fill")
                         .font(.caption.bold())
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .glassCapsule()
+                        .shadow(color: .black.opacity(0.65), radius: 2, y: 1)
                     Text(anime.cardTitle)
                         .font(.title3.bold())
                         .foregroundStyle(.white)
@@ -827,7 +826,7 @@ struct HomeView: View {
         NavigationStack {
             Group {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: YumeDesign.sectionGap) {
                         // заголовок и поиск как в «Каталоге»: крупно слева
                         VStack(alignment: .leading, spacing: 10) {
                             Menu {

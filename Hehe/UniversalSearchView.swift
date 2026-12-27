@@ -324,9 +324,9 @@ struct UniversalSearchLauncher: View {
                 Image(systemName: "globe").foregroundStyle(.secondary)
             }
             .font(.subheadline)
-            .padding(.horizontal, 16).frame(minHeight: 48)
+            .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: YumeDesign.search)
             .glassShape(Capsule())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.pressable)
         .accessibilityLabel("Открыть универсальный поиск")
     }
 }
@@ -485,7 +485,7 @@ struct UniversalSearchView: View {
                     .onSubmit { focused = false; if mode.remote && scope != .hentai { history.add(query) } }
                     .onChange(of: query) { _ in if author != nil { author = nil } }
                 if !query.isEmpty { Button { query = ""; author = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 44, height: 44) }.accessibilityLabel("Очистить запрос") }
-            }.padding(.horizontal, 14).frame(minHeight: 48).glassShape(Capsule())
+            }.padding(.horizontal, 14).frame(minHeight: YumeDesign.search).glassShape(Capsule())
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(UniversalScope.allCases) { item in

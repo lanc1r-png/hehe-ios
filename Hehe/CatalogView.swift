@@ -175,12 +175,16 @@ struct SearchBar: View {
                     onSubmit()
                 } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: YumeDesign.control, height: YumeDesign.control)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.pressable)
+                .accessibilityLabel("Очистить поиск")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.leading, 16)
+        .padding(.trailing, text.isEmpty ? 16 : 4)
+        .frame(minHeight: YumeDesign.search)
         .glassShape(Capsule())
         .onChange(of: focused) { onFocusChange?($0) }
     }
@@ -474,8 +478,7 @@ struct CatalogView: View {
             Group {
                 if rolling { ProgressView() } else { Image(systemName: "dice.fill").font(.headline) }
             }
-            .frame(width: 44, height: 44)
-            .glassShape(Circle())
+            .yumeCircleControl()
         }
         .buttonStyle(.pressable)
         .accessibilityLabel("Случайный тайтл")
@@ -486,12 +489,12 @@ struct CatalogView: View {
             Group {
                 if vm.filter.activeCount > 0 {
                     Image(systemName: "slider.horizontal.3").font(.headline)
-                        .frame(width: 44, height: 44)
+                        .frame(width: YumeDesign.control, height: YumeDesign.control)
+                        .foregroundStyle(Theme.onAccent)
                         .background(Theme.accent, in: Circle())
                 } else {
                     Image(systemName: "slider.horizontal.3").font(.headline)
-                        .frame(width: 44, height: 44)
-                        .glassShape(Circle())
+                        .yumeCircleControl()
                 }
             }
                 .overlay(alignment: .topTrailing) {

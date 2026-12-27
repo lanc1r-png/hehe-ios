@@ -73,7 +73,7 @@ struct FavoritesView: View {
             HStack(spacing: 6) {
                 // цветная точка статуса
                 if let dot {
-                    Circle().fill(on ? Color.white : dot).frame(width: 8, height: 8)
+                    Circle().fill(on ? Theme.onAccent : dot).frame(width: 8, height: 8)
                 }
                 Text("\(title) \(count)")
             }
@@ -81,9 +81,12 @@ struct FavoritesView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(on ? Theme.accent : Theme.chip, in: Capsule())
-            .foregroundStyle(on ? Color.white : Color.primary)
+            .foregroundStyle(on ? Theme.onAccent : Color.primary)
+            .frame(minHeight: YumeDesign.control)
+            .contentShape(Capsule())
         }
         .buttonStyle(.pressable)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private var chips: some View {
@@ -162,20 +165,21 @@ struct FavoritesView: View {
     private func headerButton(_ icon: String) -> some View {
         Image(systemName: icon)
             .font(.headline)
-            .foregroundStyle(Theme.accent)
-            .frame(width: 44, height: 44)
-            .glassShape(Circle())
+            .yumeCircleControl()
     }
 
     /// Шапка как в «Каталоге»: заголовок слева, кнопки на той же строке
     private var header: some View {
-        HStack(spacing: 10) {
+        let updates = meta.totalNew(favorites.items)
+        return HStack(spacing: YumeDesign.rowGap) {
             Text("Избранное").font(.largeTitle.bold())
             Spacer()
             Button { showNew = true } label: {
-                headerButton(meta.totalNew(favorites.items) > 0 ? "bell.badge.fill" : "bell")
+                headerButton(updates > 0 ? "bell.badge.fill" : "bell")
             }
             .buttonStyle(.pressable)
+            .accessibilityLabel("Обновления избранного")
+            .accessibilityValue(String(updates))
             Menu {
                 Picker("Сортировка", selection: $sortRaw) {
                     ForEach(FavSort.allCases, id: \.rawValue) { o in
@@ -191,6 +195,7 @@ struct FavoritesView: View {
                     } label: { Label("Сохранить текущий фильтр", systemImage: "bookmark") }
                 }
             } label: { headerButton("arrow.up.arrow.down") }
+            .accessibilityLabel("Сортировка и фильтры")
         }
         .padding(.horizontal, 14)
         .padding(.top, 4)
