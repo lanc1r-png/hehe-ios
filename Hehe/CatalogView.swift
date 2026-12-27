@@ -712,6 +712,7 @@ struct AnimeCard: View {
     var showRating = true
     var subtitle: String? = nil
     var progress: Double? = nil
+    var libraryStatus: String? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 520)
@@ -733,10 +734,13 @@ struct AnimeCard: View {
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.primary.opacity(0.12))
                         Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: max(4, g.size.width * min(max(progress, 0), 1)))
+                            .frame(width: g.size.width * min(max(progress, 0), 1))
                     }
                 }
                 .frame(height: 3)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Позиция")
+                .accessibilityValue("\(Int(progress * 100))%")
                 .padding(.horizontal, 4)
                 .padding(.top, -2)
             }
@@ -745,11 +749,14 @@ struct AnimeCard: View {
                     .font(.footnote.weight(.semibold))
                     .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)
+                if let libraryStatus {
+                    Text(libraryStatus).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                }
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(Theme.accent)
-                        .lineLimit(1)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
             }
         }

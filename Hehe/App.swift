@@ -1202,6 +1202,8 @@ struct NewInFavoritesView: View {
     @ObservedObject private var favorites: FavoritesStore = FavoritesStore.current
     @ObservedObject private var meta = FavMetaStore.shared
     @State private var refreshing = false
+    @State private var reader: LibraryChapterStart?
+    @ObservedObject private var auth = AuthStore.shared
     private let source = LibSite.current
     private let unit = LibSite.current.isBook ? "гл." : "сер."
 
@@ -1254,6 +1256,19 @@ struct NewInFavoritesView: View {
         .simultaneousGesture(TapGesture().onEnded { meta.markSeen(a) })
     }
 
+    @ViewBuilder private func updateRow(_ anime: Anime) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            row(anime)
+            if source.isBook {
+                LibraryChapters(anime: anime, site: source,
+                                total: meta.items[FavMetaStore.key(anime, site: source)]?.count,
+                                delta: meta.newCount(anime), reader: $reader)
+                    .id(auth.sessionStamp.generation)
+                    .padding(.horizontal, 10)
+            }
+        }
+    }
+
     private func header(_ t: String) -> some View {
         Text(t.uppercased())
             .font(.caption.weight(.bold)).tracking(1.1)
@@ -1273,7 +1288,7 @@ struct NewInFavoritesView: View {
                         .frame(width: 44, height: 44)
                         .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(f.isEmpty ? "Всё прочитано" : "Новое в \(f.count) тайтлах").font(.headline)
+                        Text(f.isEmpty ? "Нет новых уведомлений" : "Новое в \(f.count) тайтлах").font(.headline)
                         if let d = UserDefaults.standard.object(forKey: "new.lastVisit") as? Date {
                             Text("Отмечено: " + ChapterAge.ago(d)).font(.caption).foregroundStyle(.secondary)
                         } else {
@@ -1290,20 +1305,20 @@ struct NewInFavoritesView: View {
                         Haptics.success()
                         withAnimation { meta.markAllSeen(favorites.items) }
                     } label: {
-                        Label("Отметить всё просмотренным", systemImage: "checkmark.circle")
+                        Label("Сбросить счётчики обновлений", systemImage: "checkmark.circle")
                             .font(.footnote.weight(.semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                             .background(Theme.chip, in: Capsule())
                     }
                     .buttonStyle(.pressable)
-                    header("Новое")
-                    ForEach(f) { row($0) }
+                    header(source.isBook ? "Новые главы" : "Новые серии")
+                    ForEach(f) { updateRow($0) }
                 }
                 let r = recent
                 if !r.isEmpty {
                     header("Недавно обновлялись")
-                    ForEach(r) { row($0) }
+                    ForEach(r) { updateRow($0) }
                 }
                 if f.isEmpty && r.isEmpty {
                     Text("Пока ничего нового. Потяни вниз, чтобы проверить сейчас.")
@@ -1314,8 +1329,15 @@ struct NewInFavoritesView: View {
             .padding(14)
         }
         .background(AppBackground())
-        .navigationTitle("Новое")
+        .navigationTitle(source.isBook ? "Новые главы" : "Новые серии")
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(item: $reader) { start in
+            if source.isManga {
+                MangaReaderView(novel: start.anime, chapters: start.chapters, start: start.index)
+            } else {
+                NovelReaderView(novel: start.anime, chapters: start.chapters, start: start.index)
+            }
+        }
         .refreshable {
             refreshing = true
             await FavUpdater.refresh(FavoritesStore.store(for: source).items, force: true, site: source)
@@ -1385,7 +1407,8 @@ struct FavCard: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            TitleLink(anime: anime) { AnimeCard(anime: anime, showRating: false, subtitle: subtitle, progress: progress) }
+            TitleLink(anime: anime) { AnimeCard(anime: anime, showRating: false, subtitle: subtitle, progress: progress,
+                                               libraryStatus: muted ? nil : status?.title(book: book)) }
                 .buttonStyle(.pressable)
             GeometryReader { geo in
                 ZStack {
@@ -1413,20 +1436,24 @@ struct FavCard: View {
                             }
                             .overlay(Circle().stroke(Color.white.opacity(muted ? 0.2 : 0.35), lineWidth: 0.6))
                             .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
+                    .accessibilityLabel("Статус: " + (status?.title(book: book) ?? "не выбран"))
                     .position(x: 22, y: 22)
 
                     if canContinue {
                     Button(action: onContinue) {
-                        Image(systemName: "play.fill")
+                        Image(systemName: book ? "book.fill" : "play.fill")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.onAccent)
                             .frame(width: 30, height: 30)
-                            .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
+                            .background(Theme.accent, in: Circle())
                             .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 0.6))
                             .shadow(color: Theme.accent.opacity(0.45), radius: 4, y: 1)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(book ? "Продолжить чтение" : "Продолжить просмотр")
                     .position(x: geo.size.width - 22, y: geo.size.width * 1.5 - 22)
                     }
                 }
