@@ -2,6 +2,12 @@ import Foundation
 
 @main struct SettingsLayoutTests {
     static func main() {
+        precondition(SettingsPlatform.all.map(\.id) == ["anime", "ranobe", "manga", "hentai"])
+        precondition(SettingsPlatform.swipe(x: 8, y: 1, width: 320, rtl: false) == nil)
+        precondition(SettingsPlatform.swipe(x: 70, y: 90, width: 320, rtl: false) == nil)
+        precondition(SettingsPlatform.swipe(x: 65, y: 4, width: 320, rtl: false) == 1)
+        precondition(SettingsPlatform.swipe(x: 165, y: 4, width: 320, rtl: true) == -2)
+        precondition(SettingsPlatform.swipe(x: -70, y: 4, width: 320, rtl: false) == -1)
         let sections = SettingsGroup.allCases
         precondition(SettingsUsage.chapters(1) == "1 глава")
         precondition(SettingsUsage.chapters(23) == "23 главы")

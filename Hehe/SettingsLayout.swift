@@ -103,3 +103,24 @@ extension SettingsUsage {
         }
     }
 }
+
+struct SettingsPlatform: Identifiable {
+    let id: String
+    let name: String
+    let service: String
+    let symbol: String
+
+    static let all = [
+        Self(id: "anime", name: "Аниме", service: "AnimeLib", symbol: "play.rectangle.fill"),
+        Self(id: "ranobe", name: "Ранобэ", service: "RanobeLib", symbol: "text.book.closed.fill"),
+        Self(id: "manga", name: "Манга", service: "MangaLib", symbol: "books.vertical.fill"),
+        Self(id: "hentai", name: "Хентай", service: "HentaiLib", symbol: "flame.fill")
+    ]
+
+    static func swipe(x: Double, y: Double, width: Double, rtl: Bool) -> Int? {
+        guard width > 0, x.isFinite, y.isFinite, abs(x) >= 24,
+              abs(x) > abs(y) * 1.5 else { return nil }
+        let steps = max(1, Int((min(1, abs(x) / width) * Double(all.count)).rounded()))
+        return (x > 0) != rtl ? steps : -steps
+    }
+}
