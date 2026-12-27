@@ -116,3 +116,5 @@ swiftc Hehe/TitleResumePolicy.swift Tests/TitleResumeTests.swift -o "$temp/title
 "$temp/title-resume"
 swiftc Hehe/VisitLog.swift Tests/VisitLogTests.swift -o "$temp/visits"
 "$temp/visits"
+swiftc Hehe/MonthDays.swift Tests/MonthDaysTests.swift -o "$temp/month-days"
+"$temp/month-days"
