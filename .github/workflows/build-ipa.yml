@@ -12,6 +12,8 @@ jobs:
         run: python3 Tests/validate-app-icon.py
       - name: Install XcodeGen
         run: brew install xcodegen
+      - name: IPA integrity regression tests
+        run: python3 Tests/test-verify-ipa.py
       - name: Reader regression tests
         run: bash Tests/run-reader-tests.sh
       - name: Generate Xcode project
@@ -61,13 +63,46 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Hehe.app Payload/
           zip -r Hehe.ipa Payload
+      - name: Verify universal IPA and record provenance
+        run: |
+          python3 scripts/verify-ipa.py Hehe.ipa
+          shasum -a 256 Hehe.ipa > Hehe.ipa.sha256
+          {
+            echo "Commit: $(git rev-parse HEAD)"
+            xcodebuild -version
+            xcodegen --version
+            echo "SDK: iphoneos; configuration: Release; signing: disabled"
+            echo "Variant: universal"
+            echo "IPA bytes: $(wc -c < Hehe.ipa | tr -d ' ')"
+          } > BUILD-INFO.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Hehe-unsigned-ipa
-          path: Hehe.ipa
+          path: |
+            Hehe.ipa
+            Hehe.ipa.sha256
+            BUILD-INFO.txt
+          if-no-files-found: error
       - name: Build and verify iPhone 17 compact IPA
-        run: bash scripts/compact-ipa.sh Hehe.ipa Hehe-iPhone17.ipa iPhone18,3
+        id: compact
+        continue-on-error: true
+        run: |
+          bash scripts/compact-ipa.sh Hehe.ipa Hehe-iPhone17.ipa iPhone18,3
+          shasum -a 256 -c Hehe.ipa.sha256
+          shasum -a 256 Hehe-iPhone17.ipa > Hehe-iPhone17.ipa.sha256
+          sed 's/^Variant: universal$/Variant: compact iPhone18,3/; /^IPA bytes: /d' BUILD-INFO.txt > BUILD-INFO-iPhone17.txt
+          echo "IPA bytes: $(wc -c < Hehe-iPhone17.ipa | tr -d ' ')" >> BUILD-INFO-iPhone17.txt
+      - name: Compact IPA unavailable
+        if: steps.compact.outcome == 'failure'
+        run: |
+          echo "::warning::Optional compact IPA failed verification or compilation. Use the validated universal IPA."
+          echo "Optional compact IPA unavailable. Use the validated universal IPA." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
+        if: steps.compact.outcome == 'success'
         with:
           name: Hehe-iPhone17-compact-unsigned-ipa
-          path: Hehe-iPhone17.ipa
+          path: |
+            Hehe-iPhone17.ipa
+            Hehe-iPhone17.ipa.sha256
+            BUILD-INFO-iPhone17.txt
+          if-no-files-found: error

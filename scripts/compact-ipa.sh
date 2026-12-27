@@ -18,6 +18,13 @@ OS_VERSION="${YUME_THIN_OS_VERSION:-26.0}"
 [[ -f "$INPUT" ]] || { echo "Input IPA not found: $INPUT" >&2; exit 2; }
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+# The sole asset catalogue is icon-only; refuse future non-icon catalogues rather
+# than accidentally thinning reading assets with the native icon.
+if find "$ROOT/Hehe/Assets.xcassets" -mindepth 1 -maxdepth 1 ! -name Contents.json ! -name AppIcon.appiconset -print -quit | grep -q .; then
+  echo "Non-icon asset catalogue present; compact build disabled." >&2
+  exit 1
+fi
+python3 "$ROOT/scripts/verify-ipa.py" "$INPUT"
 unzip -q "$INPUT" -d "$WORK/staging"
 APP="$WORK/staging/Payload/Hehe.app"
 [[ -s "$APP/Hehe" && -s "$APP/Assets.car" && -s "$APP/Info.plist" ]] || { echo "Not a Yume IPA" >&2; exit 1; }
@@ -72,16 +79,12 @@ for file in (work / "assets").iterdir():
 print("Native glass stack and compiled appearance variants verified.")
 PY
 (cd "$WORK/staging" && zip -qry "$WORK/compact.ipa" Payload)
+python3 "$ROOT/scripts/verify-ipa.py" "$INPUT" "$WORK/compact.ipa"
 python3 - "$INPUT" "$WORK/compact.ipa" <<'PY'
-import sys, zipfile, hashlib
+import sys, zipfile
 from pathlib import Path
 old, new = map(Path, sys.argv[1:])
 with zipfile.ZipFile(old) as a, zipfile.ZipFile(new) as b:
-    for name in a.namelist():
-        if name.endswith("/") or name == "Payload/Hehe.app/Info.plist" or name == "Payload/Hehe.app/Assets.car" or (name.startswith("Payload/Hehe.app/AppIcon") and name.endswith(".png")):
-            continue
-        if hashlib.sha256(a.read(name)).digest() != hashlib.sha256(b.read(name)).digest():
-            raise SystemExit("Unexpected change to " + name)
     name = "Payload/Hehe.app/Assets.car"
     print(f"Assets.car compressed: {a.getinfo(name).compress_size:,} -> {b.getinfo(name).compress_size:,} bytes")
 before, after = old.stat().st_size, new.stat().st_size
