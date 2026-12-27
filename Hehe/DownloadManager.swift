@@ -406,6 +406,7 @@ final class DownloadManager: ObservableObject {
         if UIApplication.shared.applicationState == .active { waitingForForeground = false }
         if queueBlocked { restoreQueue(); return }
         if queueWriter.failure != nil { persistQueue() }
+        guard !jobs.isEmpty || worker != nil else { return }
         if !canDownload { interruptCurrent() }
         startIfNeeded()
         syncActivity(force: true)

@@ -2882,7 +2882,7 @@ struct RootView: View {
             // Let the first interactive frame render before maintenance.
             do { try await Task.sleep(nanoseconds: 650_000_000) } catch { return }
             guard !Task.isCancelled, scenePhase == .active else { return }
-            await FavUpdater.refreshIfDue()
+            await RequestGate.inBackground { await FavUpdater.refreshIfDue() }
         }
         .onOpenURL { openWidget($0) }
         .onChange(of: router.universalSearchRequest) { _ in showUniversalSearch = true }
