@@ -683,215 +683,6 @@ extension ButtonStyle where Self == PressableStyle {
     static var pressable: PressableStyle { PressableStyle() }
 }
 
-// MARK: - Images (с заголовком Referer)
-final class ImageCache {
-    static let shared: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
-        c.totalCostLimit = 260 * 1024 * 1024
-        c.countLimit = 500
-        return c
-    }()
-
-    static func key(_ url: URL, _ px: CGFloat) -> NSString { "\(url.absoluteString)#\(Int(px))" as NSString }
-
-    static func store(_ img: UIImage, _ key: NSString) {
-        let cost = Int(img.size.width * img.scale * img.size.height * img.scale * 4)
-        shared.setObject(img, forKey: key, cost: cost)
-    }
-}
-
-/// Загрузка картинок: общий дисковый кэш, один запрос на один адрес,
-/// декодирование и уменьшение вне главного потока.
-actor ImageLoader {
-    static let shared = ImageLoader()
-    private let session: URLSession
-    private var inflight: [String: Task<UIImage?, Never>] = [:]
-
-    init() {
-        let cfg = URLSessionConfiguration.default
-        cfg.urlCache = ImageLoader.diskCache
-        cfg.requestCachePolicy = .returnCacheDataElseLoad
-        cfg.httpMaximumConnectionsPerHost = 8
-        cfg.timeoutIntervalForRequest = 20
-        session = URLSession(configuration: cfg)
-    }
-
-    func clearDisk() { session.configuration.urlCache?.removeAllCachedResponses() }
-
-    /// Дисковый кэш обложек (до 500 МБ).
-    nonisolated static let diskCache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 500 * 1024 * 1024, diskPath: "hehe-images")
-
-    /// Сколько занимают оба временных кэша картинок: обложки и просмотренные страницы манги (не скачанные главы).
-    nonisolated static var cachesBytes: Int { diskCache.currentDiskUsage + MangaImageStore.diskCache.currentDiskUsage }
-
-    /// Очищает оба кэша картинок: в памяти и на диске. Скачанные главы не трогаются.
-    nonisolated static func clearAllCaches() {
-        ImageCache.shared.removeAllObjects()
-        ReaderPageCache.clear()
-        diskCache.removeAllCachedResponses()
-        MangaImageStore.diskCache.removeAllCachedResponses()
-    }
-
-    func image(_ url: URL, referer: String, maxPixel: CGFloat, background: Bool = false) async -> UIImage? {
-        let key = "\(url.absoluteString)#\(Int(maxPixel))"
-        if let t = inflight[key] { return await t.value }
-        let session = self.session
-        let t = Task.detached(priority: .userInitiated) { () -> UIImage? in
-            for attempt in 0..<3 {
-                if Task.isCancelled { return nil }
-                var req = URLRequest(url: url)
-                req.setValue(referer, forHTTPHeaderField: "Referer")
-                req.setValue("image/*", forHTTPHeaderField: "Accept")
-                if let (data, resp) = try? await RequestGate.engine.data(for: req, session: session, background: background, coalesce: true) {
-                    if (resp as? HTTPURLResponse)?.statusCode == 429 { return nil }
-                    if (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-                   let img = ImageLoader.downsample(data, maxPixel: maxPixel) {
-                    return img
-                    }
-                }
-                try? await Task.sleep(nanoseconds: UInt64(500_000_000 * (attempt + 1)))
-            }
-            return nil
-        }
-        inflight[key] = t
-        let r = await t.value
-        inflight[key] = nil
-        return r
-    }
-
-    /// Для страниц манги: уменьшаем по ширине (не больше width пикселей), а длинным лентам разрешаем большую высоту.
-    nonisolated static func downsampleWidth(_ data: Data, width: CGFloat, maxSide: CGFloat) -> UIImage? {
-        let srcOpts = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let src = CGImageSourceCreateWithData(data as CFData, srcOpts) else { return nil }
-        guard let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-              let pw = props[kCGImagePropertyPixelWidth] as? CGFloat,
-              let ph = props[kCGImagePropertyPixelHeight] as? CGFloat, pw > 0, ph > 0 else {
-            return downsample(data, maxPixel: 4096)
-        }
-        // Обычные страницы держим крупнее, чтобы при зуме не мылились; длинные ленты — как было.
-        let target = ph / pw <= 2.2 ? width * 1.7 : width
-        let scale = min(1, target / pw)
-        let side = min(max(pw, ph) * scale, maxSide)
-        return downsample(data, maxPixel: max(side, 64))
-    }
-
-    nonisolated static func downsample(_ data: Data, maxPixel: CGFloat) -> UIImage? {
-        let srcOpts = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let src = CGImageSourceCreateWithData(data as CFData, srcOpts) else { return nil }
-        let opts = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixel
-        ] as CFDictionary
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { return nil }
-        return UIImage(cgImage: cg)
-    }
-}
-
-extension ImageLoader {
-    /// Заранее подгружает обложки, которые ещё не показаны на экране.
-    nonisolated static func prefetch(_ urls: [URL], maxPixel: CGFloat = 480) {
-        let list = Array(urls.prefix(12))
-        guard !list.isEmpty else { return }
-        let referer = LibSite.current.referer
-        Task.detached(priority: .utility) {
-            var start = 0
-            while start < list.count {
-                let chunk = Array(list[start..<min(start + 4, list.count)])
-                start += 4
-                await withTaskGroup(of: Void.self) { group in
-                    for u in chunk {
-                        group.addTask {
-                            let key = ImageCache.key(u, maxPixel)
-                            if ImageCache.shared.object(forKey: key) != nil { return }
-                            if let img = await ImageLoader.shared.image(u, referer: referer, maxPixel: maxPixel, background: true) {
-                                ImageCache.store(img, key)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Анимированные картинки (GIF, WebP, APNG)
-enum AnimatedLoader {
-    private static let cache: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
-        c.totalCostLimit = 60_000_000
-        return c
-    }()
-
-    static func cached(_ url: URL, _ px: CGFloat) -> UIImage? {
-        cache.object(forKey: "\(url.absoluteString)#\(Int(px))" as NSString)
-    }
-
-    static func load(_ url: URL, maxPixel: CGFloat, referer: String) async -> UIImage? {
-        let key = "\(url.absoluteString)#\(Int(maxPixel))" as NSString
-        if let c = cache.object(forKey: key) { return c }
-        let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            var req = URLRequest(url: url)
-            req.setValue(referer, forHTTPHeaderField: "Referer")
-            req.setValue("image/*", forHTTPHeaderField: "Accept")
-            guard let (data, resp) = try? await RequestGate.engine.data(for: req, session: .shared),
-                  (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true
-            else { return nil }
-            return AnimatedLoader.decode(data, maxPixel: maxPixel)
-        }.value
-        if let img {
-            let frames = max(1, img.images?.count ?? 1)
-            cache.setObject(img, forKey: key, cost: Int(img.size.width * img.size.height * 4) * frames)
-        }
-        return img
-    }
-
-    nonisolated static func decode(_ data: Data, maxPixel: CGFloat) -> UIImage? {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let n = CGImageSourceGetCount(src)
-        let opts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixel
-        ]
-        if n <= 1 {
-            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
-            return UIImage(cgImage: cg)
-        }
-        // Ключи ImageIO для GIF, WebP и APNG записаны строками: так они есть во всех версиях SDK.
-        let dicts = ["{GIF}", "{WebP}", "{PNG}"]
-        func delay(_ i: Int) -> Double {
-            guard let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [String: Any] else { return 0.1 }
-            for name in dicts {
-                if let d = props[name] as? [String: Any] {
-                    let v = (d["UnclampedDelayTime"] as? Double) ?? (d["DelayTime"] as? Double) ?? 0
-                    if v > 0 || d["DelayTime"] != nil || d["UnclampedDelayTime"] != nil {
-                        return v < 0.02 ? 0.1 : v
-                    }
-                }
-            }
-            return 0.1
-        }
-        // Слишком длинные анимации прореживаем, чтобы не съесть память.
-        let step = Int((Double(n) / 90).rounded(.up))
-        var frames: [UIImage] = []
-        var total = 0.0
-        var i = 0
-        while i < n {
-            if let cg = CGImageSourceCreateThumbnailAtIndex(src, i, opts as CFDictionary) {
-                frames.append(UIImage(cgImage: cg))
-            }
-            for j in i..<min(i + step, n) { total += delay(j) }
-            i += step
-        }
-        if frames.isEmpty { return nil }
-        if frames.count == 1 { return frames[0] }
-        return UIImage.animatedImage(with: frames, duration: max(total, 0.4))
-    }
-}
-
 struct AnimatedImageView: UIViewRepresentable {
     let image: UIImage
     var fit = false
@@ -927,10 +718,10 @@ struct AnimatedRemoteImage: View {
                 if let image { AnimatedImageView(image: image, fit: fit).transition(.opacity) }
             }
             .clipped()
-            .task(id: url) {
+            .task(id: url.map { CoverKey($0, maxPixel, LibSite.current.referer) }) {
                 guard !Task.isCancelled else { return }
                 guard let url else { image = nil; return }
-                if let c = AnimatedLoader.cached(url, maxPixel) { image = c; return }
+                if let c = AnimatedLoader.cached(url, maxPixel, referer: LibSite.current.referer) { image = c; return }
                 image = nil
                 if let img = await AnimatedLoader.load(url, maxPixel: maxPixel, referer: LibSite.current.referer), !Task.isCancelled {
                     withAnimation(.easeOut(duration: 0.25)) { image = img }
@@ -957,7 +748,7 @@ struct RemoteImage: View {
             }
             .clipped()
             .contentShape(Rectangle())
-            .task(id: url) { await load() }
+            .task(id: url.map { CoverKey($0, maxPixel, sourceReferer ?? LibSite.current.referer) }) { await load() }
     }
 
     private func load() async {
@@ -978,11 +769,12 @@ struct RemoteImage: View {
             if let img { ImageCache.store(img, key); image = img } else { failed = true }
             return
         }
-        let key = ImageCache.key(url, maxPixel)
+        let referer = sourceReferer ?? LibSite.current.referer
+        let key = ImageCache.key(url, maxPixel, referer: referer)
         if let cached = ImageCache.shared.object(forKey: key) { image = cached; failed = false; return }
         image = nil
         failed = false
-        if let img = await ImageLoader.shared.image(url, referer: sourceReferer ?? LibSite.current.referer, maxPixel: maxPixel) {
+        if let img = await ImageLoader.shared.image(url, referer: referer, maxPixel: maxPixel) {
             ImageCache.store(img, key)
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.25)) { image = img }
@@ -3531,6 +3323,7 @@ final class HistoryStore: ObservableObject {
 // MARK: - Главная
 @MainActor
 final class HomeViewModel: ObservableObject {
+    let covers = CoverPrefetch()
     private let networkSite = LibSite.current
     @Published var fresh: [Anime] = []
     @Published var popular: [Anime] = []
@@ -3564,6 +3357,7 @@ final class HomeViewModel: ObservableObject {
     func load(force: Bool = false) async {
         guard !isLoading else { return }
         if !force && !fresh.isEmpty { return }
+        covers.cancel()
         isLoading = true
         defer { isLoading = false }
         func uniq(_ l: [Anime]) -> [Anime] { var seen = Set<Int>(); return l.filter { seen.insert($0.id).inserted } }
@@ -3577,6 +3371,7 @@ final class HomeViewModel: ObservableObject {
             group.addTask { (.newest, await self.fetch(.newest)) }
             group.addTask { (.top, await self.fetch(.rating)) }
             for await (part, res) in group {
+                guard !Task.isCancelled, networkSite == LibSite.current else { group.cancelAll(); break }
                 guard let r = res else { continue }
                 gotAny = true
                 let list = uniq(r.items)
@@ -3589,14 +3384,14 @@ final class HomeViewModel: ObservableObject {
                 // Обложки тех же размеров, что берут карточки, иначе подгрузка уходит впустую.
                 switch part {
                 case .fresh:
-                    ImageLoader.prefetch(list.prefix(14).compactMap { $0.imageURL }, maxPixel: 480)
+                    covers.start(list.prefix(14).compactMap { $0.imageURL }, maxPixel: 480, site: networkSite, lane: "fresh")
                 case .newest:
-                    ImageLoader.prefetch(list.prefix(10).compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 420)
+                    covers.start(list.prefix(10).compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 420, site: networkSite, lane: "newest")
                 case .popular:
-                    ImageLoader.prefetch(list.prefix(1).compactMap { $0.posterURL }, maxPixel: 720)
-                    ImageLoader.prefetch(list.dropFirst().prefix(14).compactMap { $0.posterURL }, maxPixel: AnimeRow.thumbPixels)
+                    covers.start(list.prefix(1).compactMap { $0.posterURL }, maxPixel: 720, site: networkSite, lane: "hero")
+                    covers.start(list.dropFirst().prefix(14).compactMap { $0.posterURL }, maxPixel: AnimeRow.thumbPixels, site: networkSite, lane: "popular")
                 case .top:
-                    ImageLoader.prefetch(list.prefix(10).compactMap { $0.imageURL }, maxPixel: 480)
+                    covers.start(list.prefix(10).compactMap { $0.imageURL }, maxPixel: 480, site: networkSite, lane: "top")
                 }
             }
         }
@@ -4065,7 +3860,7 @@ struct BlurredCover: View {
 
     private func load() async {
         guard let url else { image = nil; return }
-        let key = "\(url.absoluteString)#blur\(Int(radius))" as NSString
+        let key = "\(LibSite.current.referer)#\(url.absoluteString)#blur\(Int(radius))" as NSString
         if let c = ImageCache.shared.object(forKey: key) { image = c; return }
         guard let src = await ImageLoader.shared.image(url, referer: LibSite.current.referer, maxPixel: Self.source) else { return }
         // Радиус в пикселях маленькой картинки: экран ~390 pt по ширине.
@@ -4615,6 +4410,7 @@ struct HomeView: View {
                 }
             }
             .task { await vm.load() }
+            .onDisappear { vm.covers.cancel() }
         }
     }
 }
@@ -4825,6 +4621,7 @@ final class SearchHistory: ObservableObject {
 // MARK: - Catalog
 @MainActor
 final class CatalogViewModel: ObservableObject {
+    let covers = CoverPrefetch()
     @Published var items: [Anime] = []
     @Published var filter: CatalogFilter
     private let site = LibSite.current
@@ -4841,6 +4638,8 @@ final class CatalogViewModel: ObservableObject {
     /// id недавно добавленных тайтлов: нужны только для пометок в списке «Последние обновления»
     @Published private(set) var newIDs: Set<Int> = []
     private var newIDsLoaded = false
+    private var marksTicket: UUID?
+    var marksLoadID: Int? { showsUpdateMarks && !items.isEmpty ? generation : nil }
 
     init() {
         let key = "catalog.filters.v1." + LibSite.current.key
@@ -4865,20 +4664,28 @@ final class CatalogViewModel: ObservableObject {
     var showsUpdateMarks: Bool { site.isBook && filter.sortBy == .lastEpisode }
 
     func loadNewIDs() async {
-        guard showsUpdateMarks, !newIDsLoaded else { return }
-        newIDsLoaded = true
+        guard marksLoadID != nil, !newIDsLoaded else { return }
+        let ticket = UUID()
+        marksTicket = ticket
+        defer { if marksTicket == ticket { marksTicket = nil } }
         var f = CatalogFilter()
         f.sortBy = .newest
         var ids = Set<Int>()
         for pg in 1...3 {
-            guard let r = try? await RequestGate.inBackground({ try await AnimelibAPI.shared.catalog(filter: f, page: pg, site: site) }) else { break }
+            guard !Task.isCancelled, marksTicket == ticket, showsUpdateMarks else { return }
+            guard let r = try? await RequestGate.inBackground({
+                try await AnimelibAPI.shared.catalog(filter: f, page: pg, site: site)
+            }) else { return }
+            guard !Task.isCancelled, marksTicket == ticket, showsUpdateMarks else { return }
             ids.formUnion(r.items.map { $0.id })
+            newIDs = ids
             if !r.hasNext { break }
         }
-        newIDs = ids
+        newIDsLoaded = true
     }
 
     func reload() async {
+        covers.cancel()
         generation += 1
         loadedQuery = filter.query
         page = 1; hasNext = true; error = nil
@@ -4907,7 +4714,7 @@ final class CatalogViewModel: ObservableObject {
             let known = Set(items.map(\.id))
             let fresh = r.items.filter { !known.contains($0.id) }
             items += fresh
-            ImageLoader.prefetch(fresh.compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 520)
+            covers.start(fresh.compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 520, site: site)
             hasNext = r.hasNext
             page = r.next
         } catch {
@@ -5423,7 +5230,6 @@ struct CatalogView: View {
                     ForEach(vm.items) { anime in
                         TitleLink(anime: anime) { AnimeCard(anime: anime, status: favStatus(anime), mark: vm.showsUpdateMarks ? (vm.newIDs.contains(anime.id) ? "НОВОЕ" : "НОВАЯ ГЛАВА") : nil) }
                             .buttonStyle(.pressable)
-                            .task { await vm.loadNewIDs() }
                             .onAppear {
                                 if vm.items.suffix(8).contains(where: { $0.id == anime.id }) { Task { await vm.loadMore() } }
                             }
@@ -5456,6 +5262,8 @@ struct CatalogView: View {
             .sheet(isPresented: $showFilters) { FilterSheet(vm: vm) }
             .onChange(of: vm.filter) { _ in vm.persistFilters() }
             .task { if vm.items.isEmpty { await vm.reload() } }
+            .task(id: vm.marksLoadID) { await vm.loadNewIDs() }
+            .onDisappear { vm.covers.cancel() }
             .task { await SiteListSync.syncIfDue() }
 
             .task(id: vm.filter.query) {
@@ -5543,6 +5351,7 @@ struct AuthorRef: Hashable {
 
 @MainActor
 final class AuthorViewModel: ObservableObject {
+    let covers = CoverPrefetch()
     @Published var items: [Anime] = []
     @Published var isLoading = false
     @Published var error: String?
@@ -5570,7 +5379,7 @@ final class AuthorViewModel: ObservableObject {
             let known = Set(items.map { $0.id })
             let fresh = r.items.filter { !known.contains($0.id) }
             items += fresh
-            ImageLoader.prefetch(fresh.compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 520)
+            covers.start(fresh.compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 520, site: site)
             page += 1
             if fresh.isEmpty || !r.hasNext { finished = true }
             error = nil
@@ -5640,6 +5449,7 @@ struct AuthorView: View {
         .background(AppBackground())
         .navigationTitle(author.name)
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { vm.covers.cancel() }
         .task { await vm.loadMore() }
     }
 }
@@ -6112,10 +5922,6 @@ final class CommentsViewModel: ObservableObject {
 
     private func q(_ n: String, _ v: String) -> URLQueryItem { URLQueryItem(name: n, value: v) }
 
-    private func firstPageQuery() -> [URLQueryItem] {
-        [q("post_id", String(animeID)), q("post_type", type), q("page", "1")]
-    }
-
     /// id комментариев, пришедших по запросу конкретной страницы манги (как делает сайт: `post_page`).
     @Published var pageIDs: [Int: Set<Int>] = [:]
     @Published var loadingPages: Set<Int> = []
@@ -6213,17 +6019,13 @@ final class CommentsViewModel: ObservableObject {
             // A chapter page may overlap prefetched post_page data.
             if hasNext == false || list.isEmpty || (fresh.isEmpty && (type != "chapter" || hasNext == nil)) { finished = true }
             error = nil
-            if items.isEmpty {
-                let diagnostic = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery())
-                if generation.matches(ticket) { debug = diagnostic }
-            }
+            if items.isEmpty { debug = "Сервер вернул пустой список комментариев." }
         } catch {
             guard generation.matches(ticket), !Task.isCancelled else { return }
             finished = true
             if items.isEmpty {
                 self.error = error.localizedDescription
-                let diagnostic = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery())
-                if generation.matches(ticket) { debug = diagnostic }
+                debug = APIError.diagnostic(error)
             }
         }
     }
@@ -8366,12 +8168,12 @@ struct ProfileBanner: View {
             }
         }
         .task(id: url) {
-            if let c = AnimatedLoader.cached(url, 2400) {
+            if let c = AnimatedLoader.cached(url, 2400, referer: LibSite.current.referer) {
                 image = c
                 ratio?.wrappedValue = c.size.width / max(c.size.height, 1)
                 return
             }
-            if let img = await AnimatedLoader.load(url, maxPixel: 2400, referer: LibSite.current.referer) {
+            if let img = await AnimatedLoader.load(url, maxPixel: 2400, referer: LibSite.current.referer), !Task.isCancelled {
                 withAnimation(.easeOut(duration: 0.25)) {
                     image = img
                     ratio?.wrappedValue = img.size.width / max(img.size.height, 1)
@@ -9862,7 +9664,7 @@ struct FitImage: View {
             if let img { ImageCache.store(img, key); image = img } else { failed = true }
             return
         }
-        let key = ImageCache.key(url, 1600)
+        let key = ImageCache.key(url, 1600, referer: LibSite.ranobe.referer)
         if let c = ImageCache.shared.object(forKey: key) { image = c; return }
         if let img = await ImageLoader.shared.image(url, referer: LibSite.ranobe.referer, maxPixel: 1600) {
             ImageCache.store(img, key)
@@ -15255,12 +15057,7 @@ struct NovelReaderView: View {
             guard accepts(token) else { return }
             if result.isEmpty {
                 error = "Текст главы пуст или недоступен."
-                if !offlineOnly, let slug = novel.slugUrl {
-                    let diagnostic = await AnimelibAPI.shared.rawText(NovelService.chapterPath(slug: slug),
-                                                                    query: NovelService.chapterQuery(ch))
-                    guard accepts(token) else { return }
-                    debug = diagnostic
-                }
+                if !offlineOnly { debug = "В ответе нет доступных блоков текста." }
             } else {
                 if let requestedAnchor { readingAnchor = requestedAnchor }
                 requestedAnchor = nil
@@ -15620,6 +15417,7 @@ struct ChapterSearchSheet: View {
 // MARK: - Похожие тайтлы
 @MainActor
 final class SimilarViewModel: ObservableObject {
+    let covers = CoverPrefetch()
     @Published var similar: [Anime] = []
     @Published var related: [Anime] = []
     @Published var adapt: [Anime] = []
@@ -15629,14 +15427,17 @@ final class SimilarViewModel: ObservableObject {
 
     func load(_ a: Anime) async {
         guard loadedFor != a.id, let slug = a.slugUrl else { return }
+        let site = LibSite.current
         loadedFor = a.id
         let r = await AnimelibAPI.shared.similarTitles(slug: slug)
+        guard loadedFor == a.id else { return }
+        guard !Task.isCancelled, LibSite.current == site else { loadedFor = nil; return }
         similar = r.similar
         related = r.related
         adapt = r.adapt
         note = r.note
         loaded = true
-        ImageLoader.prefetch((r.similar + r.related + r.adapt).compactMap { $0.imageURL }, maxPixel: 320)
+        covers.start((r.similar + r.related + r.adapt).compactMap { $0.imageURL }, maxPixel: 320, site: site)
     }
 }
 

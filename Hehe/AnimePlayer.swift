@@ -450,9 +450,7 @@ final class PlayerViewModel: ObservableObject {
         } catch {
             guard !Task.isCancelled, !stopped, loadGeneration == generation, sessionIsCurrent else { return }
             self.error = error.localizedDescription
-            let a = await AnimelibAPI.shared.rawText("/episodes/\(episodeID)")
-            guard !Task.isCancelled, !stopped, loadGeneration == generation, sessionIsCurrent else { return }
-            debug = a
+            debug = APIError.diagnostic(error)
         }
     }
 

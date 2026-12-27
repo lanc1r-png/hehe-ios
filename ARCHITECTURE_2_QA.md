@@ -33,3 +33,12 @@ ChapterLoad alone does not measure first visible content. Compare original downl
 Stage 01 run 52078470963 produced verified universal and compact IPAs of 9540124 and 7567969 bytes. The paired comparison uses the current run's exact unsigned inputs, not an earlier build. Run `python3 scripts/release-size.py` from the repository root on the build Mac after creating both original IPAs with the workflow. Use a fresh output directory. Original artifacts remain the fallback.
 
 Archive Hehe-dSYMs separately by commit and UUID. Retain the matching pair before distribution. The experiment checks UUIDs, arm64, bytes of __TEXT after load commands, resources, permissions, both IPA sizes and the compact comparison. It does not validate real crash symbolication, signing or launch. On the test iPhone, verify a signed in-place upgrade, widget/App Group, a symbolicated test stack against these dSYMs, offline chapter, zoom, player and native navigation before making this the default. Do not remove the original artifacts.
+
+## 03 · Networking
+
+Run Tests/run-reader-tests.sh including the cover retry policy and controlled network queue test. Compare stage 02 and this build on iPhone 17 with the same account, site and network. Record engine sent/joined/cache hits and 429s, HTTP transactions, bytes and time to first useful content. Compare cold and warm runs separately.
+
+- Home → catalog → author → back, rapid site changes and a stalled background cover. A visible subscriber may promote the pending read and must survive cancellation of prefetch. Verify cached covers offline, GIFs, large avatars and source-specific covers.
+- Verify that HTTP 404, invalid bytes and offline errors do not trigger immediate cover retries. Simulate 429 with Retry-After. Only speculative cover jobs may be discarded, never an explicit user read, download or write. Reopen after cooldown.
+- Cancel newest markers before page 2 and refresh. Check empty comments, unavailable episode, empty novel and normal playback. No extra GET for diagnostics. No change to source-page resolution, zoom or offline data.
+- Prefetch starts after 250 ms, up to 8 distinct covers per lane. These are tuning choices. Profile device traces before claiming speedups or changing them.

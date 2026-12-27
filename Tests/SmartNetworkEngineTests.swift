@@ -14,7 +14,7 @@ private final class StubHTTP: URLProtocol {
         Self.hits[path, default: 0] += 1
         let hit = Self.hits[path, default: 0]
         Self.lock.unlock()
-        let status = (path == "/limited" || path == "/write") && hit == 1 ? 429 : 200
+        let status = (path == "/limited" || path == "/write" || path == "/prefetch-limit") && hit == 1 ? 429 : 200
         let metadata = path == "/api/constants" || path == "/api/manga"
         let cacheControl = metadata && request.url?.query != "no-store" ? "private, max-age=60" : "no-store"
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { [weak self] in
@@ -155,6 +155,37 @@ struct SmartNetworkEngineTests {
         precondition(snapshot.joined == 0 && snapshot.cacheEntries == 0)
     }
 
+    static func coverPromotion() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [ControlledHTTP.self]
+        let session = URLSession(configuration: cfg)
+        let engine = SmartNetworkEngine()
+        let hold = URLRequest(url: URL(string: "https://images.example/file?holding")!)
+        let cover = URLRequest(url: URL(string: "https://images.example/file?promoted")!)
+        let first = Task { try await engine.data(for: hold, session: session, background: true) }
+        try await ControlledHTTP.waitFor("holding", 1)
+        let prefetch = Task {
+            try await engine.data(for: cover, session: session, background: true, coalesce: true, speculative: true)
+        }
+        for _ in 0..<300 {
+            if await engine.snapshot().hosts.first?.queued == 1 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let visible = Task { try await engine.data(for: cover, session: session, coalesce: true) }
+        // Only a foreground subscriber may start before the background slot opens.
+        try await ControlledHTTP.waitFor("promoted", 1)
+        let snapshot = await engine.snapshot()
+        precondition(snapshot.joined == 1 && snapshot.sent == 2)
+        prefetch.cancel()
+        do { _ = try await prefetch.value; preconditionFailure("prefetch survived cancellation") }
+        catch is CancellationError {}
+        ControlledHTTP.release("promoted", 1)
+        _ = try await visible.value
+        ControlledHTTP.release("holding", 1)
+        _ = try await first.value
+        precondition(ControlledHTTP.count("promoted") == 1)
+    }
+
     static func main() async throws {
         let now = Date(timeIntervalSince1970: 0)
         precondition(SmartNetworkPolicy.retryAfter("120", now: now, strikes: 1) == 120)
@@ -232,6 +263,18 @@ struct SmartNetworkEngineTests {
         try await isolatedRace("race-refresh", invalidation: false)
         try await isolatedRace("race-refresh-erase", invalidation: false)
         try await explicitCookieDoesNotJoin()
+        try await coverPromotion()
+        let warm = request("cdn.example", "/prefetch-limit")
+        let limitedCover = try await engine.data(for: warm, session: session, background: true,
+                                                 coalesce: true, speculative: true)
+        precondition((limitedCover.1 as? HTTPURLResponse)?.statusCode == 429)
+        precondition(StubHTTP.count("/prefetch-limit") == 1)
+        do {
+            _ = try await engine.data(for: request("cdn.example", "/skip"), session: session,
+                                      background: true, coalesce: true, speculative: true)
+            preconditionFailure("speculative read was queued during cooldown")
+        } catch is CancellationError {}
+        precondition(StubHTTP.count("/skip") == 0)
         print("Smart network tests passed")
     }
 }

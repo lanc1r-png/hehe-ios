@@ -14,6 +14,12 @@ import PhotosUI
 // MARK: - API
 enum APIError: LocalizedError {
     case badURL, http(Int, String), noVideo
+
+    static func diagnostic(_ error: Error) -> String {
+        if case APIError.http(let code, _) = error { return "HTTP \(code)" }
+        if let transport = error as? URLError { return "URLSession \(transport.errorCode)" }
+        return "Не удалось обработать ответ."
+    }
     var errorDescription: String? {
         switch self {
         case .badURL: return "Некорректный адрес запроса"
@@ -541,23 +547,6 @@ actor AnimelibAPI {
             throw APIError.http(http.statusCode, String(data: data.prefix(1500), encoding: .utf8) ?? "")
         }
         return data
-    }
-
-    func rawText(_ path: String, query: [URLQueryItem] = [], token: String? = nil) async -> String {
-        guard var comps = URLComponents(string: apiURL + path) else { return "bad url" }
-        if !query.isEmpty { comps.queryItems = query }
-        guard let url = comps.url else { return "bad url" }
-        var req = URLRequest(url: url)
-        for (k, v) in siteHeaders { req.setValue(v, forHTTPHeaderField: k) }
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let t = token { req.setValue("Bearer " + t, forHTTPHeaderField: "Authorization") }
-        do {
-            let (data, resp) = try await send(req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            return "HTTP \(code)\n" + (String(data: data.prefix(1800), encoding: .utf8) ?? "")
-        } catch {
-            return "Ошибка: \(error.localizedDescription)"
-        }
     }
 
     func details(slug: String) async throws -> Anime {

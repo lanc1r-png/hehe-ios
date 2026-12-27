@@ -360,3 +360,8 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 ## 2026-12-27 · Architecture 2.0 / 02
 - architecture/02-release-size from c224491 (PR 74, run 52078470963 passed and both IPA checksums verified). Draft stacked on stage 01. CI retains normal artifacts and tests copied binaries with Apple strip and matching dSYMs. scripts/release-size.py, Tests/test-release-size.py, build-ipa.yml, ARCHITECTURE_2_QA.md.
 - Synthetic checks and local reference verification passed. Check CI comparison.json, UUIDs, real device and symbolication before promotion. No merge or default distribution change.
+
+## 2026-12-27 · Architecture 2.0 / 03
+- architecture/03-networking stacked on PR 75 c9fe9f0, run 52080483078 passed. Stage 02 compact 7567967 → 5366556 bytes, UUIDs verified. No merge.
+- CoverImages.swift, CoverRequestPolicy.swift, App.swift, SmartNetworkEngine.swift, LibAPI.swift, AnimePlayer.swift. Cancel owned prefetch, promote visible reads, scope decoded caches, suppress duplicate diagnostics, honor host cooldown and retry temporary errors only. Added CoverRequestTests and SmartNetworkEngineTests in the regression runner. See ARCHITECTURE_2_QA.md.
+- Local IPA Python suites, icon validation and bash syntax checked. Swift, Release and new IPA require CI. Device timings and signed QA pending. Next stage 04 after review.
