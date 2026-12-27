@@ -102,3 +102,6 @@ swiftc Hehe/ScreenProjections.swift Tests/ScreenProjectionTests.swift -o "$temp/
 
 swiftc Hehe/AnimePlaybackPolicy.swift Hehe/WatchProgressStore.swift Tests/WatchProgressTests.swift -o "$temp/watch-progress-tests"
 "$temp/watch-progress-tests"
+
+swiftc Hehe/ReadingPosition.swift Hehe/ReadPosStore.swift Hehe/SessionContextPolicy.swift Tests/ReleaseContinuityTests.swift -o "$temp/release-continuity"
+"$temp/release-continuity"

@@ -205,6 +205,14 @@ enum BackupManager {
     @MainActor private static let autosaves = SnapshotWriter<Bool>()
     @MainActor private static var autoLease: StorageBackgroundTask?
 
+    /// Snapshot() reads defaults, so pending in-memory changes must be
+    /// committed before the background writer sees an export request.
+    @MainActor static func flushProgress() {
+        ProgressStore.shared.flush()
+        ReadPosStore.shared.flush()
+        ActivityStore.shared.flush()
+    }
+
     @MainActor static func scheduleAuto() {
         if autoLease == nil { autoLease = StorageBackgroundTask("yume.backup.auto") }
         autosaves.submit(true, save: { _ in

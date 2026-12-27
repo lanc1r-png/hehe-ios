@@ -2144,6 +2144,7 @@ struct SettingsView: View {
     private func exportBackup() {
         guard !preparingBackup else { return }
         preparingBackup = true
+        BackupManager.flushProgress()
         Task { @MainActor in
             defer { preparingBackup = false }
             if let url = await StorageIO.run(on: StorageIO.backups, { BackupManager.shareURL() }) {
@@ -3202,7 +3203,7 @@ struct RootView: View {
         .preferredColorScheme(scheme)
         .onChange(of: router.tab) { _ in Haptics.select() }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { ProgressStore.shared.flush(); ReadPosStore.shared.flush(); ActivityStore.shared.flush(); WidgetBridge.shared.refresh() }
+            if phase != .active { BackupManager.flushProgress(); WidgetBridge.shared.refresh() }
             if phase == .background { BackupManager.scheduleAuto() }
             if phase == .active { WidgetBridge.shared.refresh(); Task { await FavUpdater.refreshIfDue() } }
         }
@@ -7427,21 +7428,22 @@ enum NovelService {
 
 // MARK: - Ранобэ: что уже прочитано
 /// Отправка прочитанных глав на сайт (как делает сайт: POST .../chapters/{id}/view). Только для вошедших в аккаунт.
+@MainActor
 enum SiteSync {
-    private static var sent = Set<String>()
+    private static var sent = ChapterViewRegistry()
 
     static func view(novelID: Int, chapterID: Int) {
-        guard let token = Keychain.get("lib.token"), !token.isEmpty else { return }
+        let session = AuthStore.shared.sessionStamp
         let site = LibSite.current
-        guard site.isBook else { return }
-        let key = "\(site.key):\(novelID):\(chapterID)"
-        guard sent.insert(key).inserted else { return }
+        guard site.isBook, let token = session.token, !token.isEmpty,
+              let receipt = sent.begin(session: session, site: site.key, title: novelID, chapter: chapterID) else { return }
         let path = "\(site.apiPath)/\(novelID)/chapters/\(chapterID)/view"
-        Task.detached(priority: .utility) {
+        Task(priority: .utility) {
+            guard AuthStore.shared.matches(session) else { return }
             do {
-                _ = try await AnimelibAPI.shared.rawData(path, token: token, method: "POST", json: [:])
+                _ = try await AnimelibAPI.shared.rawData(path, token: token, method: "POST", json: [:], site: site)
             } catch {
-                await MainActor.run { _ = SiteSync.sent.remove(key) }
+                sent.retry(receipt)
             }
         }
     }
@@ -7478,55 +7480,6 @@ final class ReadStore: ObservableObject {
         read = [:]; last = [:]
         UserDefaults.standard.removeObject(forKey: "read.v1")
         UserDefaults.standard.removeObject(forKey: "readlast.v1")
-    }
-}
-
-@MainActor
-final class ReadPosStore {
-    static let shared = ReadPosStore()
-    private var items: [String: ReadPos] = [:]
-    private let key = "readpos.v1"
-
-    init() {
-        if let d = UserDefaults.standard.data(forKey: key),
-           let v = try? JSONDecoder().decode([String: ReadPos].self, from: d) { items = v }
-    }
-
-    func get(_ k: Int) -> ReadPos? { items[String(k)] }
-
-    private var saveTask: Task<Void, Never>?
-    private var dirty = false
-
-    func set(_ k: Int, _ pos: ReadPos) {
-        dirty = true
-        items[String(k)] = pos
-        if items.count > 300 {
-            let keep = items.sorted { $0.value.t > $1.value.t }.prefix(250)
-            items = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
-        }
-        // на диск не чаще раза в секунду: при прокрутке позиция меняется десятки раз
-        saveTask?.cancel()
-        saveTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard !Task.isCancelled, let self else { return }
-            self.flush()
-        }
-    }
-
-    func flush() {
-        saveTask?.cancel()
-        saveTask = nil
-        guard dirty, let data = try? JSONEncoder().encode(items) else { return }
-        UserDefaults.standard.set(data, forKey: key)
-        dirty = false
-    }
-
-    func clear() {
-        saveTask?.cancel()
-        saveTask = nil
-        dirty = false
-        items = [:]
-        UserDefaults.standard.removeObject(forKey: key)
     }
 }
 

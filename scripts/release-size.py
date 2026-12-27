@@ -1,5 +1,6 @@
 """Measure Apple's strip on copies of the validated, unsigned Release pair."""
 import hashlib
+import os
 import json
 from pathlib import Path
 import runpy
@@ -84,6 +85,11 @@ def strip_copy(name, work, symbols):
     check_uuid(binary)
 
 
+def baseline_delta(reference, candidate):
+    return {key: candidate[key] - reference[key] for key in
+            ("ipa_bytes", "unpacked_app_bytes", "executable_bytes", "assets_bytes", "widget_bytes")}
+
+
 def main():
     out = Path("release-experiment").resolve()
     symbols = out / "symbols"
@@ -118,6 +124,22 @@ def main():
             Path(str(target) + ".sha256").write_text(after["sha256"] + "  " + target.name + "\n")
     with zipfile.ZipFile(targets[0]) as first, zipfile.ZipFile(targets[1]) as second:
         verify["verify_compact"](first, second)
+    baseline = json.loads((Path(__file__).resolve().parents[1] / "Tests/Baselines/5f2c167.json").read_text())
+    report["baseline_commit"] = "5f2c1674716fd35449397d537c146c8e03690079"
+    summary = ["## Unsigned Release vs 5f2c167 (bytes)", "",
+               "| Variant | IPA | Δ IPA | Unpacked .app | Δ .app |",
+               "|---|---:|---:|---:|---:|"]
+    for source, variant in zip(inputs, ("universal", "compact")):
+        for phase, label in (("before", "regular"), ("after", "stripped experiment")):
+            current = report[source][phase]
+            delta = baseline_delta(baseline[variant], current)
+            report[source][phase + "_delta_vs_baseline"] = delta
+            summary.append(f"| {variant} {label} | {current['ipa_bytes']} | {delta['ipa_bytes']:+d} | "
+                           f"{current['unpacked_app_bytes']} | {delta['unpacked_app_bytes']:+d} |")
+    summary += ["", "Both rows use the corresponding regular baseline. Installed size requires a signed device test.", ""]
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as log:
+            log.write("\n".join(summary))
     output = json.dumps(report, indent=2)
     (out / "comparison.json").write_text(output + "\n")
     print(output)
