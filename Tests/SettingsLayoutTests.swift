@@ -8,6 +8,21 @@ import Foundation
         precondition(SettingsPlatform.swipe(x: 65, y: 4, width: 320, rtl: false) == 1)
         precondition(SettingsPlatform.swipe(x: 165, y: 4, width: 320, rtl: true) == -2)
         precondition(SettingsPlatform.swipe(x: -70, y: 4, width: 320, rtl: false) == -1)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = Date(timeIntervalSince1970: 86400 * 10 + 60)
+        func status(_ date: Date?, _ failure: Bool = false, _ pending: Bool = false,
+                    _ external: Bool = false) -> SettingsBackupStatus {
+            SettingsBackupStatus.resolve(date: date, failed: failure, pending: pending,
+                                         external: external, now: now, calendar: calendar)
+        }
+        precondition(status(nil) == .missing)
+        precondition(status(now) == .today)
+        precondition(status(now.addingTimeInterval(-120)) == .yesterday)
+        precondition(status(.distantPast) == .dated(.distantPast))
+        precondition(status(now, false, false, true) == .external)
+        precondition(status(now, false, true, true) == .pending)
+        precondition(status(now, true, true, true) == .failed)
         let sections = SettingsGroup.allCases
         precondition(SettingsUsage.chapters(1) == "1 глава")
         precondition(SettingsUsage.chapters(23) == "23 главы")

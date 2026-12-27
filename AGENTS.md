@@ -453,3 +453,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-28 · Settings 2.1 · 02
 - settings21/02-visual on settings21/01-dock (2067a49b). After #100. App, SettingsComponents and SettingsPlatformDock. Reuse theme luminance for readable icons. Next 03 backup and storage status. Local Python IPA checks, icon and runner syntax before push. Swift tests and Release via Actions, visual and device validation pending.
+
+## 2026-12-28 · Settings 2.1 · 03
+- settings21/03-status on settings21/02-visual (6a25d1ca). After #101. Read metadata and image cache usage off main, show backup review and error states, test calendar and precedence. No changes to backup writes. Local Python IPA checks, icon and runner syntax before push. Swift tests and Release via Actions, visual and device validation pending.

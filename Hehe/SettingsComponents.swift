@@ -34,6 +34,7 @@ struct SettingsBackdrop: View {
 struct SettingsCategoryRow: View {
     let category: SettingsCategory
     let value: String?
+    var valueColor: Color = .secondary
     @Environment(\.dynamicTypeSize) private var type
 
     private var title: some View {
@@ -50,11 +51,11 @@ struct SettingsCategoryRow: View {
                         HStack(spacing: 8) {
                             title.fixedSize()
                             Spacer(minLength: 0)
-                            Text(value).font(.subheadline).foregroundStyle(.secondary).fixedSize()
+                            Text(value).font(.subheadline).foregroundStyle(valueColor).fixedSize()
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             title
-                            Text(value).font(.subheadline).foregroundStyle(.secondary)
+                            Text(value).font(.subheadline).foregroundStyle(valueColor)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
