@@ -6,6 +6,7 @@ struct SettingsPlatformDock: View {
     @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var pending: String?
     @Namespace private var highlight
@@ -36,7 +37,7 @@ struct SettingsPlatformDock: View {
                 Image(systemName: item.symbol)
                     .font(.system(size: 22, weight: .medium))
                     .frame(height: 25)
-                    .foregroundStyle(active ? accent : Color.secondary)
+                    .foregroundStyle(active ? accent.settingsInk(dark: scheme == .dark, increased: contrast == .increased) : Color.secondary)
                 Text(item.name)
                     .font(.caption.weight(active ? .bold : .medium))
                     .foregroundStyle(active ? Color.primary : Color.secondary)
