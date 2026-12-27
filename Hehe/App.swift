@@ -1375,12 +1375,12 @@ actor AnimelibAPI {
         try await get("/episodes/\(id)", as: Envelope<EpisodeDetail>.self).data
     }
 
-    private(set) var variantNote = ""
-
-    private func videoServers() async throws -> [VideoServer] {
+    private func videoServers(session: AccountSessionStamp) async throws -> [VideoServer] {
         if let c = cachedServers, !c.isEmpty { return c }
         let q = [URLQueryItem(name: "fields[]", value: "videoServers")]
-        let data = try await rawData("/constants", query: q)
+        let data = try await rawData("/constants", query: q, site: .anime, authSnapshot: .captured(session.token))
+        try Task.checkCancellation()
+        guard await AuthStore.shared.matches(session) else { throw CancellationError() }
         guard let root = J.obj(data) as? [String: Any] else { return [] }
         let d = (root["data"] as? [String: Any]) ?? root
         let arr = (d["videoServers"] as? [[String: Any]]) ?? []
@@ -1392,12 +1392,15 @@ actor AnimelibAPI {
         return list
     }
 
-    func variants(episodeID: Int) async throws -> [PlayableVariant] {
-        let token = Keychain.get("lib.token")
-        async let dataTask = rawData("/episodes/\(episodeID)", token: token)
-        async let serversTask = videoServers()
+    func variants(episodeID: Int, session: AccountSessionStamp) async throws -> (variants: [PlayableVariant], note: String) {
+        try Task.checkCancellation()
+        guard await AuthStore.shared.matches(session) else { throw CancellationError() }
+        async let dataTask = rawData("/episodes/\(episodeID)", token: session.token, site: .anime, authSnapshot: .captured(session.token))
+        async let serversTask = videoServers(session: session)
         let data = try await dataTask
         let servers = (try? await serversTask) ?? []
+        try Task.checkCancellation()
+        guard await AuthStore.shared.matches(session) else { throw CancellationError() }
         let mainServer = servers.first { ($0.id ?? "").lowercased().contains("main") } ?? servers.first
         let base: String? = mainServer?.url
         let otherBases: [String] = servers.compactMap { $0.url }.filter { $0 != base }
@@ -1459,11 +1462,9 @@ actor AnimelibAPI {
                 note = "Animelib: сервер не отдал этот плеер (в ответе: \(list.isEmpty ? "пусто" : list))"
             }
         }
-        variantNote = note
-
         let result = native + web
         if result.isEmpty { throw APIError.noVideo }
-        return result
+        return (result, note)
     }
 
     private func absolute(_ href: String, base: String) -> String {
@@ -7240,8 +7241,10 @@ final class ProgressStore: ObservableObject {
     }
 
     func update(_ id: Int, position: Double, duration: Double) {
-        let new = WatchProgress(position: position, duration: duration, updated: Date())
+        guard position.isFinite, position >= 0 else { return }
         let old = items[String(id)]
+        let knownDuration = AnimePlaybackPolicy.normalizedDuration(duration, previous: old?.duration)
+        let new = WatchProgress(position: position, duration: knownDuration, updated: Date())
         // перерисовываем экраны только при заметных изменениях, а не каждые 5 секунд
         if old == nil || old?.finished != new.finished || abs((old?.position ?? 0) - position) >= 30 {
             objectWillChange.send()
@@ -7459,6 +7462,8 @@ struct WebPlayerView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     static func dismantleUIView(_ v: WKWebView, coordinator: Coordinator) {
+        coordinator.onStream = nil
+        coordinator.onFullscreen = nil
         v.configuration.userContentController.removeScriptMessageHandler(forName: "hehe")
         v.stopLoading()
         v.loadHTMLString("", baseURL: nil)
@@ -7533,7 +7538,7 @@ struct FullscreenPlayer: UIViewControllerRepresentable {
     let player: AVPlayer?
     var onPiPStart: () -> Void = {}
     var onPiPStop: () -> Void = {}
-    var onRestore: () -> Void = {}
+    var onRestore: () -> Bool = { false }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -7554,10 +7559,13 @@ struct FullscreenPlayer: UIViewControllerRepresentable {
             parent.onPiPStop()
         }
 
+        func playerViewController(_ pvc: AVPlayerViewController, failedToStartPictureInPictureWithError error: Error) {
+            parent.onPiPStop()
+        }
+
         func playerViewController(_ pvc: AVPlayerViewController,
                                   restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
-            parent.onRestore()
-            completionHandler(true)
+            completionHandler(parent.onRestore())
         }
     }
 
@@ -7623,6 +7631,51 @@ final class PlayerViewModel: ObservableObject {
     private var observedPlayer: AVPlayer?
     private var stopped = false
     private var loadGeneration = UUID()
+    private var playbackSession: AccountSessionStamp?
+    private var selectionGate = PlaybackCallbackGate()
+    private var fullscreenGate = PlaybackCallbackGate()
+    private var resolveTask: Task<Void, Never>?
+    private var resumeSeekPending = false
+    private var fullscreenSeekPending = false
+    var selectionTicket: UUID { selectionGate.ticket }
+    var fullscreenTicket: UUID { fullscreenGate.ticket }
+
+    private var sessionIsCurrent: Bool {
+        guard let playbackSession else { return false }
+        return AuthStore.shared.matches(playbackSession)
+    }
+
+    private func invalidateSelection() {
+        selectionGate.invalidate()
+        resolveTask?.cancel()
+        resolveTask = nil
+        isResolving = false
+        lastWebStream = nil
+    }
+
+    private func clearFullscreen(save: Bool) {
+        if let p = fsPlayer, p !== player {
+            if save { saveFullscreenProgress(p) }
+            p.pause()
+        }
+        fullscreenGate.invalidate()
+        fullscreenSeekPending = false
+        fsStatusObs = nil
+        fsPlayer = nil
+        pipActive = false
+        showNative = false
+    }
+
+    private func saveFullscreenProgress(_ p: AVPlayer) {
+        guard !stopped, sessionIsCurrent, !fullscreenSeekPending,
+              p.currentItem?.status == .readyToPlay, episodeID != 0 else { return }
+        let t = p.currentTime().seconds
+        let d = p.currentItem?.duration.seconds ?? 0
+        guard d.isFinite, d > 0, AnimePlaybackPolicy.validProgress(position: t, duration: d) else { return }
+        lastPosition = t
+        ProgressStore.shared.update(episodeID, position: t, duration: d)
+        markWatched(t)
+    }
 
     var usesWeb: Bool {
         guard let v = current, v.isWeb else { return false }
@@ -7634,8 +7687,15 @@ final class PlayerViewModel: ObservableObject {
         let generation = UUID()
         loadGeneration = generation
         let prevTitle = current?.title
+        let session = AuthStore.shared.sessionStamp
+        savePosition()
+        clearFullscreen(save: true)
+        invalidateSelection()
+        playbackSession = session
         isLoading = true; error = nil
+        defer { if loadGeneration == generation { isLoading = false } }
         detachObserver(); player?.pause(); player = nil
+        resumeSeekPending = false
         variants = []; current = nil; qualities = []; currentQuality = nil
         showWeb = false; note = nil; debug = ""; sourceNote = ""
         playbackError = nil; lastWebStream = nil; statusObs = nil
@@ -7648,23 +7708,25 @@ final class PlayerViewModel: ObservableObject {
         ActivityStore.shared.episodeOpened()
         lastPosition = Settings.bool("set.resume", true) ? ProgressStore.shared.position(episodeID) : 0
         do {
-            let loaded = try await AnimelibAPI.shared.variants(episodeID: episodeID)
-            let loadedNote = await AnimelibAPI.shared.variantNote
-            guard !Task.isCancelled, !stopped, loadGeneration == generation else { return }
-            variants = loaded
-            sourceNote = loadedNote
+            let result = try await AnimelibAPI.shared.variants(episodeID: episodeID, session: session)
+            guard !Task.isCancelled, !stopped, loadGeneration == generation, sessionIsCurrent else { return }
+            variants = result.variants
+            sourceNote = result.note
             if let first = variants.first { select(variants.first(where: { $0.title == prevTitle }) ?? first) }
         } catch {
-            guard !Task.isCancelled, !stopped, loadGeneration == generation else { return }
+            guard !Task.isCancelled, !stopped, loadGeneration == generation, sessionIsCurrent else { return }
             self.error = error.localizedDescription
             let a = await AnimelibAPI.shared.rawText("/episodes/\(episodeID)")
-            guard !Task.isCancelled, !stopped, loadGeneration == generation else { return }
+            guard !Task.isCancelled, !stopped, loadGeneration == generation, sessionIsCurrent else { return }
             debug = a
         }
-        isLoading = false
     }
 
     func select(_ v: PlayableVariant) {
+        guard !stopped, sessionIsCurrent, variants.contains(where: { $0.id == v.id }) else { return }
+        savePosition()
+        clearFullscreen(save: true)
+        invalidateSelection()
         note = nil
         playbackError = nil
         statusObs = nil
@@ -7676,7 +7738,13 @@ final class PlayerViewModel: ObservableObject {
             savePosition(); detachObserver()
             player?.pause(); player = nil
             // Сначала веб-плеер Kodik: качество выбирается в нём, а родной плеер открывается по кнопке «на весь экран».
-            if Settings.bool("set.kodikDirect", false) { Task { await playKodik(v) } } else { showWeb = true }
+            if Settings.bool("set.kodikDirect", false) {
+                let ticket = selectionTicket
+                resolveTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.playKodik(v, ticket: ticket)
+                }
+            } else { showWeb = true }
         } else if v.isWeb {
             savePosition(); detachObserver()
             player?.pause(); player = nil
@@ -7693,22 +7761,24 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    func playKodik(_ v: PlayableVariant) async {
+    private func playKodik(_ v: PlayableVariant, ticket: UUID) async {
+        guard !stopped, sessionIsCurrent, !Task.isCancelled, selectionGate.matches(ticket), current?.id == v.id else { return }
         isResolving = true
-        defer { isResolving = false }
+        defer { if selectionGate.matches(ticket) { isResolving = false; resolveTask = nil } }
         do {
             let links = try await Kodik.resolve(v.url)
-            guard current?.id == v.id else { return }
+            guard !stopped, sessionIsCurrent, !Task.isCancelled, selectionGate.matches(ticket), current?.id == v.id else { return }
             qualities = links.map { PlayableVariant(title: "\($0.0)p", url: $0.1, subtitle: nil) }
-            if let best = qualities.first { pickQuality(best) }
+            if let best = qualities.first(where: { $0.title == lastQualityTitle }) ?? qualities.first { pickQuality(best) }
         } catch {
-            guard current?.id == v.id else { return }
+            guard !stopped, sessionIsCurrent, !Task.isCancelled, selectionGate.matches(ticket), current?.id == v.id else { return }
             note = "Прямой поток не получен (\(error.localizedDescription)). Пробую получить его через веб-плеер."
             showWeb = true
         }
     }
 
     func pickQuality(_ q: PlayableVariant) {
+        guard !stopped, sessionIsCurrent, qualities.contains(where: { $0.id == q.id }) else { return }
         currentQuality = q.id
         lastQualityTitle = q.title
         if current?.isWeb == true {
@@ -7735,10 +7805,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func retryNative() {
-        guard !usesWeb, let current else { return }
+        guard !stopped, sessionIsCurrent, !usesWeb, let current else { return }
         if let quality = qualities.first(where: { $0.id == currentQuality }) {
             pickQuality(quality)
-        } else {
+        } else if !current.isWeb {
             playNative(current)
         }
     }
@@ -7746,7 +7816,7 @@ final class PlayerViewModel: ObservableObject {
     /// The system's screen-mirroring route keeps the source connection on iPhone.
     /// This does not start mirroring automatically: Control Center remains the route selector.
     func setScreenMirroring(_ enabled: Bool) {
-        guard mirrorScreen != enabled else { return }
+        guard !stopped, sessionIsCurrent, mirrorScreen != enabled else { return }
         mirrorScreen = enabled
         airPlayWarning = nil
         airPlayWatch?.cancel()
@@ -7775,7 +7845,7 @@ final class PlayerViewModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
                 guard !Task.isCancelled, let self, let p, self.player === p,
-                      p.isExternalPlaybackActive, !self.stopped else { return }
+                      p.isExternalPlaybackActive, !self.stopped, self.sessionIsCurrent else { return }
                 let stalled = watch.sample(position: p.currentTime().seconds, paused: p.timeControlStatus == .paused)
                 self.airPlayWarning = stalled
                     ? "Внешний экран подключён, но воспроизведение не продвигается. Попробуй повтор экрана."
@@ -7785,7 +7855,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func runAttempt() {
-        guard attemptIndex < attempts.count else { return }
+        guard !stopped, sessionIsCurrent, attemptIndex < attempts.count else { return }
         let (u, h) = attempts[attemptIndex]
         startAV(u, headers: h)
         guard let item = player?.currentItem else { return }
@@ -7795,7 +7865,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func itemStatus(_ item: AVPlayerItem) {
-        guard item === player?.currentItem, attemptIndex < attempts.count else { return }
+        guard !stopped, sessionIsCurrent, item === player?.currentItem, attemptIndex < attempts.count else { return }
         if item.status == .readyToPlay {
             playbackError = nil
             checkVideo(item)
@@ -7806,7 +7876,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func itemFailed(_ item: AVPlayerItem, reason: String?) {
-        guard !stopped, item === player?.currentItem, attemptIndex < attempts.count else { return }
+        guard !stopped, sessionIsCurrent, item === player?.currentItem, attemptIndex < attempts.count else { return }
         let code = item.errorLog()?.events.last?.errorStatusCode ?? 0
         let msg = reason ?? "неизвестная ошибка"
         let host = attempts[attemptIndex].0.host ?? "?"
@@ -7823,33 +7893,30 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    /// Звук идёт, а картинки нет (формат не поддерживается): переключаемся на качество ниже.
+    /// A size of zero during buffering or presentation changes is not proof of
+    /// an unsupported format. Warn only after real local progress, never silently change quality.
     private func checkVideo(_ item: AVPlayerItem) {
+        let position = player?.currentTime().seconds ?? 0
         Task { @MainActor [weak self, weak item] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard let self, let item, item === self.player?.currentItem,
-                  item.status == .readyToPlay, self.player?.isExternalPlaybackActive == false,
-                  item.presentationSize == .zero else { return }
-            self.lowerQuality()
+            guard !Task.isCancelled, let self, let item, !self.stopped, self.sessionIsCurrent,
+                  item === self.player?.currentItem, item.status == .readyToPlay,
+                  let p = self.player, !p.isExternalPlaybackActive, p.timeControlStatus == .playing,
+                  item.presentationSize == .zero,
+                  AnimePlaybackPolicy.realAdvancement(from: position, to: p.currentTime().seconds) else { return }
+            self.playbackError = "Видео ещё не показывает картинку. Выбери другое качество или озвучку, если проблема сохраняется."
         }
-    }
-
-    private func lowerQuality() {
-        guard let i = qualities.firstIndex(where: { $0.id == currentQuality }), i + 1 < qualities.count else {
-            playbackError = "Звук есть, но видео не показывается: этот формат не поддерживается устройством. Выбери другое качество или озвучку."
-            return
-        }
-        let next = qualities[i + 1]
-        note = "\(qualities[i].title) не показывает картинку на этом устройстве, включил \(next.title)."
-        pickQuality(next)
     }
 
     /// Веб-плеер Kodik просит весь экран: открываем родной плеер с тем же потоком и временем.
-    func webFullscreen(time: Double, url: URL?) {
+    func webFullscreen(time: Double, url: URL?, ticket: UUID) {
+        guard !stopped, sessionIsCurrent, selectionGate.matches(ticket), usesWeb, current?.kodik == true, !showNative, !pipActive else { return }
         guard let stream = url ?? lastWebStream else {
             note = "Видео ещё не запущено. Нажми ▶ в плеере, затем «на весь экран»."
             return
         }
+        clearFullscreen(save: true)
+        let coverTicket = fullscreenTicket
         let headers = ["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua]
         let direct = AVPlayerItem(url: stream)
         let p = AVPlayer(playerItem: direct)
@@ -7857,18 +7924,22 @@ final class PlayerViewModel: ObservableObject {
         p.usesExternalPlaybackWhileExternalScreenIsActive = !mirrorScreen
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        if time > 1 { p.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
         fsPlayer = p
+        seekFullscreen(p, item: direct, position: time, ticket: coverTicket)
         // Same direct-first handoff for a web player's native fullscreen.
         // Fall back once to the existing custom-header source if required.
         fsStatusObs = direct.observe(\.status, options: [.initial, .new]) { [weak self, weak p, weak direct] _, _ in
             Task { @MainActor in
-                guard let self, let p, let direct, !self.stopped, self.fsPlayer === p,
+                guard let self, let p, let direct, !self.stopped, self.sessionIsCurrent,
+                      self.fullscreenGate.matches(coverTicket), self.fsPlayer === p,
                       p.currentItem === direct, direct.status == .failed else { return }
                 self.fsStatusObs = nil
                 let asset = AVURLAsset(url: stream, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-                p.replaceCurrentItem(with: AVPlayerItem(asset: asset))
-                if time > 1 { p.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
+                let replacement = AVPlayerItem(asset: asset)
+                let currentPosition = p.currentTime().seconds
+                let resume = self.fullscreenSeekPending || !currentPosition.isFinite || currentPosition <= 1 ? time : currentPosition
+                p.replaceCurrentItem(with: replacement)
+                self.seekFullscreen(p, item: replacement, position: resume, ticket: coverTicket)
                 p.play()
             }
         }
@@ -7877,9 +7948,22 @@ final class PlayerViewModel: ObservableObject {
         p.play()
     }
 
+    private func seekFullscreen(_ p: AVPlayer, item: AVPlayerItem, position: Double, ticket: UUID) {
+        fullscreenSeekPending = position.isFinite && position > 1
+        guard fullscreenSeekPending else { return }
+        p.seek(to: CMTime(seconds: position, preferredTimescale: 600)) { [weak self, weak p, weak item] _ in
+            Task { @MainActor in
+                guard let self, let p, let item, self.fullscreenGate.matches(ticket), self.fsPlayer === p,
+                      p.currentItem === item else { return }
+                self.fullscreenSeekPending = false
+            }
+        }
+    }
+
     /// Родной полноэкранный режим для уже играющего видео.
     func openFullscreen() {
-        guard let p = player else { return }
+        guard !stopped, sessionIsCurrent, let p = player, !showNative, !pipActive else { return }
+        clearFullscreen(save: true)
         fsPlayer = p
         showNative = true
         Haptics.tap()
@@ -7887,61 +7971,66 @@ final class PlayerViewModel: ObservableObject {
 
     var pipActive = false
 
-    func pipStarted() { pipActive = true }
+    func pipStarted(ticket: UUID) {
+        guard !stopped, fullscreenGate.matches(ticket), fsPlayer != nil else { return }
+        pipActive = true
+    }
 
-    func pipRestored() {
+    func pipRestored(ticket: UUID) -> Bool {
+        guard !stopped, sessionIsCurrent, fullscreenGate.matches(ticket), fsPlayer != nil else { return false }
         pipActive = false
         showNative = true
+        return true
     }
 
-    /// Окошко «картинка в картинке» закрыли: останавливаем видео, если экран плеера не открыт.
-    func pipStopped() {
+    /// Ignore delegate callbacks from a previous fullscreen/PiP session.
+    func pipStopped(ticket: UUID) {
+        guard !stopped, fullscreenGate.matches(ticket), fsPlayer != nil else { return }
         pipActive = false
         guard !showNative else { return }
-        if let p = fsPlayer {
-            let t = p.currentTime().seconds
-            let d = p.currentItem?.duration.seconds ?? 0
-            if t.isFinite, d.isFinite, d > 0 { ProgressStore.shared.update(episodeID, position: t, duration: d) }
-            if p !== player { p.pause() }
-        }
-        fsStatusObs = nil
-        fsPlayer = nil
+        if fsPlayer === player { savePosition() }
+        clearFullscreen(save: true)
     }
 
-    func closeNative() {
+    func closeNative(ticket: UUID) {
+        guard fullscreenGate.matches(ticket), !stopped else { return }
         if pipActive {
             showNative = false
             return
         }
-        if let p = fsPlayer {
-            let t = p.currentTime().seconds
-            let d = p.currentItem?.duration.seconds ?? 0
-            if t.isFinite, d.isFinite, d > 0 { ProgressStore.shared.update(episodeID, position: t, duration: d) }
-            if t.isFinite { markWatched(t) }
-            if p !== player { p.pause() }
-        }
-        fsStatusObs = nil
-        fsPlayer = nil
-        showNative = false
+        if fsPlayer === player { savePosition() }
+        clearFullscreen(save: true)
+    }
+
+    func nativeDismissed() {
+        // A delayed dismissal must not close a newly presented controller.
+        guard !showNative else { return }
+        closeNative(ticket: fullscreenTicket)
     }
 
     func forceWeb() {
+        guard !stopped, sessionIsCurrent, current?.isWeb == true else { return }
         savePosition()
+        clearFullscreen(save: true)
+        invalidateSelection()
         detachObserver()
         statusObs = nil
         player?.pause(); player = nil
+        resumeSeekPending = false
         externalPlayback = false; usesLegacyPlaybackHeaders = false
         playbackError = nil
+        qualities = []; currentQuality = nil
         autoNative = false; showWeb = true; note = nil
     }
 
-    /// Веб-плеер Kodik отдал адрес потока: запоминаем его для полноэкранного режима.
-    func webStream(_ u: URL) {
+    /// Only the currently selected web source may provide a stream.
+    func webStream(_ u: URL, ticket: UUID) {
+        guard !stopped, sessionIsCurrent, selectionGate.matches(ticket), usesWeb, current?.kodik == true else { return }
         lastWebStream = u
     }
 
     private func startAV(_ url: URL, headers: [String: String]) {
-        guard !stopped else { return }
+        guard !stopped, sessionIsCurrent else { return }
         if interruptObs == nil {
             interruptObs = NotificationCenter.default.addObserver(
                 forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
@@ -7951,7 +8040,7 @@ final class PlayerViewModel: ObservableObject {
                       let o = info[AVAudioSessionInterruptionOptionKey] as? UInt,
                       AVAudioSession.InterruptionOptions(rawValue: o).contains(.shouldResume) else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, !self.stopped, self.pausedByInterruption else { return }
+                    guard let self, !self.stopped, self.sessionIsCurrent, self.pausedByInterruption else { return }
                     self.pausedByInterruption = false
                     (self.fsPlayer ?? self.player)?.play()
                 }
@@ -7962,14 +8051,14 @@ final class PlayerViewModel: ObservableObject {
                 let rate = (n.object as? AVPlayer)?.rate ?? 0
                 let obj = n.object as AnyObject?
                 Task { @MainActor [weak self] in
-                    guard let self, obj === self.player || obj === self.fsPlayer else { return }
+                    guard let self, !self.stopped, self.sessionIsCurrent, obj === self.player || obj === self.fsPlayer else { return }
                     if reason == .audioSessionInterrupted, rate == 0 { self.pausedByInterruption = true }
                     else if rate > 0 { self.pausedByInterruption = false }
                 }
             }
         }
         savePosition()
-        if let t = player?.currentTime(), t.isValid, t.seconds > 1 { lastPosition = t.seconds }
+        pausedByInterruption = false
         let asset = headers.isEmpty ? AVURLAsset(url: url)
             : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
@@ -7986,14 +8075,23 @@ final class PlayerViewModel: ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         p.replaceCurrentItem(with: item)
-        if lastPosition > 1 { p.seek(to: CMTime(seconds: lastPosition, preferredTimescale: 600)) }
         if let fullscreen = fsPlayer, fullscreen === player { fsPlayer = p }
         player = p
+        let resume = lastPosition
+        resumeSeekPending = resume.isFinite && resume > 1
+        if resumeSeekPending {
+            p.seek(to: CMTime(seconds: resume, preferredTimescale: 600)) { [weak self, weak p, weak item] _ in
+                Task { @MainActor in
+                    guard let self, let p, let item, self.player === p, p.currentItem === item else { return }
+                    self.resumeSeekPending = false
+                }
+            }
+        }
         usesLegacyPlaybackHeaders = !headers.isEmpty
         observeExternalRoute(p)
         routeObs = p.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self, weak p] _, _ in
             Task { @MainActor in
-                guard let self, let p, self.player === p, !self.stopped else { return }
+                guard let self, let p, self.player === p, !self.stopped, self.sessionIsCurrent else { return }
                 self.observeExternalRoute(p)
             }
         }
@@ -8010,8 +8108,9 @@ final class PlayerViewModel: ObservableObject {
             let dur = item?.duration.seconds ?? 0
             let pos = t.seconds
             Task { @MainActor in
-                guard let self, let p, let item, !self.stopped, self.player === p,
-                      p.currentItem === item, self.episodeID == id, pos.isFinite, pos > 1 else { return }
+                guard let self, let p, let item, !self.stopped, self.sessionIsCurrent, !self.resumeSeekPending,
+                      self.player === p, p.currentItem === item, self.episodeID == id,
+                      item.status == .readyToPlay, AnimePlaybackPolicy.validProgress(position: pos, duration: dur) else { return }
                 self.lastPosition = pos
                 ProgressStore.shared.update(id, position: pos, duration: dur.isFinite ? dur : 0)
                 self.markWatched(pos)
@@ -8022,7 +8121,7 @@ final class PlayerViewModel: ObservableObject {
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak p, weak item] _ in
             Task { @MainActor in
-                guard let self, let p, let item, self.player === p,
+                guard let self, let p, let item, self.sessionIsCurrent, self.player === p,
                       p.currentItem === item, self.episodeID == id else { return }
                 self.finishedPlaying()
             }
@@ -8031,7 +8130,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func finishedPlaying() {
-        guard !stopped else { return }
+        guard !stopped, sessionIsCurrent else { return }
         if let d = player?.currentItem?.duration.seconds, d.isFinite, d > 0 {
             ProgressStore.shared.update(episodeID, position: d, duration: d)
         }
@@ -8051,10 +8150,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func savePosition() {
-        guard let p = player else { return }
+        guard sessionIsCurrent, !resumeSeekPending, let p = player, p.currentItem?.status == .readyToPlay else { return }
         let pos = p.currentTime().seconds
         let dur = p.currentItem?.duration.seconds ?? 0
-        if pos.isFinite, pos > 1, episodeID != 0 {
+        if episodeID != 0, AnimePlaybackPolicy.validProgress(position: pos, duration: dur) {
             lastPosition = pos
             ProgressStore.shared.update(episodeID, position: pos, duration: dur.isFinite ? dur : 0)
         }
@@ -8062,14 +8161,20 @@ final class PlayerViewModel: ObservableObject {
 
     /// Серия считается начатой после 20 секунд просмотра, а не после простого открытия.
     func markWatched(_ pos: Double) {
-        guard !watchedFired, pos >= 20 else { return }
+        guard !stopped, sessionIsCurrent, !watchedFired, pos.isFinite, pos >= 20 else { return }
         watchedFired = true
         onWatched?()
     }
 
     func stop() {
         loadGeneration = UUID()
-        savePosition(); stopped = true; detachObserver(); statusObs = nil; player?.pause(); player = nil
+        savePosition()
+        clearFullscreen(save: true)
+        invalidateSelection()
+        stopped = true
+        detachObserver(); statusObs = nil; player?.pause(); player = nil
+        resumeSeekPending = false
+        playbackSession = nil
         if let o = interruptObs { NotificationCenter.default.removeObserver(o); interruptObs = nil }
         if let o = rateObs { NotificationCenter.default.removeObserver(o); rateObs = nil }
         pausedByInterruption = false
@@ -8321,10 +8426,12 @@ struct PlayerScreen: View {
                 ZStack {
                     Color.black
                     if vm.usesWeb, let v = vm.current {
+                        let ticket = vm.selectionTicket
                         WebPlayerView(url: v.url,
-                                      onStream: v.kodik ? { vm.webStream($0) } : nil,
-                                      onFullscreen: v.kodik ? { t, u in vm.webFullscreen(time: t, url: u) } : nil,
+                                      onStream: v.kodik ? { vm.webStream($0, ticket: ticket) } : nil,
+                                      onFullscreen: v.kodik ? { t, u in vm.webFullscreen(time: t, url: u, ticket: ticket) } : nil,
                                       interceptFS: v.kodik && Settings.bool("set.autoNative", true))
+                            .id(ticket)
                     } else if let p = vm.player {
                         VideoPlayer(player: p)
                             .overlay(alignment: .topTrailing) {
@@ -8390,26 +8497,31 @@ struct PlayerScreen: View {
             }
         }
         .task(id: current.id) {
+            guard !Task.isCancelled else { return }
             let ep = current
             vm.onWatched = { if let a = anime { HistoryStore.shared.record(anime: a, episode: ep) } }
             vm.onEnd = { go(nextEpisode) }
             await vm.load(episodeID: ep.id)
             // Веб-плеер не сообщает позицию: считаем просмотром 45 секунд на экране серии.
-            if vm.player == nil, vm.error == nil, vm.current != nil {
+            if vm.usesWeb, vm.player == nil, vm.error == nil, vm.current != nil {
+                let ticket = vm.selectionTicket
                 try? await Task.sleep(nanoseconds: 45_000_000_000)
-                if !Task.isCancelled, vm.player == nil { vm.onWatched?() }
+                if !Task.isCancelled, vm.episodeID == ep.id, vm.selectionTicket == ticket,
+                   vm.usesWeb, vm.player == nil { vm.markWatched(45) }
             }
         }
-        .fullScreenCover(isPresented: $vm.showNative, onDismiss: { vm.closeNative() }) {
+        .fullScreenCover(isPresented: $vm.showNative, onDismiss: { vm.nativeDismissed() }) {
+            let ticket = vm.fullscreenTicket
             ZStack(alignment: .topLeading) {
                 Color.black.ignoresSafeArea()
                 FullscreenPlayer(player: vm.fsPlayer,
-                                 onPiPStart: { vm.pipStarted() },
-                                 onPiPStop: { vm.pipStopped() },
-                                 onRestore: { vm.pipRestored() })
+                                 onPiPStart: { vm.pipStarted(ticket: ticket) },
+                                 onPiPStop: { vm.pipStopped(ticket: ticket) },
+                                 onRestore: { vm.pipRestored(ticket: ticket) })
+                    .id(ticket)
                     .ignoresSafeArea()
                 if #unavailable(iOS 26) {
-                    Button { vm.closeNative() } label: {
+                    Button { vm.closeNative(ticket: ticket) } label: {
                         Image(systemName: "xmark")
                             .font(.headline)
                             .foregroundStyle(.white)
@@ -8420,7 +8532,11 @@ struct PlayerScreen: View {
                 }
             }
         }
-        .onDisappear { vm.stop() }
+        .onDisappear {
+            // UIKit may hide the presenting screen while fullscreen/PiP is active.
+            // Explicit close/episode actions still stop the entire playback session.
+            if !vm.showNative && !vm.pipActive { vm.stop() }
+        }
     }
 }
 

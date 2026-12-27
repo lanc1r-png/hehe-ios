@@ -20,6 +20,33 @@ struct AnimePlaybackPolicyTests {
         precondition(watch.sample(position: 4, paused: false))
         precondition(!watch.sample(position: 5, paused: false))
         for _ in 0..<4 { precondition(!watch.sample(position: 5, paused: true)) }
+        var gate = PlaybackCallbackGate()
+        let oldA = gate.ticket
+        gate.invalidate()
+        let bTicket = gate.ticket
+        gate.invalidate()
+        let newA = gate.ticket
+        precondition(gate.matches(newA))
+        precondition(!gate.matches(oldA) && !gate.matches(bTicket), "A-B-A must not resurrect stale callbacks")
+        var separateFullscreen = PlaybackCallbackGate()
+        let fs = separateFullscreen.ticket
+        gate.invalidate()
+        precondition(separateFullscreen.matches(fs), "source and fullscreen tickets are independent")
+        separateFullscreen.invalidate()
+        precondition(!separateFullscreen.matches(fs), "closed fullscreen cannot write new episode progress")
+        precondition(!AnimePlaybackPolicy.validProgress(position: .nan, duration: 100))
+        precondition(!AnimePlaybackPolicy.validProgress(position: 0, duration: 100))
+        precondition(!AnimePlaybackPolicy.validProgress(position: 20, duration: -1))
+        precondition(AnimePlaybackPolicy.validProgress(position: 42, duration: 100))
+        precondition(AnimePlaybackPolicy.validProgress(position: 42, duration: .nan))
+        precondition(!AnimePlaybackPolicy.realAdvancement(from: 4, to: 4))
+        precondition(!AnimePlaybackPolicy.realAdvancement(from: 8, to: 4))
+        precondition(!AnimePlaybackPolicy.realAdvancement(from: .nan, to: 4))
+        precondition(AnimePlaybackPolicy.realAdvancement(from: 4, to: 8))
+        precondition(AnimePlaybackPolicy.normalizedDuration(0, previous: 100) == 100)
+        precondition(AnimePlaybackPolicy.normalizedDuration(.nan, previous: 100) == 100)
+        precondition(AnimePlaybackPolicy.normalizedDuration(120, previous: 100) == 120)
+        precondition(AnimePlaybackPolicy.normalizedDuration(.infinity, previous: nil) == 0)
         print("Anime playback policy tests passed")
     }
 }

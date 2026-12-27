@@ -13,23 +13,30 @@ struct YumeWidgetBundle: WidgetBundle {
 
 private struct YumeEntry: TimelineEntry {
     let date: Date
-    let snapshot: YumeWidgetSnapshot?
-    var unavailable = false
+    let state: YumeWidgetReadState
+    var snapshot: YumeWidgetSnapshot? { state.snapshot }
 }
 
 private struct YumeProvider: TimelineProvider {
     let kind: YumeWidgetKind
-    func placeholder(in context: Context) -> YumeEntry { YumeEntry(date: Date(), snapshot: nil) }
+    func placeholder(in context: Context) -> YumeEntry { YumeEntry(date: Date(), state: .missing) }
     func getSnapshot(in context: Context, completion: @escaping (YumeEntry) -> Void) {
-        completion(YumeEntry(date: Date(), snapshot: YumeWidgetStorage.read(), unavailable: YumeWidgetStorage.fileURL == nil))
+        // Widget gallery previews do not read personal history.
+        completion(context.isPreview ? placeholder(in: context) :
+                    YumeEntry(date: Date(), state: YumeWidgetStorage.readState()))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<YumeEntry>) -> Void) {
         let now = Date()
-        let snapshot = YumeWidgetStorage.read()
-        // Explicit entries invalidate known dates even if the app has not opened again.
-        let dates = Set((snapshot?.releases ?? []).map { $0.expiry() }.filter { $0 > now })
-        let entries = [now] + Array(dates.sorted().prefix(16))
-        completion(Timeline(entries: entries.map { YumeEntry(date: $0, snapshot: snapshot, unavailable: YumeWidgetStorage.fileURL == nil) },
+        let state = context.isPreview ? YumeWidgetReadState.missing : YumeWidgetStorage.readState()
+        // Only release widgets need expiry entries. An unavailable or corrupt
+        // snapshot remains distinct from an intentionally absent one.
+        let dates: [Date]
+        if kind == .releases, let snapshot = state.snapshot {
+            let relevant = snapshot.upcoming(at: now) + snapshot.recentChapters(at: now)
+            dates = Array(Set(relevant.map { $0.expiry() }.filter { $0 > now }).sorted().prefix(16))
+        } else { dates = [] }
+        let entries = [now] + dates
+        completion(Timeline(entries: entries.map { YumeEntry(date: $0, state: state) },
                             policy: .after(now.addingTimeInterval(3600))))
     }
 }
@@ -63,9 +70,24 @@ private struct YumeWidgetEntryView: View {
         }
         return Array((upcoming + chapters).prefix(2))
     }
+    private var accessory: Bool {
+        switch family {
+        case .accessoryInline, .accessoryCircular, .accessoryRectangular: return true
+        default: return false
+        }
+    }
     private var route: YumeWidgetRoute {
-        if kind == .releases { return releases.first?.route ?? .settings }
-        return titles.first?.route ?? .settings
+        let primary = kind == .releases ? releases.first?.route : titles.first?.route
+        return YumeWidgetRoute.contentRoute(primary: primary, accessory: accessory,
+                                            showLockTitles: entry.snapshot?.showLockTitles == true)
+    }
+    private var emptyText: String {
+        switch entry.state {
+        case .unavailable: return "Нет доступа к App Groups. Проверьте подпись Yume."
+        case .missing: return "Откройте настройки виджетов Yume"
+        case .unreadable: return "Данные недоступны. Откройте Yume для обновления."
+        case .ready: return kind == .releases ? "Нет актуальных дат" : "Нет истории"
+        }
     }
     private var accent: Color { kind == .reading ? .blue : kind == .watching ? .pink : .orange }
 
@@ -81,13 +103,20 @@ private struct YumeWidgetEntryView: View {
     @ViewBuilder private var content: some View {
         switch family {
         case .accessoryInline:
-            Label(entry.snapshot?.showLockTitles == true ? (kind == .releases ? releases.first?.title : titles.first?.title) ?? kind.name : kind.name,
-                  systemImage: kind.symbol).privacySensitive()
+            if entry.snapshot?.showLockTitles == true,
+               let title = kind == .releases ? releases.first?.title : titles.first?.title {
+                Label(title, systemImage: kind.symbol).privacySensitive()
+            } else {
+                Label(kind.name, systemImage: kind.symbol)
+            }
         case .accessoryCircular:
             if kind != .releases, entry.snapshot?.showLockTitles == true, let value = titles.first?.safeProgress {
                 Gauge(value: value) { Image(systemName: kind.symbol) }
                     currentValueLabel: { Text(value, format: .percent.precision(.fractionLength(0))).font(.caption2) }
-                    .gaugeStyle(.accessoryCircular).privacySensitive()
+                    .gaugeStyle(.accessoryCircular)
+                    .accessibilityLabel(kind.name)
+                    .accessibilityValue(Text(value, format: .percent.precision(.fractionLength(0))))
+                    .privacySensitive()
             } else {
                 ZStack {
                     AccessoryWidgetBackground()
@@ -126,9 +155,8 @@ private struct YumeWidgetEntryView: View {
                     }
                 } else {
                     Spacer(minLength: 0)
-                    Image(systemName: kind.symbol).font(.title2).foregroundStyle(.secondary)
-                    Text(entry.unavailable ? "Нет доступа к App Groups. Проверьте подпись Yume." : entry.snapshot == nil ? "Откройте настройки виджетов Yume" :
-                         kind == .releases ? "Нет актуальных дат" : "Нет истории")
+                    Image(systemName: kind.symbol).font(.title2).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(emptyText)
                         .font(.footnote.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
@@ -144,6 +172,7 @@ private struct YumeWidgetEntryView: View {
             if let progress = title.safeProgress {
                 ProgressView(value: progress).tint(accent)
                     .accessibilityLabel("Прогресс серии или главы")
+                    .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
             }
         }.privacySensitive()
     }
