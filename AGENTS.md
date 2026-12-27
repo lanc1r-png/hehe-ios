@@ -349,3 +349,10 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - Owner rejected experimental Fluid Glass navigation (both stages) in favor of the native iOS Liquid Glass tab bar. This supersedes the Fluid Glass acceptance/extension plans above.
 - Restore App.swift and test runner from network/smart-engine-2 (eafcfdca); remove the experimental Swift files and policy tests. Keep all pre-experiment reader, network, download, icon and storage changes. No preference or user-data migration; old set.fluidGlass value is simply unused.
 - The tree of runtime files must match eafcfdca. Validate 28 prior test suites, full unsigned Release IPA and physical iPhone 17 navigation before acceptance. No claim of device validation until actually tested.
+
+## 2026-12-27 · Architecture 2.0 / 00
+- Reference 5f2c167, run 52047688430. scripts/measure-ipa.py verified both reference IPAs and recorded Tests/Baselines/5f2c167.json. ARCHITECTURE_2_QA.md tracks pending physical iPhone 17 measurements. No app changes in this commit. Stacked with stage 01 for draft review, no merge.
+
+## 2026-12-27 · Architecture 2.0 / 01
+- architecture/01-profile-isolation, draft PR to stabilization/08-release. App.swift, ProfileViewModel.swift, ProfileScope.swift separate account, platform and target, reject superseded folder/page results and scope remote friends/genre caches. No legacy deletion or reassignment. Local manual friends unchanged.
+- Tests/ProfileScopeTests.swift in Tests/run-reader-tests.sh. Local Python integrity suite, icon validation, shell syntax and reference IPA pair passed. Swift compilation and candidate IPA require CI. Physical checks in ARCHITECTURE_2_QA.md remain pending. Next, review stage 01 before any Release optimization. Do not merge automatically.

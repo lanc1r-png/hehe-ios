@@ -1382,7 +1382,7 @@ final class FavMetaStore: ObservableObject {
 /// Статистика по жанрам из профиля на сайте (`/user/{id}/stats`) — отдельно для каждой платформы.
 @MainActor
 final class UserGenreStats: ObservableObject {
-    static let shared = UserGenreStats()
+    private let scope = AuthStore.shared.profileScope
     struct Genre: Codable, Hashable {
         let name: String
         let count: Int
@@ -1394,33 +1394,35 @@ final class UserGenreStats: ObservableObject {
     private var cache: [String: [Genre]] = [:]
     private var loadedAt: [String: Date] = [:]
 
-    private func key(_ s: String) -> String { "userstats.genres.\(s)" }
-
     func genres(_ site: String = LibSite.current.key) -> [Genre] {
+        guard let scope, scope == AuthStore.shared.profileScope, site == scope.site else { return [] }
         if let c = cache[site] { return c }
         var v: [Genre] = []
-        if let d = UserDefaults.standard.data(forKey: key(site)),
+        if let d = UserDefaults.standard.data(forKey: scope.genres),
            let dec = try? JSONDecoder().decode([Genre].self, from: d) { v = dec }
         cache[site] = v
         return v
     }
 
     func load(userID: Int, token: String) async {
-        let site = LibSite.current.key
+        guard let scope, scope.owner == userID, scope == AuthStore.shared.profileScope,
+              !Task.isCancelled else { return }
+        let platform = LibSite.current
+        let site = scope.site
         if let t = loadedAt[site], Date().timeIntervalSince(t) < 1800 { return }
         loadedAt[site] = Date()
         guard let data = try? await RequestGate.inBackground({
-                  try await AnimelibAPI.shared.rawData("/user/\(userID)/stats", token: token)
+                  try await AnimelibAPI.shared.rawData("/user/\(userID)/stats", token: token, site: platform)
               }),
               let root = J.obj(data) else { loadedAt[site] = nil; return }
-        guard LibSite.current.key == site else { return }
+        guard !Task.isCancelled, scope == AuthStore.shared.profileScope else { loadedAt[site] = nil; return }
         let list = Self.parse(root)
         if list.isEmpty {
             debug[site] = String((String(data: data, encoding: .utf8) ?? "").prefix(700))
         } else {
             debug[site] = nil
             cache[site] = list
-            if let d = try? JSONEncoder().encode(list) { UserDefaults.standard.set(d, forKey: key(site)) }
+            if let d = try? JSONEncoder().encode(list) { UserDefaults.standard.set(d, forKey: scope.genres) }
         }
         version += 1
     }
@@ -6861,138 +6863,6 @@ struct LoginSheet: View {
     }
 }
 
-struct BookmarkFolder: Identifiable, Hashable, Codable {
-    let id: Int
-    let name: String
-    let count: Int?
-}
-
-@MainActor
-final class ProfileViewModel: ObservableObject {
-    @Published var folders: [BookmarkFolder] = []
-    @Published var selected: Int?
-    @Published var items: [Anime] = []
-    @Published var isLoading = false
-    @Published var error: String?
-    @Published var debug = ""
-    var totalTitles: Int { folders.compactMap { $0.count }.reduce(0, +) }
-    /// В своём профиле обложки списков больше не показываем (они в «Избранном») — тайтлы не грузим
-    var loadItems = true
-
-    private var userID: Int?
-    private var token: String?
-    private var page = 1
-    private var finished = false
-
-    func configure(userID: Int, token: String) {
-        self.userID = userID
-        self.token = token
-    }
-
-    private var foldersCacheKey: String { "profile.folders.\(LibSite.current.key)" }
-
-    /// Прошлые списки из памяти телефона: при ошибке сайта профиль не пустеет
-    func restoreCachedFolders() {
-        guard folders.isEmpty, let d = UserDefaults.standard.data(forKey: foldersCacheKey),
-              let v = try? JSONDecoder().decode([BookmarkFolder].self, from: d) else { return }
-        folders = v
-    }
-
-    func loadFolders() async {
-        guard let uid = userID, let t = token else { return }
-        restoreCachedFolders()
-        do {
-            let data = try await AnimelibAPI.shared.rawData("/bookmarks/folder/\(uid)", token: t)
-            guard let root = J.obj(data) as? [String: Any],
-                  let arr = root["data"] as? [[String: Any]] else {
-                error = "Неожиданный ответ сервера для списков"
-                debug = await AnimelibAPI.shared.rawText("/bookmarks/folder/\(uid)", token: t)
-                return
-            }
-            folders = arr.compactMap { d -> BookmarkFolder? in
-                guard let id = J.int(d["id"]) else { return nil }
-                return BookmarkFolder(id: id,
-                                      name: J.str(d["name"]) ?? J.str(d["title"]) ?? "Список",
-                                      count: J.int(d["count"]) ?? J.int(d["items_count"]) ?? J.int(d["titles_count"]))
-            }
-            let nonEmpty = folders.filter { ($0.count ?? 1) > 0 }
-            if !nonEmpty.isEmpty { folders = nonEmpty }
-            if let d = try? JSONEncoder().encode(folders) { UserDefaults.standard.set(d, forKey: foldersCacheKey) }
-            if selected == nil || !folders.contains(where: { $0.id == selected }) {
-                selected = folders.first?.id
-            }
-            error = nil
-            if loadItems { await reload() }
-        } catch {
-            if case APIError.http(let code, _) = error, code == 429 {
-                self.error = folders.isEmpty ? "Сайт ограничил запросы. Повторите позже." : nil
-            } else {
-                self.error = folders.isEmpty ? error.localizedDescription : nil
-            }
-        }
-    }
-
-    func select(_ id: Int) async {
-        selected = id
-        await reload()
-    }
-
-    func reload() async {
-        items = []
-        page = 1
-        finished = false
-        debug = ""
-        await loadMore()
-    }
-
-    func loadMore() async {
-        guard !isLoading, !finished, let uid = userID, let t = token else { return }
-        isLoading = true
-        defer { isLoading = false }
-        var query = [URLQueryItem(name: "user_id", value: String(uid)),
-                     URLQueryItem(name: "page", value: String(page))]
-        if let s = selected { query.append(URLQueryItem(name: "status", value: String(s))) }
-        do {
-            let data = try await AnimelibAPI.shared.rawData("/bookmarks", query: query, token: t)
-            guard let root = J.obj(data) as? [String: Any],
-                  let arr = root["data"] as? [[String: Any]] else { finished = true; return }
-            let list = arr.compactMap { Self.anime(from: $0) }
-            let known = Set(items.map { $0.id })
-            let fresh = list.filter { !known.contains($0.id) }
-            items += fresh
-            page += 1
-            if fresh.isEmpty { finished = true }
-            error = nil
-            if items.isEmpty {
-                debug = await AnimelibAPI.shared.rawText("/bookmarks", query: query, token: t)
-            }
-        } catch {
-            finished = true
-            self.error = error.localizedDescription
-        }
-    }
-
-    static func anime(from d: [String: Any]) -> Anime? {
-        var candidates: [[String: Any]] = []
-        for v in d.values { if let sub = v as? [String: Any] { candidates.append(sub) } }
-        candidates.append(d)
-        var best: (Int, Anime)?
-        for c in candidates {
-            guard J.int(c["id"]) != nil else { continue }
-            var score = 0
-            if J.str(c["rus_name"]) != nil { score += 4 }
-            if J.str(c["name"]) != nil { score += 2 }
-            if c["cover"] != nil { score += 2 }
-            if J.str(c["slug_url"]) != nil { score += 1 }
-            guard score >= 3,
-                  let data = try? JSONSerialization.data(withJSONObject: c),
-                  let a = try? JSONDecoder().decode(Anime.self, from: data) else { continue }
-            if score > (best?.0 ?? Int.min) { best = (score, a) }
-        }
-        return best?.1
-    }
-}
-
 struct BookmarkSheet: View {
     let anime: Anime
     @ObservedObject private var auth = AuthStore.shared
@@ -7185,8 +7055,8 @@ enum FriendParser {
         return nil
     }
 
-    static func detail(id: Int, token: String?) async -> Friend? {
-        guard let data = try? await AnimelibAPI.shared.rawData("/user/\(id)", token: token),
+    static func detail(id: Int, token: String?, site: LibSite = .current) async -> Friend? {
+        guard let data = try? await AnimelibAPI.shared.rawData("/user/\(id)", token: token, site: site),
               let root = J.obj(data) as? [String: Any] else { return nil }
         let d = (root["data"] as? [String: Any]) ?? root
         return friend(d)
@@ -7227,32 +7097,38 @@ final class FriendsViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var loaded = false
     @Published var debug = ""
-    private let cacheKey = "friends.cache.v1"
+    private let scope = AuthStore.shared.profileScope
+    private let site = LibSite.current
+    private var revision = UUID()
+    private var isCurrent: Bool {
+        scope != nil && scope == AuthStore.shared.profileScope && !Task.isCancelled
+    }
 
     init() {
-        if let d = UserDefaults.standard.data(forKey: cacheKey),
+        if let scope, let d = UserDefaults.standard.data(forKey: scope.friends),
            let v = try? JSONDecoder().decode([Friend].self, from: d) { friends = v }
     }
 
     private var syncReplaced = false
-    private static let endpointKey = "friends.endpoint"
 
     func beginSync() { syncReplaced = false }
 
     /// Друзья, пойманные из запросов сайта. Адрес запроса запоминаем, чтобы дальше брать список напрямую.
     func absorb(_ list: [Friend], endpoint: String) {
+        guard isCurrent, let scope else { return }
+        revision = UUID()
         if !syncReplaced { friends = []; syncReplaced = true }
         for f in list {
             if let i = friends.firstIndex(where: { $0.id == f.id }) { friends[i].merge(f) } else { friends.append(f) }
         }
-        UserDefaults.standard.set(endpoint, forKey: Self.endpointKey)
+        UserDefaults.standard.set(endpoint, forKey: scope.endpoint)
         debug = ""
         loaded = true
-        if let d = try? JSONEncoder().encode(friends) { UserDefaults.standard.set(d, forKey: cacheKey) }
+        if let d = try? JSONEncoder().encode(friends) { UserDefaults.standard.set(d, forKey: scope.friends) }
     }
 
     /// Превращает пойманный адрес вида https://api…/api/путь?параметры в путь и параметры для нашего клиента.
-    private static func savedEndpoint() -> (String, [URLQueryItem])? {
+    private static func savedEndpoint(_ endpointKey: String) -> (String, [URLQueryItem])? {
         guard let e = UserDefaults.standard.string(forKey: endpointKey),
               let c = URLComponents(string: e),
               let r = c.path.range(of: "/api/") else { return nil }
@@ -7290,9 +7166,11 @@ final class FriendsViewModel: ObservableObject {
     }
 
     func load(userID: Int, token: String) async {
-        guard !isLoading else { return }
+        guard !isLoading, isCurrent, let scope, scope.owner == userID, token == AuthStore.shared.token else { return }
+        revision = UUID()
+        let ticket = revision
         isLoading = true
-        defer { isLoading = false; loaded = true }
+        defer { isLoading = false; if isCurrent { loaded = true } }
         let uid = String(userID)
         let u = URLQueryItem(name: "user_id", value: uid)
         let p1 = URLQueryItem(name: "page", value: "1")
@@ -7311,14 +7189,15 @@ final class FriendsViewModel: ObservableObject {
             ("/user/relations", [u]),
             ("/user/\(uid)/subscriptions", [])
         ]
-        if let saved = Self.savedEndpoint() { candidates.insert(saved, at: 0) }
+        if let saved = Self.savedEndpoint(scope.endpoint) { candidates.insert(saved, at: 0) }
         var log: [String] = []
         var result: [Friend]?
         var usedPath: (String, [URLQueryItem])?
         for (path, q) in candidates {
+            guard isCurrent, ticket == revision else { return }
             let tag = path + (q.isEmpty ? "" : "?" + q.map { $0.name }.joined(separator: "&"))
             do {
-                let data = try await AnimelibAPI.shared.rawData(path, query: q, token: token)
+                let data = try await AnimelibAPI.shared.rawData(path, query: q, token: token, site: site)
                 if let list = parseList(data) {
                     result = list
                     usedPath = (path, q)
@@ -7332,6 +7211,7 @@ final class FriendsViewModel: ObservableObject {
                 log.append("\(tag): сбой")
             }
         }
+        guard isCurrent, ticket == revision else { return }
         if let r = result {
             var all = r
             if let (path, q) = usedPath, !all.isEmpty {
@@ -7339,7 +7219,8 @@ final class FriendsViewModel: ObservableObject {
                 while page <= 8 {
                     let base = q.filter { $0.name != "page" }
                     let qq = base + [URLQueryItem(name: "page", value: String(page))]
-                    guard let data = try? await AnimelibAPI.shared.rawData(path, query: qq, token: token),
+                    guard let data = try? await AnimelibAPI.shared.rawData(path, query: qq, token: token, site: site),
+                          isCurrent, ticket == revision,
                           let more = parseList(data) else { break }
                     let known = Set(all.map { $0.id })
                     let fresh = more.filter { !known.contains($0.id) }
@@ -7348,10 +7229,12 @@ final class FriendsViewModel: ObservableObject {
                     page += 1
                 }
             }
+            guard isCurrent, ticket == revision else { return }
             friends = all
             debug = ""
             await enrich(token: token)
-            if let d = try? JSONEncoder().encode(friends) { UserDefaults.standard.set(d, forKey: cacheKey) }
+            guard isCurrent, ticket == revision else { return }
+            if let d = try? JSONEncoder().encode(friends) { UserDefaults.standard.set(d, forKey: scope.friends) }
         } else {
             debug = log.joined(separator: "\n")
         }
@@ -7359,14 +7242,19 @@ final class FriendsViewModel: ObservableObject {
 
     /// Если список не сообщил, кто в сети, спрашиваем профили по одному.
     func enrich(token: String) async {
+        guard isCurrent, token == AuthStore.shared.token else { return }
+        let ticket = revision
+        let platform = site
         let need = friends.filter { $0.online == nil }.prefix(40).map { $0.id }
         var i = 0
         while i < need.count {
+            guard isCurrent, ticket == revision else { return }
             let chunk = Array(need[i..<min(i + 4, need.count)])
             i += 4
             await withTaskGroup(of: Friend?.self) { group in
-                for id in chunk { group.addTask { await FriendParser.detail(id: id, token: token) } }
+                for id in chunk { group.addTask { await FriendParser.detail(id: id, token: token, site: platform) } }
                 for await d in group {
+                    guard isCurrent, ticket == revision else { group.cancelAll(); return }
                     guard let d, let idx = friends.firstIndex(where: { $0.id == d.id }) else { continue }
                     friends[idx].merge(d)
                 }
@@ -7908,12 +7796,13 @@ struct FriendProfileView: View {
         .background(AppBackground())
         .navigationTitle(friend.username)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if let t = auth.token {
-                if let d = await FriendParser.detail(id: friend.id, token: t) { friend.merge(d) }
-                vm.configure(userID: friend.id, token: t)
-                await vm.loadFolders()
-            }
+        .task(id: friend.id) {
+            guard let scope = auth.profileScope, let t = auth.token else { return }
+            let target = friend.id
+            let detail = await FriendParser.detail(id: target, token: t, site: LibSite.current)
+            guard !Task.isCancelled, auth.profileScope == scope, friend.id == target else { return }
+            if let detail, detail.id == target { friend.merge(detail) }
+            await vm.loadFolders(for: target, scope: scope, loadItems: true)
         }
     }
 }
@@ -8599,6 +8488,14 @@ struct FolderStyleSheet: View {
 
 struct ProfileView: View {
     @ObservedObject private var auth = AuthStore.shared
+
+    var body: some View {
+        ProfileContent().id(auth.profileScope)
+    }
+}
+
+private struct ProfileContent: View {
+    @ObservedObject private var auth = AuthStore.shared
     @ObservedObject private var localFriends = LocalFriends.shared
     @StateObject private var vm = ProfileViewModel()
     @StateObject private var friendsVM = FriendsViewModel()
@@ -8621,7 +8518,7 @@ struct ProfileView: View {
     @ObservedObject private var activity = ActivityStore.shared
     /// Насколько прокручена страница — размытие под часами появляется, когда шапка уехала
     @State private var scrollY: CGFloat = 0
-    @ObservedObject private var genreStats = UserGenreStats.shared
+    @StateObject private var genreStats = UserGenreStats()
     @ObservedObject private var readStore = ReadStore.shared
     @ObservedObject private var favMeta = FavMetaStore.shared
     private var columns: [GridItem] {
@@ -9534,14 +9431,13 @@ struct ProfileView: View {
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0) }
             .sheet(isPresented: $showLogin) { LoginSheet() }
             .task(id: auth.user?.id) {
-                if let u = auth.user, let t = auth.token {
-                    if !friendsVM.loaded { Task { await friendsVM.load(userID: u.id, token: t) } }
-                    vm.configure(userID: u.id, token: t)
-                    vm.loadItems = false
-                    await vm.loadFolders()
-                    await SiteListSync.syncIfDue()
-                    await genreStats.load(userID: u.id, token: t)
-                }
+                guard let scope = auth.profileScope, let t = auth.token else { return }
+                if !friendsVM.loaded { Task { await friendsVM.load(userID: scope.owner, token: t) } }
+                await vm.loadFolders(for: scope.owner, scope: scope, loadItems: false)
+                guard !Task.isCancelled, auth.profileScope == scope else { return }
+                await SiteListSync.syncIfDue()
+                guard !Task.isCancelled, auth.profileScope == scope else { return }
+                await genreStats.load(userID: scope.owner, token: t)
             }
         }
     }

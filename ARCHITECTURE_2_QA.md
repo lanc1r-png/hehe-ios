@@ -1,0 +1,29 @@
+# Yume iOS · Architecture 2.0
+
+## 00 · Reference
+
+Base 5f2c1674716fd35449397d537c146c8e03690079, Actions run 52047688430, Release Xcode 26.6 (17F113), XcodeGen 2.49.1. Compare the unsigned universal and iPhone18,3 pair using
+`python3 scripts/measure-ipa.py Hehe.ipa Hehe-iPhone17.ipa` against Tests/Baselines/5f2c167.json.
+The command runs the existing integrity comparison before reporting sizes. Record signed installed app size and Documents & Data separately.
+
+## Device measurements pending
+
+Use the same physical iPhone 17, OS, signing identity, power mode, brightness, network and test fixtures. Alternate builds, keep thermal state comparable. Use a test container with consented data. Never clear the working library. Check the signed app and widget using scripts/check-widget-signature.sh. Keep the universal fallback.
+
+| Scenario | Method | Reference | Candidate |
+|---|---|---|---|
+| 20 terminated launches, first frame and interactive home | App Launch, p50/p95 ms | pending | pending |
+| 20 chapter opens per source and reader, tap to correct visible content | -YumeReaderDiagnostics plus screen trace, p50/p95 ms | pending | pending |
+| 5 × 3 min identical scroll paths | Animation Hitches, ms/s | pending | pending |
+| 5 × 10 chapters, zoom, OCR and exit | peak and +60s physical footprint MiB | pending | pending |
+| 3 × 15 min reading and playback separately | energy, CPU, bytes, thermal state | pending | pending |
+| 10 player transitions | first frame, stalls, PiP, AirPlay, remaining sessions | pending | pending |
+
+ChapterLoad alone does not measure first visible content. Compare original download and export hashes, decoded dimensions and identical crops at fit, 2× and maximum zoom. Check RTL, reading anchor, theme, native tabs and accessibility. Upgrade in place and verify account, history, favorites, notes, settings, backups, queue and offline files. Block on any quality or data regression.
+
+## 01 · Account-scoped remote profile
+
+- Tests/ProfileScopeTests.swift exercises site, owner, target, cancellation, logout and A → B → A. Stable disk keys contain no bearer or generation. Friend folders stay in the model only.
+- On device, sign in as A, load own folders, inspect friend B, then reopen A offline. Repeat with manga/anime, log out and log back in with another account. Check folder counts, friend list and genres separately. Temporarily delay requests and change folder twice. Only the final selection may publish results or clear its loading flag.
+- Legacy profile.folders.*, friends.cache.v1, friends.endpoint and userstats.genres.* lack an owner. Leave untouched and never attribute them to the next user. A first online refresh is required to populate scoped caches. Manual local friends, personalization and local library are unchanged.
+- Verify that exports do not add remoteProfile.v2 keys. Verify backup restore, login sheet, own profile and a friend's pagination after an in-place update.
