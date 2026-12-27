@@ -397,5 +397,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - design2/01-system → design2/00-audit (#82). Extracted Theme and shared controls to DesignSystem.swift with DesignPolicy.swift. Updated App, CatalogView, HomeView, FavoritesView and UniversalSearchView. New DesignPolicyTests in the regression runner. Local Python suites and shell checks, Swift and Release via Actions. Device contrast and Dynamic Type pending. Next 02.
 
 ## 2026-12-27 · Design 2.0 / 02
-- design2/02-navigation → design2/01-system (#83), draft PR #84 expected. NavigationChrome.swift, App.swift, CatalogView, HomeView, FavoritesView and RateLimitBanner in LibAPI.swift. Shared window inset, profile fade, native tab edges. DesignPolicyTests cover fade bounds. No reader, player, persistent data or platform routing changes.
+- design2/02-navigation → design2/01-system (#83), draft PR #84. NavigationChrome.swift, App.swift, CatalogView, HomeView, FavoritesView and RateLimitBanner in LibAPI.swift. Shared window inset, profile fade, native tab edges. DesignPolicyTests cover fade bounds. No reader, player, persistent data or platform routing changes.
 - Python integrity, size, icon and shell checks locally. Swift regressions and Release IPA require the macOS Actions job. Follow DESIGN_2.md on iPhone 17 for visual acceptance. Stop before 03.
+- Review removed residual +4 and -4 pt header offsets and ensured the legacy tab tint reads the initialized palette.

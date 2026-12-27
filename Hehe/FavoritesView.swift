@@ -198,7 +198,6 @@ struct FavoritesView: View {
             .accessibilityLabel("Сортировка и фильтры")
         }
         .padding(.horizontal, 14)
-        .padding(.top, 4)
     }
 
     @ViewBuilder

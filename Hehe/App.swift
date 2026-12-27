@@ -2566,7 +2566,6 @@ struct SettingsView: View {
                     Text("Настройки")
                         .font(.largeTitle.bold())
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, -4)
                         .padding(.bottom, -10)
                     backupWarning
                     hero
@@ -12368,7 +12367,7 @@ struct HeheApp: App {
         }
         // Liquid Glass adapts inactive labels to the covers beneath the native bar.
         if #unavailable(iOS 26.0) {
-            UITabBar.appearance().unselectedItemTintColor = Theme.mutedUI
+            UITabBar.appearance().unselectedItemTintColor = UIColor(Theme.muted)
         }
         // Только выбираем режим «воспроизведение видео». Саму аудиосессию iOS включит при старте плеера:
         // музыка из других приложений не обрывается, пока ты просто листаешь каталог или читаешь.

@@ -850,7 +850,6 @@ struct HomeView: View {
                             UniversalSearchLauncher { router.openUniversalSearch() }
                         }
                         .padding(.horizontal, 14)
-                        .padding(.top, 4)
 
                         if let e = vm.error, vm.fresh.isEmpty {
                             VStack(spacing: 12) {
