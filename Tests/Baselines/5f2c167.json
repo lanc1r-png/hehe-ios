@@ -1,0 +1,18 @@
+{
+  "universal": {
+    "sha256": "6cf9c94626f1ad8027c188e07dcab014b96d7fdf70f9415bffa4896b60e3ab2d",
+    "ipa_bytes": 9517916,
+    "unpacked_app_bytes": 31430639,
+    "executable_bytes": 26849328,
+    "assets_bytes": 3921576,
+    "widget_bytes": 610416
+  },
+  "compact": {
+    "sha256": "93f328534a94473566dee8a558d16d59dddee1dfde1b22bbba7e3fa7e2e39d4d",
+    "ipa_bytes": 7545763,
+    "unpacked_app_bytes": 29400694,
+    "executable_bytes": 26849328,
+    "assets_bytes": 1893096,
+    "widget_bytes": 610416
+  }
+}
