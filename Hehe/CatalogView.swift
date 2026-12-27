@@ -36,7 +36,7 @@ final class CatalogViewModel: ObservableObject {
     @Published var optionsLoading = false
 
     private var page = 1
-    private var hasNext = true
+    private(set) var hasNext = true
     private var generation = 0
     private var displayedFilter: CatalogFilter?
     /// id недавно добавленных тайтлов: нужны только для пометок в списке «Последние обновления»
@@ -158,6 +158,7 @@ final class CatalogViewModel: ObservableObject {
 
 struct SearchBar: View {
     @Binding var text: String
+    var placeholder = "Поиск по названию"
     var onFocusChange: ((Bool) -> Void)? = nil
     var onSubmit: () -> Void
     @FocusState private var focused: Bool
@@ -165,7 +166,7 @@ struct SearchBar: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Поиск по названию", text: $text)
+            TextField(placeholder, text: $text)
                 .focused($focused)
                 .submitLabel(.search)
                 .onSubmit { onSubmit(); focused = false }
@@ -430,6 +431,7 @@ struct FilterSheet: View {
 }
 
 struct CatalogView: View {
+    @ObservedObject private var privacy = PrivacyStore.shared
 
     @StateObject private var vm = CatalogViewModel()
     @ObservedObject private var router = AppRouter.shared
@@ -633,13 +635,17 @@ struct CatalogView: View {
         NavigationStack {
             ScrollView {
                 catalogHeader
+                let visibleTitles = privacy.visible(vm.items, site: .current)
+                if visibleTitles.isEmpty, !vm.items.isEmpty, !vm.isLoading, vm.hasNext, vm.error == nil {
+                    Button("Загрузить ещё") { Task { await vm.loadMore() } }
+                }
                 if let e = vm.error, vm.items.isEmpty {
                     VStack(spacing: 12) {
                         Text(e).multilineTextAlignment(.center).foregroundStyle(.secondary)
                         Button("Повторить") { Task { await vm.reload() } }
                     }
                     .padding(.top, 60).padding(.horizontal)
-                } else if vm.items.isEmpty && !vm.isLoading {
+                } else if visibleTitles.isEmpty && !vm.isLoading && (vm.items.isEmpty || !vm.hasNext) {
                     VStack(spacing: 8) {
                         Text("Ничего не найдено").foregroundStyle(.secondary)
                         if !activeItems.isEmpty {
@@ -649,14 +655,14 @@ struct CatalogView: View {
                     }.padding(.top, 32)
                 }
                 LazyVGrid(columns: columns, spacing: 18) {
-                    ForEach(vm.items) { anime in
+                    ForEach(visibleTitles) { anime in
                         let mark = vm.showsUpdateMarks ? (vm.newIDs.contains(anime.id) ? "НОВОЕ" : "НОВАЯ ГЛАВА") : nil
                         TitleLink(anime: anime) {
                             FavoriteStatusContent(anime) { AnimeCard(anime: anime, status: $0, mark: mark) }
                         }
                             .buttonStyle(.pressable)
                             .onAppear {
-                                if vm.items.suffix(8).contains(where: { $0.id == anime.id }) { Task { await vm.loadMore() } }
+                                if visibleTitles.suffix(8).contains(where: { $0.id == anime.id }) { Task { await vm.loadMore() } }
                             }
                     }
                 }

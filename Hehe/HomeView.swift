@@ -663,6 +663,7 @@ struct WideCard: View {
 }
 
 struct HomeView: View {
+    @ObservedObject private var privacy = PrivacyStore.shared
     @StateObject private var vm = HomeViewModel()
 
 
@@ -724,9 +725,19 @@ struct HomeView: View {
         let reserved: Set<Int>
     }
 
+    private var recentHistory: [HistoryItem] {
+        if privacy.rules.hides("history") { return [] }
+        let hidden = privacy.rules.hiddenIDs(site: LibSite.current.key)
+        return Array(history.items.lazy.filter { !hidden.contains($0.id) }.prefix(12))
+    }
+
+    private var visibleFavorites: [Anime] {
+        privacy.rules.hides("updates") ? [] : privacy.visible(favorites.items, site: .current)
+    }
+
     private func shelves() -> Shelves {
-        var feed = HomeFeedPolicy(used: Set(history.items.prefix(12).map(\.id)))
-        let changed = favorites.items.filter { meta.newCount($0) > 0 }
+        var feed = HomeFeedPolicy(used: Set(recentHistory.map(\.id)).union(privacy.rules.hiddenIDs(site: LibSite.current.key)))
+        let changed = visibleFavorites.filter { meta.newCount($0) > 0 }
             .sorted { (meta.updateDate($0) ?? .distantPast) > (meta.updateDate($1) ?? .distantPast) }
         let updates = feed.take(changed, limit: 10, id: \.id)
         var seen = feed.used
@@ -842,12 +853,12 @@ struct HomeView: View {
                             .padding(.top, 40)
                         }
 
-                        if !history.items.isEmpty {
+                        if !recentHistory.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 SectionHeader(title: ranobe ? "Продолжить читать" : "Продолжить смотреть",
-                                              action: { confirmClear = true }, actionTitle: "Очистить")
+                                              action: privacy.rules.enabled ? nil : { confirmClear = true }, actionTitle: "Очистить")
                                 // все карточки одинаковые, в карусели; следующая выглядывает краешком
-                                let list = Array(history.items.prefix(12))
+                                let list = Array(recentHistory.prefix(12))
                                 let w: CGFloat = textSize.isAccessibilitySize ? 310 : 274
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     LazyHStack(spacing: 12) {
@@ -892,16 +903,20 @@ struct HomeView: View {
                             }
                         }
 
-                        if !feed.updates.isEmpty || favorites.items.contains(where: { meta.newCount($0) > 0 }) {
+                        if !feed.updates.isEmpty || visibleFavorites.contains(where: { meta.newCount($0) > 0 }) {
                             libraryUpdates(feed.updates)
                         }
                         if let pick = feed.pick {
                             TitleLink(anime: pick) { TodayHero(anime: pick) }.buttonStyle(.pressable)
                         }
-                        if !LibSite.current.isHentai {
-                            DiscoveryPanel(site: LibSite.current, candidates: vm.popular + vm.top + vm.fresh + vm.newest,
+                        if !LibSite.current.isHentai, privacy.rules.hiddenIDs(site: LibSite.current.key).isEmpty {
+                            if !privacy.rules.hides("recommendations") {
+                                DiscoveryPanel(site: LibSite.current, candidates: vm.popular + vm.top + vm.fresh + vm.newest,
                                            reserved: feed.reserved)
-                            ReleaseCalendarPanel(site: LibSite.current, fresh: vm.fresh, newest: vm.newest, popular: vm.popular)
+                            }
+                            if !privacy.rules.hides("releases") {
+                                ReleaseCalendarPanel(site: LibSite.current, fresh: vm.fresh, newest: vm.newest, popular: vm.popular)
+                            }
                         }
                         if !feed.popular.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {

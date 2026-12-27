@@ -16,7 +16,7 @@ final class WidgetBridge: ObservableObject {
     func refresh(force: Bool = false) {
         snapshotReady = false
         hasWidgetContent = false
-        let enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+        let enabled = UserDefaults.standard.bool(forKey: Self.enabledKey) && !PrivacyStore.shared.rules.enabled
         let showLockTitles = UserDefaults.standard.bool(forKey: Self.lockKey)
         guard let url = YumeWidgetStorage.fileURL else {
             warning = enabled
@@ -143,12 +143,14 @@ final class WidgetBridge: ObservableObject {
 
 struct WidgetSettingsPanel: View {
     @ObservedObject private var bridge = WidgetBridge.shared
+    @ObservedObject private var privacy = PrivacyStore.shared
     @AppStorage("widgets.enabled") private var enabled = false
     @AppStorage("widgets.showLockTitles") private var lockTitles = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Виджеты iOS", systemImage: "square.grid.2x2").font(.headline)
+            if privacy.rules.enabled { Text("Виджеты приостановлены в режиме приватности.").font(.footnote) }
             Toggle("Показывать мои тайтлы в виджетах", isOn: $enabled)
                 .onChange(of: enabled) { _ in bridge.refresh(force: true) }
             if enabled {

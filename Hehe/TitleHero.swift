@@ -31,6 +31,7 @@ struct TitleHero: View {
             .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
             .onTapGesture(count: 2) { openCover() }
             .contextMenu {
+                PrivacyTitleAction(anime: anime, site: .current)
                 if canOpen {
                     Button(action: openCover) { Label("Открыть обложку", systemImage: "photo") }
                 }

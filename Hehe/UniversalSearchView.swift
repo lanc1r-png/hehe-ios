@@ -333,6 +333,7 @@ struct UniversalSearchLauncher: View {
 }
 
 struct UniversalSearchView: View {
+    @ObservedObject private var privacy = PrivacyStore.shared
     let select: (UniversalTitle) -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var vm = UniversalSearchModel()
@@ -353,7 +354,7 @@ struct UniversalSearchView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && author == nil {
-                        if mode.remote, scope != .hentai, !history.items.isEmpty {
+                        if !privacy.rules.enabled, mode.remote, scope != .hentai, !history.items.isEmpty {
                             HStack {
                                 Text("Недавние").font(.headline)
                                 Spacer()
@@ -372,8 +373,9 @@ struct UniversalSearchView: View {
                     } else if vm.refining {
                         ProgressView().frame(maxWidth: .infinity)
                     } else if mode == .notes {
-                        if vm.notes.isEmpty { empty("Заметки не найдены") }
-                        ForEach(vm.notes) { item in
+                        let notes = vm.notes.filter { !privacy.rules.hidden($0.titleID, site: $0.site.key) }
+                        if notes.isEmpty { empty("Заметки не найдены") }
+                        ForEach(notes) { item in
                             Button { note = item } label: {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(item.displayTitle).font(.headline).foregroundStyle(.primary)
@@ -416,7 +418,7 @@ struct UniversalSearchView: View {
                             }
                         }
                         ForEach(scope.sites, id: \.key) { site in
-                            let results = vm.results(site: site)
+                            let results = vm.results(site: site).filter { !privacy.rules.hidden($0.anime.id, site: site.key) }
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
                                     Text(site.title).font(.title3.bold())
@@ -428,7 +430,7 @@ struct UniversalSearchView: View {
                                     Button("Поиск по варианту: \(used)") { query = used }.font(.caption)
                                 }
                                 ForEach(results) { hit in
-                                    Button { focused = false; if mode.remote && scope != .hentai { history.add(query) }; select(hit) } label: { titleRow(hit) }
+                                    Button { focused = false; if !privacy.rules.enabled && mode.remote && scope != .hentai { history.add(query) }; select(hit) } label: { titleRow(hit) }
                                         .buttonStyle(.plain)
                                 }
                                 if let error = vm.error(site) {
@@ -483,7 +485,7 @@ struct UniversalSearchView: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.accent)
                 TextField(mode == .authors ? "Имя автора" : mode == .notes ? "Текст заметки" : "Название, автор, тег", text: $query)
                     .focused($focused).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search)
-                    .onSubmit { focused = false; if mode.remote && scope != .hentai { history.add(query) } }
+                    .onSubmit { focused = false; if !privacy.rules.enabled && mode.remote && scope != .hentai { history.add(query) } }
                     .onChange(of: query) { _ in if author != nil { author = nil } }
                 if !query.isEmpty { Button { query = ""; author = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 44, height: 44) }.accessibilityLabel("Очистить запрос") }
             }.padding(.horizontal, 14).frame(minHeight: YumeDesign.search).glassShape(Capsule())

@@ -1149,6 +1149,7 @@ enum FavUpdater {
 }
 
 struct NewInFavoritesView: View {
+    @ObservedObject private var privacy = PrivacyStore.shared
     @ObservedObject private var favorites: FavoritesStore = FavoritesStore.current
     @ObservedObject private var meta = FavMetaStore.shared
     @State private var refreshing = false
@@ -1157,13 +1158,15 @@ struct NewInFavoritesView: View {
     private let source = LibSite.current
     private let unit = LibSite.current.isBook ? "гл." : "сер."
 
+    private var libraryItems: [Anime] { privacy.visible(favorites.items, site: source) }
+
     private var fresh: [Anime] {
-        favorites.items.filter { meta.newCount($0) > 0 }
+        libraryItems.filter { meta.newCount($0) > 0 }
             .sorted { (meta.updateDate($0) ?? .distantPast) > (meta.updateDate($1) ?? .distantPast) }
     }
 
     private var recent: [Anime] {
-        favorites.items.filter { a in
+        libraryItems.filter { a in
             meta.newCount(a) == 0 && (meta.updateDate(a).map { Date().timeIntervalSince($0) < 14 * 86400 } ?? false)
         }
         .sorted { (meta.updateDate($0) ?? .distantPast) > (meta.updateDate($1) ?? .distantPast) }
@@ -1253,7 +1256,7 @@ struct NewInFavoritesView: View {
                 if !f.isEmpty {
                     Button {
                         Haptics.success()
-                        withAnimation { meta.markAllSeen(favorites.items) }
+                        withAnimation { meta.markAllSeen(libraryItems) }
                     } label: {
                         Label("Сбросить счётчики обновлений", systemImage: "checkmark.circle")
                             .font(.footnote.weight(.semibold))
@@ -1843,7 +1846,8 @@ enum SettingsTint {
 
 struct SettingsView: View {
     @State private var imageCacheBytes = 0
-    @State private var showDeveloper = false
+    @State private var settingQuery = ""
+    @State private var expanded: Set<SettingsCategory> = []
     @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
     @AppStorage("set.autoNative") private var autoNative = true
     @AppStorage("set.resume") private var resume = true
@@ -1984,14 +1988,55 @@ struct SettingsView: View {
         .yumePanel()
     }
 
-    private func groupTitle(_ t: String) -> some View {
-        Text(t)
-            .font(.title3.bold())
-            .accessibilityAddTraits(.isHeader)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 10)
-            .padding(.leading, 6)
+    @ViewBuilder
+    private func categoryContent(_ category: SettingsCategory) -> some View {
+        switch category {
+        case .platform:
+            platformSwitch
+            appearanceBlock
+        case .feel: feelBlock
+        case .reader:
+            if platform == "ranobe" { ranobeBlock } else { mangaBlock }
+        case .player: playbackBlock
+        case .downloads: downloadsBlock
+        case .data: dataBlock
+        case .backup: backupBlock
+        case .widgets: WidgetSettingsPanel()
+        case .profile: profileLookBlock
+        case .privacy: PrivacyPanel()
+        case .developer: devBlock
+        case .account:
+            accountBlock
+            resetBlock
+        }
+    }
+
+    private var categories: some View {
+        let matches = SettingsCategory.results(settingQuery, platform: platform)
+        let searching = !settingQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 12) {
+            SearchBar(text: $settingQuery, placeholder: "Поиск по настройкам") {}
+            if !searching {
+                backupWarning
+                hero
+            }
+            if matches.isEmpty { Text("На этой платформе ничего не найдено").foregroundStyle(.secondary) }
+            ForEach(matches, id: \.self) { category in
+                if searching {
+                    Text(category.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+                    categoryContent(category)
+                } else {
+                    DisclosureGroup(isExpanded: Binding(get: { expanded.contains(category) }, set: { value in
+                        if value { expanded.insert(category) } else { expanded.remove(category) }
+                    })) {
+                        if expanded.contains(category) { categoryContent(category) }
+                    } label: {
+                        Text(category.rawValue).font(.headline).frame(minHeight: 44)
+                    }
+                    Divider()
+                }
+            }
+        }
     }
 
     /// Версия — внизу экрана, здесь только сайт
@@ -2573,31 +2618,7 @@ struct SettingsView: View {
                         .font(.largeTitle.bold())
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, -10)
-                    backupWarning
-                    hero
-                    groupTitle("Платформа и оформление")
-                    platformSwitch
-                    appearanceBlock
-                    groupTitle("Чтение и просмотр")
-                    feelBlock
-                    if platform == "ranobe" { ranobeBlock }
-                    if platform == "manga" || platform == "hentai" { mangaBlock }
-                    // каждый раздел — только там, где он работает
-                    if platform == "anime" { playbackBlock } else { downloadsBlock }
-                    groupTitle("Память и данные")
-                    dataBlock
-                    backupBlock
-                    WidgetSettingsPanel()
-                    groupTitle("Личный профиль")
-                    profileLookBlock
-                    DisclosureGroup("Для разработчика", isExpanded: $showDeveloper) {
-                        devBlock
-                    }
-                    .padding(16)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
-                    groupTitle("Управление аккаунтом и сброс")
-                    resetBlock
-                    accountBlock
+                    categories
                     versionFooter
                 }
                 .padding(.horizontal, YumeDesign.gutter)
@@ -5916,6 +5937,7 @@ struct ProfileView: View {
 }
 
 private struct ProfileContent: View {
+    @ObservedObject private var privacy = PrivacyStore.shared
     @ObservedObject private var auth = AuthStore.shared
     @ObservedObject private var localFriends = LocalFriends.shared
     @StateObject private var vm = ProfileViewModel()
@@ -6668,15 +6690,15 @@ private struct ProfileContent: View {
 
     @ViewBuilder
     private func showcase(_ u: ProfileUser) -> some View {
-        let favs = favoriteTitles
-        if !favs.isEmpty {
+        let favs = privacy.visible(favoriteTitles, site: .current)
+        if !privacy.rules.hides("favorites"), !favs.isEmpty {
             showcaseHeader("Любимые") { AppRouter.shared.openFavorites(folder: siteFolders.favorite?.id) }
                 .padding(.top, 6)
             coverRail(Array(favs.prefix(15)))
         }
 
-        let recent = Array(history.items.prefix(10))
-        if !recent.isEmpty {
+        let recent = Array(history.items.lazy.filter { !self.privacy.rules.hidden($0.id, site: LibSite.current.key) }.prefix(10))
+        if !privacy.rules.hides("history"), !recent.isEmpty {
             showcaseHeader(book ? "Сейчас читаю" : "Сейчас смотрю").padding(.top, 6)
             recentRail(recent)
         }
@@ -6686,8 +6708,10 @@ private struct ProfileContent: View {
             genresCard
         }
 
-        showcaseHeader("Календарь активности").padding(.top, 6)
-        ActivityCalendar()
+        if !privacy.rules.hides("activity") {
+            showcaseHeader("Календарь активности").padding(.top, 6)
+            ActivityCalendar()
+        }
 
         showcaseHeader("Достижения").padding(.top, 6)
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
@@ -6705,7 +6729,7 @@ private struct ProfileContent: View {
                             .padding(.horizontal, -14)
                             .padding(.top, -14)
 
-                        friendsTile(userID: u.id)
+                        if !privacy.rules.hides("friends") { friendsTile(userID: u.id) }
 
                         if u.cover == nil && !auth.coverDebug.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
@@ -6761,7 +6785,7 @@ private struct ProfileContent: View {
                     }
                     .padding(24)
                     .padding(.top, 40)
-                    ActivityCalendar().padding(.horizontal, 14)
+                    if !privacy.rules.hides("activity") { ActivityCalendar().padding(.horizontal, 14) }
                 }
             }
             .coordinateSpace(name: "profileScroll")
