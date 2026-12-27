@@ -392,3 +392,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Design 2.0 / 00
 - design2/00-audit → architecture/08-release e9cf347 (#81, cancelled build retried). DESIGN_2.md records source audit, user feedback, device scenarios and stage boundaries. No app changes. Next 01 and 02 authorized together. Native tabs and reader quality are mandatory.
+
+## 2026-12-27 · Design 2.0 / 01
+- design2/01-system → design2/00-audit (#82). Extracted Theme and shared controls to DesignSystem.swift with DesignPolicy.swift. Updated App, CatalogView, HomeView, FavoritesView and UniversalSearchView. New DesignPolicyTests in the regression runner. Local Python suites and shell checks, Swift and Release via Actions. Device contrast and Dynamic Type pending. Next 02.
