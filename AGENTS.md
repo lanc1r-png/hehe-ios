@@ -356,3 +356,7 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 ## 2026-12-27 · Architecture 2.0 / 01
 - architecture/01-profile-isolation, draft PR to stabilization/08-release. App.swift, ProfileViewModel.swift, ProfileScope.swift separate account, platform and target, reject superseded folder/page results and scope remote friends/genre caches. No legacy deletion or reassignment. Local manual friends unchanged.
 - Tests/ProfileScopeTests.swift in Tests/run-reader-tests.sh. Local Python integrity suite, icon validation, shell syntax and reference IPA pair passed. Swift compilation and candidate IPA require CI. Physical checks in ARCHITECTURE_2_QA.md remain pending. Next, review stage 01 before any Release optimization. Do not merge automatically.
+
+## 2026-12-27 · Architecture 2.0 / 02
+- architecture/02-release-size from c224491 (PR 74, run 52078470963 passed and both IPA checksums verified). Draft stacked on stage 01. CI retains normal artifacts and tests copied binaries with Apple strip and matching dSYMs. scripts/release-size.py, Tests/test-release-size.py, build-ipa.yml, ARCHITECTURE_2_QA.md.
+- Synthetic checks and local reference verification passed. Check CI comparison.json, UUIDs, real device and symbolication before promotion. No merge or default distribution change.

@@ -27,3 +27,9 @@ ChapterLoad alone does not measure first visible content. Compare original downl
 - On device, sign in as A, load own folders, inspect friend B, then reopen A offline. Repeat with manga/anime, log out and log back in with another account. Check folder counts, friend list and genres separately. Temporarily delay requests and change folder twice. Only the final selection may publish results or clear its loading flag.
 - Legacy profile.folders.*, friends.cache.v1, friends.endpoint and userstats.genres.* lack an owner. Leave untouched and never attribute them to the next user. A first online refresh is required to populate scoped caches. Manual local friends, personalization and local library are unchanged.
 - Verify that exports do not add remoteProfile.v2 keys. Verify backup restore, login sheet, own profile and a friend's pagination after an in-place update.
+
+## 02 · Release packaging experiment
+
+Stage 01 run 52078470963 produced verified universal and compact IPAs of 9540124 and 7567969 bytes. The paired comparison uses the current run's exact unsigned inputs, not an earlier build. Run `python3 scripts/release-size.py` from the repository root on the build Mac after creating both original IPAs with the workflow. Use a fresh output directory. Original artifacts remain the fallback.
+
+Archive Hehe-dSYMs separately by commit and UUID. Retain the matching pair before distribution. The experiment checks UUIDs, arm64, bytes of __TEXT after load commands, resources, permissions, both IPA sizes and the compact comparison. It does not validate real crash symbolication, signing or launch. On the test iPhone, verify a signed in-place upgrade, widget/App Group, a symbolicated test stack against these dSYMs, offline chapter, zoom, player and native navigation before making this the default. Do not remove the original artifacts.

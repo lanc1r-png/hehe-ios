@@ -13,7 +13,9 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: IPA integrity regression tests
-        run: python3 Tests/test-verify-ipa.py
+        run: |
+          python3 Tests/test-verify-ipa.py
+          python3 Tests/test-release-size.py
       - name: Reader regression tests
         run: bash Tests/run-reader-tests.sh
       - name: Generate Xcode project
@@ -24,7 +26,7 @@ jobs:
         run: |
           xcodebuild -project Hehe.xcodeproj -scheme Hehe \
             -configuration Release -sdk iphoneos \
-            -derivedDataPath build \
+            -derivedDataPath build DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build
       - name: Enable background audio (needed for Picture in Picture)
@@ -105,4 +107,30 @@ jobs:
             Hehe-iPhone17.ipa
             Hehe-iPhone17.ipa.sha256
             BUILD-INFO-iPhone17.txt
+          if-no-files-found: error
+      - name: Compare symbol-stripped Release copies with both verified inputs
+        if: steps.compact.outcome == 'success'
+        run: |
+          python3 scripts/release-size.py
+          shasum -a 256 -c Hehe.ipa.sha256
+          shasum -a 256 -c Hehe-iPhone17.ipa.sha256
+          cd release-experiment
+          shasum -a 256 -c *.sha256
+          ditto -c -k --keepParent symbols Hehe-dSYMs.zip
+      - uses: actions/upload-artifact@v4
+        if: steps.compact.outcome == 'success'
+        with:
+          name: Hehe-dSYMs
+          path: |
+            release-experiment/Hehe-dSYMs.zip
+            release-experiment/comparison.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: steps.compact.outcome == 'success'
+        with:
+          name: Hehe-release-size-experiment
+          path: |
+            release-experiment/*.ipa
+            release-experiment/*.sha256
+            release-experiment/comparison.json
           if-no-files-found: error
