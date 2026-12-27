@@ -50,3 +50,11 @@ Run Tests/run-reader-tests.sh including the cover retry policy and controlled ne
 - With airplane mode enabled, open manga and novels from Downloads. Include orphan metadata, missing page, long chapter, seamless neighbors, removal and resume. Verify no remote fallback for offlineOnly. Compare page hashes and anchor positions.
 - Test opening, backgrounding and reopening with no backup, own backup, external backup and pending restore. Validate export, decline, staged restore on restart and rollback. Validate old and new widget privacy settings including disabled and unavailable App Group.
 - Measure first frame, local opening and main-thread file activity against stage 03 using the stage 00 protocol. A first direct lookup before preparation may load its manifest synchronously. Pending restore must finish before consumers initialize. No device performance claim from CI.
+
+## 05 · SwiftUI screen updates
+Compare to 22c2b1d using the same signed setup, data and device. Repeat each 60 s scroll five times in Release. Compare median and worst hitch time per second, SwiftUI body counts for HomeView, CatalogView and PosterCard, main-thread CPU and peak footprint. Run timing and body instrumentation separately.
+
+- On a cold home feed, let fresh counts arrive while scrolling. Check matching titles in both rails and the hero. An unrelated count should not invalidate the other posters. Switch platform during a request, including a matching numeric ID.
+- Change a status, then remove and re-add the title. Check badges in catalog and home without a manual refresh. Exercise profile folder deep links, catalog genre links and switching platforms.
+- With a large library compare all six sorts, tied keys, missing history, custom folders, tag search, empty statuses, collection editing, bulk selection, list/grid and Continue. Check VoiceOver, Dynamic Type and Liquid Glass in light and dark modes.
+- Verify signed in-place update with original accounts, history, bookmarks, downloads, settings and backup. No schema changes intended.
