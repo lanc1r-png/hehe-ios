@@ -128,31 +128,19 @@ actor ReaderWorkPool<Key: Hashable, Value> {
     }
 }
 
-/// Pure ImageIO sizing policy. Preserve the existing short-edge target for
-/// normal pages, and limit decoded area of very tall strip previews.
+/// Pure ImageIO sizing policy. The baseline resolution is a floor, not a
+/// quality reduction; larger displays may request a higher width.
 enum ReaderDecodePolicy {
     static func targetWidth(screenPixels: CGFloat) -> CGFloat {
         guard screenPixels.isFinite else { return 1300 }
         return max(1300, min(1600, screenPixels.rounded(.up)))
     }
 
-    /// Approx. 46 MiB for a four-byte/pixel decoded strip, rather than
-    /// nearly 100 MiB for a 1600 x 16000 preview. The original bytes, export
-    /// path and high-resolution magnifier use their existing policies.
-    static let stripPixelBudget: CGFloat = 12_000_000
-
     static func maxPixel(width: CGFloat, height: CGFloat, targetWidth: CGFloat) -> CGFloat {
         guard width.isFinite, height.isFinite, width > 0, height > 0 else { return 4096 }
-        let aspect = height / width
-        let safeTarget = targetWidth.isFinite && targetWidth > 0 ? targetWidth : 1300
-        let target = aspect <= 2.2 ? safeTarget * 1.7 : safeTarget
+        let target = height / width <= 2.2 ? targetWidth * 1.7 : targetWidth
         let scale = min(1, target / width)
-        let legacy = min(max(max(width, height) * scale, 64), 16000)
-        // Apply only to long strips that would exceed the area budget.
-        // height / width is the aspect, and output area is longEdge² / aspect.
-        guard aspect > 2.2 else { return legacy }
-        let budgetLongEdge = sqrt(stripPixelBudget * aspect)
-        return min(legacy, max(1, budgetLongEdge.rounded(.down)))
+        return min(max(max(width, height) * scale, 64), 16000)
     }
 }
 

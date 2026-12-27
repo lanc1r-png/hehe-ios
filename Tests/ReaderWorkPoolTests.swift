@@ -141,7 +141,7 @@ struct ReaderWorkPoolTests {
             let result = try await pool.value(for: "retry", priority: .visible) { 7 }
             precondition(result == 7)
         }
-        // Legacy normal-page sizing is retained; exceptional strips have an area budget.
+        // Legacy sizing never worsens; native short-edge target is bounded.
         precondition(ReaderDecodePolicy.targetWidth(screenPixels: 1206) == 1300)
         precondition(ReaderDecodePolicy.targetWidth(screenPixels: 1500) == 1500)
         precondition(ReaderDecodePolicy.targetWidth(screenPixels: 2000) == 1600)
@@ -153,21 +153,12 @@ struct ReaderWorkPoolTests {
                 let actual = ReaderDecodePolicy.maxPixel(width: width, height: height, targetWidth: 1300)
                 // Use the same height/width calculation as the production policy at its boundary.
                 let preciseOld = max(min(max(width, height) * min(1, (height / width <= 2.2 ? 2210 : 1300) / width), 16000), 64)
-                let aspect = height / width
-                if aspect <= 2.2 || preciseOld * preciseOld / aspect <= ReaderDecodePolicy.stripPixelBudget {
-                    precondition(abs(actual - preciseOld) < 0.00001)
-                } else {
-                    precondition(actual < preciseOld)
-                    precondition(actual * actual / aspect <= ReaderDecodePolicy.stripPixelBudget)
-                }
+                precondition(abs(actual - preciseOld) < 0.00001)
                 precondition(old > 0)
                 precondition(ReaderDecodePolicy.maxPixel(width: width, height: height, targetWidth: 1600) >= actual)
             }
         }
-        let long = ReaderDecodePolicy.maxPixel(width: 1600, height: 16000, targetWidth: 1600)
-        precondition(long < 16000 && long * long / 10 <= ReaderDecodePolicy.stripPixelBudget)
-        precondition(ReaderDecodePolicy.maxPixel(width: 1600, height: 1600, targetWidth: 1600) == 1600)
         precondition(ReaderDecodePolicy.maxPixel(width: 0, height: 20, targetWidth: 1300) == 4096)
-        print("Reader work pool: sharing, cancellation, generation safety, priority promotion, reservation, retry and strip pixel budget passed")
+        print("Reader work pool: sharing, cancellation, generation safety, priority promotion, reservation, failure retry and legacy decode quality passed")
     }
 }
