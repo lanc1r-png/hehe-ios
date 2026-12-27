@@ -7409,7 +7409,11 @@ struct NovelDetailView: View {
     private let autoContinue: Bool
     @State private var didAutoContinue = false
 
-    init(novel: Novel, autoContinue: Bool = false) {
+    private let offerNext: Bool
+    @State private var offerChapter = false
+
+    init(novel: Novel, autoContinue: Bool = false, offerNext: Bool = false) {
+        self.offerNext = offerNext
         _vm = StateObject(wrappedValue: NovelDetailViewModel(anime: novel.anime))
         self.autoContinue = autoContinue
     }
@@ -7731,8 +7735,25 @@ struct NovelDetailView: View {
             await vm.load()
             if autoContinue, !didAutoContinue, !vm.chapters.isEmpty {
                 didAutoContinue = true
-                reader = ReaderStart(id: resumeIndex)
+                let index = resumeIndex
+                let saved = ReadPosStore.shared.get(vm.anime.readKey)
+                if offerNext && HomeFeedPolicy.offerNext(savedID: saved?.c, currentID: vm.chapters[index].id,
+                                                          percent: saved?.pct ?? 0, hasNext: index + 1 < vm.chapters.count,
+                                                          offline: vm.offline) {
+                    offerChapter = true
+                } else {
+                    reader = ReaderStart(id: index)
+                }
             }
+        }
+        .confirmationDialog("Глава прочитана. Где продолжить?", isPresented: $offerChapter, titleVisibility: .visible) {
+            if vm.chapters.indices.contains(resumeIndex + 1) {
+                Button("Следующая глава · \(vm.chapters[resumeIndex + 1].number)") {
+                    reader = ReaderStart(id: resumeIndex + 1)
+                }
+            }
+            Button("Последнее место") { reader = ReaderStart(id: resumeIndex) }
+            Button("Отмена", role: .cancel) {}
         }
         .sheet(isPresented: $showComments) { CommentsView(anime: vm.anime) }
         .sheet(isPresented: $showBookmark) { BookmarkSheet(anime: vm.anime) }

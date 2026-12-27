@@ -88,7 +88,10 @@ struct DiscoveryPanel: View {
     @State private var expanded = false
     @State private var initialMode = 0
 
-    init(site: LibSite, candidates: [Anime]) {
+    let reserved: Set<Int>
+
+    init(site: LibSite, candidates: [Anime], reserved: Set<Int>) {
+        self.reserved = reserved
         self.site = site
         self.candidates = candidates
         _favorites = ObservedObject(wrappedValue: FavoritesStore.store(for: site))
@@ -186,18 +189,18 @@ struct DiscoveryPanel: View {
     }
 
     var body: some View {
-        let ranked = matches
+        let ranked = matches.filter { $0.score > 0 && !reserved.contains($0.id) }
+        let lookup = candidateMap
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "Для вас", action: { initialMode = 0; expanded = true }, actionTitle: "Все")
             VStack(alignment: .leading, spacing: 12) {
-                Text(ranked.contains(where: { $0.score > 0 }) ?
+                Text(!ranked.isEmpty ?
                      "Подборка по вашей истории и вкусам" :
-                     "Пока недостаточно совпадений — доступны популярные и новые тайтлы.")
+                     "Новых совпадений пока нет. Откройте «Все», чтобы посмотреть другие варианты.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 ForEach(Array(ranked.prefix(3))) { match in
-                    if let anime = candidateMap[match.id] { recommendation(match, anime: anime) }
+                    if let anime = lookup[match.id] { recommendation(match, anime: anime) }
                 }
-                if ranked.isEmpty { Text("Нет новых подходящих тайтлов.").font(.subheadline).foregroundStyle(.secondary) }
                 Button { initialMode = 1; expanded = true } label: {
                     Label(site.isBook ? "Что почитать сегодня" : "Что посмотреть сегодня", systemImage: "sparkles")
                         .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)

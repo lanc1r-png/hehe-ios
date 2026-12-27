@@ -403,3 +403,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Reader comment control
 - design2/reader-comments after #84. App.swift and READER_DEVICE_CHECKLIST.md. Always use the bottom island for a loaded page, including downloads. Offline comment requests require explicit opt-in on a manga platform. No offline preload. Source page and chapter freeze before opening. Python checks locally, ReaderCommentSelectionTests and Release via Actions. Device case C03g pending. Next Design 03 and 04.
+
+## 2026-12-27 · Design 03
+- design2/03-home on design2/reader-comments (#85). HomeView, HomeFeedPolicy, DiscoveryView, ReleaseCalendarView, NovelDetailView in App.swift. Compact history, scoped updates, unique shelves and positive matches, next chapter choice for completed online chapters. HomeFeedTests in regression runner. Python checks locally, Swift/Release via Actions, DESIGN_2.md on device pending. Next 04.
