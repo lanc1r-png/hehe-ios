@@ -85,10 +85,10 @@ final class ProgressStore: ObservableObject {
 
     /// Записывает накопленное на диск (вызывается при сворачивании и выходе из плеера).
     func flush() {
-        guard dirty else { return }
+        guard dirty, let data = try? JSONEncoder().encode(items) else { return }
+        UserDefaults.standard.set(data, forKey: key)
         dirty = false
         lastSave = Date()
-        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
     }
 }
 

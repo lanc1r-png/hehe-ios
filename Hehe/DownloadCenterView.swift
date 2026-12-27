@@ -17,6 +17,7 @@ struct DownloadCenterView: View {
                     metric("В очереди", String(manager.queuedCount))
                     metric("На диске", fmtBytes(manga.totalBytes + ranobe.totalBytes))
                 }
+                if manager.restoringQueue { ProgressView("Восстановление очереди…") }
                 if let notice = manager.notice {
                     Label(notice, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange).font(.footnote)

@@ -365,3 +365,7 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - architecture/03-networking stacked on PR 75 c9fe9f0, run 52080483078 passed. Stage 02 compact 7567967 → 5366556 bytes, UUIDs verified. No merge.
 - CoverImages.swift, CoverRequestPolicy.swift, App.swift, SmartNetworkEngine.swift, LibAPI.swift, AnimePlayer.swift. Cancel owned prefetch, promote visible reads, scope decoded caches, suppress duplicate diagnostics, honor host cooldown and retry temporary errors only. Added CoverRequestTests and SmartNetworkEngineTests in the regression runner. See ARCHITECTURE_2_QA.md.
 - Local IPA Python suites, icon validation and bash syntax checked. Swift, Release and new IPA require CI. Device timings and signed QA pending. Next stage 04 after review.
+
+## 2026-12-27 · Architecture 2.0 / 04
+- architecture/04-storage-launch stacked on #76 ebce25a, CI 52085301255 successful. Draft review only. OfflineStore and DownloadManager extracted from App.swift. StorageIO, StorageBackgroundTask, BackupManager, OfflineTitleView, DownloadCenterView, WidgetBridge, ActivityStats and WatchProgressStore handle serialized file work and lifecycle writes.
+- Tests/StorageIOTests.swift added to Tests/run-reader-tests.sh. Python IPA tests, icon validation and bash syntax checked locally. Swift and Release need CI, physical stress, signed update and interrupted writes remain in ARCHITECTURE_2_QA.md. Keep stable branch untouched. Next stage 05 after review.

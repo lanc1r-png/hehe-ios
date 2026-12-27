@@ -16,6 +16,8 @@ struct OfflineTitleView: View {
     @ObservedObject private var downloads = DownloadManager.shared
     @State private var reader: OfflineReaderStart?
     @State private var query = ""
+    @State private var saved: [NovelChapter] = []
+    @State private var loadedRevision: UInt64?
     @State private var chapterToRemove: NovelChapter?
 
     private var isManga: Bool { store === OfflineStore.manga }
@@ -23,7 +25,7 @@ struct OfflineTitleView: View {
     var body: some View {
         List {
             if let entry = store.entries[novelID] {
-                let chapters = store.savedChapters(novelID)
+                let chapters = saved.filter { entry.files[$0.id] != nil }
                 let resume = OfflineChapterPolicy.resumeIndex(ids: chapters.map(\.id),
                     position: ReadPosStore.shared.get(entry.novel.readKey)?.c,
                     last: read.lastChapter(entry.novel.readKey))
@@ -91,13 +93,21 @@ struct OfflineTitleView: View {
                             }
                         }
                     }
-                    if chapters.isEmpty {
+                    if loadedRevision != store.revision && chapters.isEmpty { ProgressView() }
+                    else if chapters.isEmpty {
                         Text("Скачанных глав нет.").foregroundStyle(.secondary)
                     }
                 }
             } else {
                 Text("Этот тайтл больше не хранится на устройстве.").foregroundStyle(.secondary)
             }
+        }
+        .task(id: store.revision) {
+            let revision = store.revision
+            let chapters = await store.savedChapters(novelID)
+            guard !Task.isCancelled, revision == store.revision else { return }
+            saved = chapters
+            loadedRevision = revision
         }
         .scrollContentBackground(.hidden)
         .background(AppBackground())
@@ -108,7 +118,7 @@ struct OfflineTitleView: View {
         .confirmationDialog("Удалить скачанную главу?", isPresented: Binding(
             get: { chapterToRemove != nil }, set: { if !$0 { chapterToRemove = nil } }),
             titleVisibility: .visible, presenting: chapterToRemove) { chapter in
-            Button("Удалить", role: .destructive) { store.remove(novel: novelID, chapter: chapter.id) }
+            Button("Удалить", role: .destructive) { Task { await store.remove(novel: novelID, chapter: chapter.id) } }
             Button("Отмена", role: .cancel) {}
         }
         .fullScreenCover(item: $reader) { selection in
