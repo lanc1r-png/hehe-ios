@@ -10,7 +10,7 @@ enum NovelReadingAnchor: Codable, Equatable {
 }
 
 /// Где остановился читатель: глава и место внутри неё (страница манги или смещение в тексте ранобэ).
-struct ReadPos: Codable {
+struct ReadPos: Codable, Equatable {
     var c: Int      // id главы
     var p: Int      // манга: страница с нуля; ранобэ (страницы): смещение в тексте
     var b: Int      // ранобэ (прокрутка): номер блока

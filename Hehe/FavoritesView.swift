@@ -98,7 +98,7 @@ struct FavoritesView: View {
 
     private var chips: some View {
         let counts = ScreenProjections.counts(libraryItems) { meta.status($0) }
-        let have = favorites.membership.value
+        let have = favorites.membership.value.subtracting(privacy.rules.hiddenIDs(site: librarySite.key))
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 chip("Все", libraryItems.count, filter == nil && folderFilter == nil) { filter = nil; folderFilter = nil }

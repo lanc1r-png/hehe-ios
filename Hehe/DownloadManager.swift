@@ -206,7 +206,8 @@ final class DownloadManager: ObservableObject {
             return
         }
         guard !queueBlocked else { notice = queueWarning; return }
-        jobs.removeAll { $0.id == key }
+        guard let index = jobs.firstIndex(where: { $0.id == key }) else { return }
+        jobs.remove(at: index)
         total = max(done, total - 1)
         persistQueue()
         if current == key { worker?.cancel() }
@@ -316,7 +317,7 @@ final class DownloadManager: ObservableObject {
         let count = rule(novel: novel.id, site: site)
         let indices = DownloadQueuePolicy.nextIndices(after: index, count: count, total: chapters.count)
         guard !indices.isEmpty else { return }
-        enqueue(novel: novel, all: chapters, targets: indices.map { chapters[$0] }.filter { !ReadStore.shared.isRead(site.isManga ? -novel.id : novel.id, $0.id) }, site: site)
+        enqueue(novel: novel, all: chapters, targets: indices.map { chapters[$0] }.filter { !ReadStore.shared.isRead(DownloadQueuePolicy.readKey(title: novel.id, site: site.key), $0.id) }, site: site)
     }
 
     /// Удаляет самые давние прочитанные главы, пока занято не больше target. Возвращает, получилось ли.
@@ -351,12 +352,14 @@ final class DownloadManager: ObservableObject {
         let store = site.isManga ? OfflineStore.manga : OfflineStore.shared
         guard !store.writeBlocked else { notice = store.storageIssue; return }
         var lookup = Dictionary(jobs.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        var requeued = false
         var additions: [Job] = []
         for c in targets {
             let key = DownloadKey(site: site.key, title: novel.id, chapter: c.id)
             if let i = lookup[key] {
                 if i < jobs.count && jobs[i].state == .failed {
                     jobs[i].state = .queued
+                    requeued = true
                     jobs[i].error = nil
                 }
                 continue
@@ -370,7 +373,7 @@ final class DownloadManager: ObservableObject {
             total += additions.count
         }
         if paused { notice = "Очередь на паузе. Нажмите «Возобновить очередь» в загрузках." }
-        persistQueue()
+        if requeued || !additions.isEmpty { persistQueue() }
         startIfNeeded()
     }
 
@@ -547,7 +550,7 @@ final class DownloadManager: ObservableObject {
         let imageBytes = sizes.reduce(0, +)
         if Task.isCancelled { throw CancellationError() }
         if let cover = job.novel.posterURL, store.coverURL(nid) == nil {
-            _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid))
+            _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid), referer: job.site.referer)
         }
         try Task.checkCancellation()
         try await store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes)
@@ -589,7 +592,7 @@ final class DownloadManager: ObservableObject {
                           userInfo: [NSLocalizedDescriptionKey: "Не скачалось страниц: \(failedPages). Попробуй ещё раз"])
         }
         if let cover = job.novel.posterURL, store.coverURL(nid) == nil {
-            _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid))
+            _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid), referer: job.site.referer)
         }
         try Task.checkCancellation()
         try await store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes)
@@ -635,7 +638,7 @@ final class DownloadManager: ObservableObject {
         return 0
     }
 
-    nonisolated static func fetchImage(_ url: URL, to file: URL) async -> Int {
+    nonisolated static func fetchImage(_ url: URL, to file: URL, referer: String = "https://ranobelib.me/") async -> Int {
         if let size = validImageBytes(file) { return size }
         guard !Task.isCancelled else { return 0 }
         for attempt in 0..<3 {
@@ -643,7 +646,7 @@ final class DownloadManager: ObservableObject {
             var req = URLRequest(url: url)
             req.allowsCellularAccess = !Settings.bool("off.wifi", false)
             req.timeoutInterval = 30
-            req.setValue("https://ranobelib.me/", forHTTPHeaderField: "Referer")
+            req.setValue(referer, forHTTPHeaderField: "Referer")
             if let (data, resp) = try? await RequestGate.engine.data(for: req, session: DownloadManager.session, background: true, download: true) {
                 if (resp as? HTTPURLResponse)?.statusCode == 429 { return 0 }
                 if (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,

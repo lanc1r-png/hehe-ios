@@ -311,9 +311,15 @@ struct ShareItem: Identifiable {
 
 struct ShareSheet: UIViewControllerRepresentable {
     let url: URL
+    let didExport: () -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, completed, _, error in
+            guard BackupSafetyPolicy.exportSucceeded(completed: completed, failed: error != nil) else { return }
+            DispatchQueue.main.async { didExport() }
+        }
+        return controller
     }
 
     func updateUIViewController(_ c: UIActivityViewController, context: Context) {}

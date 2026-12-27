@@ -2,6 +2,10 @@ import Foundation
 
 /// Pure, versioned backup checks. Version 1 remains compatible with existing Yume copies.
 enum BackupSafetyPolicy {
+    static func exportSucceeded(completed: Bool, failed: Bool) -> Bool {
+        completed && !failed
+    }
+
     struct Document {
         let date: Date
         let defaults: [String: Any]

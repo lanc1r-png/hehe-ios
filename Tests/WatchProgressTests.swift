@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 @MainActor
 final class ActivityStore {
@@ -14,6 +15,16 @@ struct WatchProgressTests {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ProgressStore(defaults: defaults)
+        let sample = ProgressStore(defaults: defaults)
+        sample.opened(9)
+        var notifications = 0
+        let observation = sample.objectWillChange.sink { _ in notifications += 1 }
+        for tick in 1...12 { sample.update(9, position: Double(tick * 5), duration: 200) }
+        precondition(notifications == 2 && sample.position(9) == 60)
+        sample.update(9, position: 15, duration: 200)
+        precondition(notifications == 3)
+        observation.cancel()
+        sample.clear()
         store.opened(10)
         store.update(10, position: 25, duration: 100)
         for _ in 0..<200 {

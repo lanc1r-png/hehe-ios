@@ -12,6 +12,15 @@ enum DownloadQueueState: String, Codable, Hashable {
 }
 
 enum DownloadQueuePolicy {
+    // Preserve the established ReadStore keys even if another tab is active.
+    static func readKey(title: Int, site: String) -> Int {
+        switch site {
+        case "hentai": return -(title + 500_000_000)
+        case "manga": return -title
+        default: return title
+        }
+    }
+
     static func nextIndices(after index: Int, count: Int, total: Int) -> [Int] {
         guard index >= 0, index < total, count > 0 else { return [] }
         let start = index + 1

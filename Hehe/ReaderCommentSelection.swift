@@ -59,6 +59,14 @@ struct ReaderCommentGeneration {
 }
 
 enum ReaderCommentBatch {
+    // When the preview is cancelled, the sheet takes over the same batch.
+    // Success, error or a generation change must not issue another request.
+    static func canTakeOver(requested: Int, next: Int?, loaded: Bool, failed: Bool) -> Bool {
+        guard !failed else { return false }
+        if requested == 1 { return !loaded }
+        return next == requested
+    }
+
     static func next(page: Int, added: Int, hasNext: Bool?) -> Int? {
         guard added > 0, hasNext != false else { return nil }
         return page + 1

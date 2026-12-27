@@ -3,6 +3,9 @@ import Foundation
 @main
 struct DownloadQueuePolicyTests {
     static func main() throws {
+        precondition(DownloadQueuePolicy.readKey(title: 42, site: "manga") == -42)
+        precondition(DownloadQueuePolicy.readKey(title: 42, site: "hentai") == -500_000_042)
+        precondition(DownloadQueuePolicy.readKey(title: 42, site: "ranobe") == 42)
         let a = DownloadKey(site: "manga", title: 1, chapter: 10)
         let b = DownloadKey(site: "ranobe", title: 1, chapter: 10)
         let c = DownloadKey(site: "manga", title: 2, chapter: 10)

@@ -23,6 +23,14 @@ struct ReleaseContinuityTests {
         precondition(observed, "Continuous reports must not postpone every checkpoint")
         store.set(-42, ReadPos(c: 6, p: 8, b: 0, pct: 80, t: 60))
         store.flush()
+        // Duplicate lifecycle callbacks must not discard a real fractional move.
+        let same = store.get(-42)!
+        store.set(-42, same)
+        var moved = same
+        moved.mangaFraction = 0.125
+        store.set(-42, moved)
+        store.flush()
+        precondition(ReadPosStore(defaults: defaults).get(-42) == moved)
         try await Task.sleep(nanoseconds: 80_000_000)
         let reopened = ReadPosStore(defaults: defaults)
         precondition(reopened.get(-42)?.c == 6 && reopened.get(17)?.p == 23)
