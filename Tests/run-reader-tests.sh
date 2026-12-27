@@ -99,3 +99,6 @@ swiftc Hehe/StorageIO.swift Tests/StorageIOTests.swift -o "$temp/storage-io-test
 
 swiftc Hehe/ScreenProjections.swift Tests/ScreenProjectionTests.swift -o "$temp/screen-projection-tests"
 "$temp/screen-projection-tests"
+
+swiftc Hehe/AnimePlaybackPolicy.swift Hehe/WatchProgressStore.swift Tests/WatchProgressTests.swift -o "$temp/watch-progress-tests"
+"$temp/watch-progress-tests"

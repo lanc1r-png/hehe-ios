@@ -1,18 +1,7 @@
-import SwiftUI
-import AVKit
-import AVFoundation
 import Foundation
-import WebKit
-import Security
-import Network
 import Combine
-import ImageIO
-import CoreImage
-import UniformTypeIdentifiers
-import PhotosUI
 
-// MARK: - Прогресс просмотра
-struct WatchProgress: Codable {
+struct WatchProgress: Codable, Sendable {
     var position: Double
     var duration: Double
     var updated: Date
@@ -25,8 +14,13 @@ final class ProgressStore: ObservableObject {
     private(set) var items: [String: WatchProgress] = [:]
     private let key = "progress.v1"
 
-    init() {
-        if let d = UserDefaults.standard.data(forKey: key),
+    private let defaults: UserDefaults
+    private var revision: UInt64 = 0
+    private var encoding: Task<Void, Never>?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let d = defaults.data(forKey: key),
            let v = try? JSONDecoder().decode([String: WatchProgress].self, from: d) {
             items = v
         }
@@ -40,14 +34,17 @@ final class ProgressStore: ObservableObject {
         let before = items.count
         items = items.filter { $0.value.finished || $0.value.updated > cutoff }
         if items.count != before, let d = try? JSONEncoder().encode(items) {
-            UserDefaults.standard.set(d, forKey: key)
+            defaults.set(d, forKey: key)
         }
     }
 
     func clear() {
+        invalidateEncoding()
+        dirty = false
+        lastSave = .distantPast
         objectWillChange.send()
         items = [:]
-        UserDefaults.standard.removeObject(forKey: key)
+        defaults.removeObject(forKey: key)
     }
 
     func get(_ id: Int) -> WatchProgress? { items[String(id)] }
@@ -65,6 +62,7 @@ final class ProgressStore: ObservableObject {
         guard position.isFinite, position >= 0 else { return }
         let old = items[String(id)]
         let knownDuration = AnimePlaybackPolicy.normalizedDuration(duration, previous: old?.duration)
+        guard old?.position != position || old?.duration != knownDuration else { return }
         let new = WatchProgress(position: position, duration: knownDuration, updated: Date())
         // перерисовываем экраны только при заметных изменениях, а не каждые 5 секунд
         if old == nil || old?.finished != new.finished || abs((old?.position ?? 0) - position) >= 30 {
@@ -80,13 +78,48 @@ final class ProgressStore: ObservableObject {
 
     private func save() {
         dirty = true
-        if Date().timeIntervalSince(lastSave) >= 20 { flush() }
+        revision &+= 1
+        scheduleEncoding()
+    }
+
+    private func scheduleEncoding() {
+        guard encoding == nil, Date().timeIntervalSince(lastSave) >= 20 else { return }
+        let snapshot = items
+        let expected = revision
+        encoding = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let data = await Task.detached(priority: .utility) {
+                try? JSONEncoder().encode(snapshot)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.encoding = nil
+            guard self.revision == expected else {
+                self.scheduleEncoding()
+                return
+            }
+            guard let data else { return }
+            self.commit(data)
+        }
+    }
+
+    private func invalidateEncoding() {
+        revision &+= 1
+        encoding?.cancel()
+        encoding = nil
     }
 
     /// Записывает накопленное на диск (вызывается при сворачивании и выходе из плеера).
     func flush() {
-        guard dirty, let data = try? JSONEncoder().encode(items) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+        guard dirty else { return }
+        // Termination/background boundaries must commit the newest snapshot
+        // synchronously. An older encode must never undo a flush or clear.
+        invalidateEncoding()
+        guard let data = try? JSONEncoder().encode(items) else { return }
+        commit(data)
+    }
+
+    private func commit(_ data: Data) {
+        defaults.set(data, forKey: key)
         dirty = false
         lastSave = Date()
     }
