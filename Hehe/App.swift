@@ -1810,41 +1810,8 @@ struct AnySiteLogView: View {
     }
 }
 
-private struct SectionTintKey: EnvironmentKey { static let defaultValue = Color(hex: "8E8E93") }
-extension EnvironmentValues {
-    var sectionTint: Color {
-        get { self[SectionTintKey.self] }
-        set { self[SectionTintKey.self] = newValue }
-    }
-}
-
-/// Значок строки в настройках: цвет задаёт раздел, а не случай
-struct SettingsIcon: View {
-    let name: String
-    @Environment(\.sectionTint) private var tint
-    var body: some View {
-        Image(systemName: name)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 30, height: 30)
-            .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-}
-
-/// Цвета разделов настроек
-enum SettingsTint {
-    static let feel = Color(hex: "64D2FF")
-    static let reading = Color(hex: "FF9F0A")
-    static let playback = Color(hex: "FF375F")
-    static let downloads = Color(hex: "0A84FF")
-    static let data = Color(hex: "5E5CE6")
-    static let profile = Color(hex: "BF5AF2")
-    static let backup = Color(hex: "30D158")
-    static let dev = Color(hex: "8E8E93")
-    static let danger = Color(hex: "FF453A")
-}
-
 struct SettingsView: View {
+    @Environment(\.accessibilityReduceTransparency) private var opaqueSettings
     @Environment(\.dynamicTypeSize) private var settingsType
     @Environment(\.accessibilityReduceMotion) private var reduceSettingsMotion
     @State private var settingQuery = ""
@@ -2066,7 +2033,7 @@ struct SettingsView: View {
         let searching = !settingQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 16) {
             if !searching { hero.transition(.opacity) }
-            SettingsSearchField(query: $settingQuery)
+            SettingsSearchField(query: $settingQuery).padding(.bottom, -6)
             if searching {
                 if matches.isEmpty && shortcuts.isEmpty { Text("На этой платформе ничего не найдено").foregroundStyle(.secondary) }
                 if !shortcuts.isEmpty {
@@ -2075,7 +2042,7 @@ struct SettingsView: View {
                             if option != shortcuts.first { rowDivider }
                             quickControl(option)
                         }
-                    }.environment(\.sectionTint, Theme.accent)
+                    }
                 }
                 if matches.contains(.platform) { platformSwitch }
                 let other = matches.filter { category in !shortcuts.contains { $0.category == category } }
@@ -2097,7 +2064,9 @@ struct SettingsView: View {
     /// Версия — внизу экрана, здесь только сайт
     private var heroSubtitle: String {
         let pl = SettingsPlatform.all.first { $0.id == platform }?.service ?? "AnimeLib"
-        return auth.user == nil ? pl + " · вход не выполнен" : pl
+        if auth.user != nil && auth.token != nil { return pl + " · Аккаунт подключён" }
+        if auth.token != nil { return pl + (auth.error == nil ? " · Проверяем вход" : " · Проверьте вход") }
+        return pl + " · Гость"
     }
 
     @ViewBuilder private var hero: some View {
@@ -2124,17 +2093,31 @@ struct SettingsView: View {
                         .background(Theme.accent)
                 }
             }
-            .frame(width: 50, height: 50).clipShape(Circle()).accessibilityHidden(true)
+            .frame(width: 54, height: 54)
+            .clipShape(Circle())
+            .background {
+                if !opaqueSettings {
+                    RadialGradient(colors: [Theme.accent.opacity(0.34), .clear], center: .center,
+                                   startRadius: 20, endRadius: 40)
+                        .frame(width: 80, height: 80)
+                }
+            }
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(auth.user?.username ?? "Войти в Yume").font(.headline).foregroundStyle(.primary)
-                Label(heroSubtitle, systemImage: auth.user == nil ? "person" : "checkmark.circle.fill")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                Text(auth.user?.username ?? (auth.token == nil ? "Войти в Yume" : "Yume")).font(.headline).foregroundStyle(.primary)
+                HStack(spacing: 6) {
+                    if auth.user != nil && auth.token != nil {
+                        Circle().fill(Color.green).frame(width: 7, height: 7).accessibilityHidden(true)
+                    }
+                    Text(heroSubtitle).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary).accessibilityHidden(true)
         }
-        .padding(14).contentShape(Rectangle()).modifier(SettingsSurface())
+        .padding(.horizontal, 14).padding(.vertical, 12).contentShape(Rectangle()).modifier(SettingsSurface())
     }
 
     private func iconBadge(_ name: String) -> some View { SettingsIcon(name: name) }
@@ -2148,12 +2131,11 @@ struct SettingsView: View {
             .modifier(SettingsSurface())
     }
 
-    private func section<C: View>(_ title: String, tint: Color = SettingsTint.dev, footer: String? = nil,
+    private func section<C: View>(_ title: String, footer: String? = nil,
                                   @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase).padding(.horizontal, 18)
             listCard { content() }
-                .environment(\.sectionTint, tint)
             if let footer {
                 Text(footer.noHyphens).font(.footnote).foregroundStyle(.secondary)
                     .padding(.horizontal, 18)
@@ -2339,7 +2321,7 @@ struct SettingsView: View {
     // MARK: чтение и просмотр
 
     private var feelBlock: some View {
-        section("Отклик", tint: SettingsTint.feel) {
+        section("Отклик") {
             toggleRow("hand.tap.fill", "Вибрация", "при нажатиях", $haptics)
                 .onChange(of: haptics) { on in if on { Haptics.bump() } }
             rowDivider
@@ -2348,7 +2330,7 @@ struct SettingsView: View {
     }
 
     private var ranobeBlock: some View {
-        section("Чтение ранобэ", tint: SettingsTint.reading,
+        section("Чтение ранобэ",
                 footer: "В режиме «Страницы» глава режется на страницы по размеру экрана. Шрифт и тему можно менять в самой читалке.") {
             segRow("Режим", $novelMode, [("pages", "Страницы"), ("scroll", "Прокрутка")])
             rowDivider
@@ -2357,7 +2339,7 @@ struct SettingsView: View {
     }
 
     private var mangaBlock: some View {
-        section("Чтение манги", tint: SettingsTint.reading,
+        section("Чтение манги",
                 footer: "Режим можно поменять для каждого тайтла прямо в читалке, он запомнится.") {
             segRow("Режим по умолчанию", $mangaMode, [("auto", "Авто"), ("pages", "Страницы"), ("scroll", "Лента")])
             rowDivider
@@ -2370,7 +2352,7 @@ struct SettingsView: View {
     }
 
     private var playbackBlock: some View {
-        section("Воспроизведение", tint: SettingsTint.playback,
+        section("Воспроизведение",
                 footer: "Kodik открывается в веб-плеере: выбери качество и нажми «на весь экран» — включится родной плеер iOS.") {
             toggleRow("play.rectangle.fill", "Родной плеер iOS", "на весь экран", $autoNative)
             rowDivider
@@ -2385,7 +2367,7 @@ struct SettingsView: View {
     // MARK: данные
 
     private var downloadsBlock: some View {
-        section("Загрузки", tint: SettingsTint.downloads) {
+        section("Загрузки") {
             NavigationLink(value: OfflineRoute.downloads) {
                 HStack { iconBadge("tray.and.arrow.down.fill"); rowText("Центр загрузок", nil); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary) }
                     .padding(.vertical, 12)
@@ -2447,7 +2429,7 @@ struct SettingsView: View {
 
     /// Сбросы отдельно от обычных пунктов, каждый — с подтверждением
     private var resetBlock: some View {
-        section("Сброс", tint: SettingsTint.danger,
+        section("Сброс",
                 footer: auth.user != nil ? "Тайтлы из твоих списков на сайте вернутся в «Избранное» при следующей синхронизации." : nil) {
             actionRow("clock.arrow.circlepath", "Сбросить историю", "прогресс чтения и просмотра", tint: .red) { confirmHistory = true }
             rowDivider
@@ -2503,7 +2485,7 @@ struct SettingsView: View {
 
     /// Внутри только действия, пояснение — подписью под карточкой
     private var backupBlock: some View {
-        section("Резервная копия", tint: SettingsTint.backup,
+        section("Резервная копия",
                 footer: "Прогресс, избранное, история и настройки. Скачанные главы и видео профиля не входят в копию. Перед удалением приложения экспортируй её. Восстановление существующих данных требует подтверждения и перезапуска.") {
             HStack(spacing: 12) {
                 iconBadge("folder.fill")
@@ -2578,7 +2560,7 @@ struct SettingsView: View {
     }
 
     private var devBlock: some View {
-        section("Для разработчика", tint: SettingsTint.dev) {
+        section("Для разработчика") {
             linkRow("waveform.path.ecg", "Журнал запросов сайта", "чтобы настроить синхронизацию с сайтом") { SiteLogView() }
             rowDivider
             linkRow("globe", "Любой сайт", "открыть адрес и записать все его запросы") { AnySiteLogView() }
@@ -2668,14 +2650,14 @@ struct SettingsView: View {
                     categories
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
+                .padding(.top, 4)
                 .padding(.bottom, 28)
             }
             .scrollDismissesKeyboard(.interactively)
             .yumeTabEdges()
             .background(SettingsBackdrop())
             .navigationTitle("Настройки")
-            .navigationBarTitleDisplayMode(.large)
+            .settingsTitleStyle()
             .toolbar(.visible, for: .navigationBar)
             .navigationDestination(for: SettingsCategory.self) { category in destination(category) }
             .task {
