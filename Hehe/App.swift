@@ -1859,6 +1859,25 @@ struct SettingsView: View {
     @State private var backupDate: Date?
     @State private var restoreIssue = false
 
+    @State private var invalidBackupDate: Date?
+    @State private var backupLoaded = false
+    @State private var cacheBytes: Int?
+
+    private var backupStatus: SettingsBackupStatus? {
+        guard backupLoaded else { return nil }
+        return .resolve(date: backupDate,
+                        failed: restoreIssue || backupDate != nil && (backupBytes == 0 || invalidBackupDate == backupDate),
+                        pending: restored || backupPending, external: backupBlocked)
+    }
+
+    private var backupTint: Color {
+        switch backupStatus {
+        case .failed: return .red
+        case .external: return .orange
+        default: return .secondary
+        }
+    }
+
     private func readBackupStatus() async {
         let status = await StorageIO.run(on: StorageIO.backups) {
             let pending = BackupManager.hasPendingRestore
@@ -1868,6 +1887,8 @@ struct SettingsView: View {
         }
         guard !Task.isCancelled else { return }
         (backupDate, externalDate, restoreIssue, backupPending, backupBytes, backupBlocked) = status
+        invalidBackupDate = backupBlocked && externalDate == nil && !backupPending ? backupDate : nil
+        backupLoaded = true
     }
 
     private func saveBackupNow() {
@@ -1976,10 +1997,8 @@ struct SettingsView: View {
         case .reader:
             let mode = platform == "ranobe" ? novelMode : mangaMode
             return mode == "pages" ? "Страницы" : mode == "scroll" ? "Лента" : "Авто"
-        case .backup:
-            if restoreIssue || backupBlocked && !restored && !backupPending { return "Проверить" }
-            if restored || backupPending { return "Подготовлена" }
-            return backupDate.map { $0.formatted(.dateTime.day().month()) }
+        case .backup: return backupStatus?.label
+        case .data: return cacheBytes.map { "Кэш · " + fmtBytes($0) }
         case .about: return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         case .privacy: return privacySettings.rules.enabled ? "Вкл." : "Выкл."
         case .widgets: return privacySettings.rules.enabled ? "На паузе" : (widgetsEnabled ? "Вкл." : "Выкл.")
@@ -2000,7 +2019,8 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 ForEach(rows, id: \.self) { category in
                     if category != rows.first { Divider().padding(.leading, 56) }
-                    SettingsCategoryRow(category: category, value: settingValue(category))
+                    SettingsCategoryRow(category: category, value: settingValue(category),
+                                        valueColor: category == .backup ? backupTint : .secondary)
                 }
             }
             .modifier(SettingsSurface())
@@ -2501,6 +2521,8 @@ struct SettingsView: View {
             }
             if restoreIssue || backupPending || restored {
                 textRow(restoreIssue ? "Проверь отложенное восстановление." : "Восстановление подготовлено. Автозапись приостановлена.")
+            } else if backupBlocked && backupStatus == .failed {
+                textRow("Не удалось прочитать копию. Сохрани файл отдельно перед восстановлением.")
             } else if backupBlocked {
                 textRow("Автозапись приостановлена. Файл в папке приложения защищён от перезаписи.")
             } else {
@@ -2662,10 +2684,15 @@ struct SettingsView: View {
             .navigationDestination(for: SettingsCategory.self) { category in destination(category) }
             .task {
                 let snapshot = await StorageIO.run(on: StorageIO.backups) {
-                    (BackupManager.lastAuto, BackupManager.requiresReview, BackupManager.hasPendingRestore)
+                    let size = try? BackupManager.autoURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    return (BackupManager.lastAuto, BackupManager.requiresReview, BackupManager.hasPendingRestore,
+                            BackupManager.restoreNeedsAttention, size)
                 }
                 guard !Task.isCancelled else { return }
-                (backupDate, backupBlocked, backupPending) = snapshot
+                (backupDate, backupBlocked, backupPending, restoreIssue, backupBytes) = snapshot
+                backupLoaded = true
+                let bytes = await StorageIO.run { ImageLoader.cachesBytes }
+                if !Task.isCancelled { cacheBytes = bytes }
             }
             .navigationDestination(for: OfflineRoute.self) { route in
                 switch route {

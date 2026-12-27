@@ -124,3 +124,31 @@ struct SettingsPlatform: Identifiable {
         return (x > 0) != rtl ? steps : -steps
     }
 }
+
+enum SettingsBackupStatus: Equatable {
+    case failed, pending, external, missing, today, yesterday, dated(Date)
+
+    static func resolve(date: Date?, failed: Bool, pending: Bool, external: Bool,
+                        now: Date = Date(), calendar: Calendar = .current) -> Self {
+        if failed { return .failed }
+        if pending { return .pending }
+        if external { return .external }
+        guard let date else { return .missing }
+        if calendar.isDate(date, inSameDayAs: now) { return .today }
+        if let prior = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: prior) { return .yesterday }
+        return .dated(date)
+    }
+
+    var label: String {
+        switch self {
+        case .failed: return "Ошибка"
+        case .pending: return "Подготовлена"
+        case .external: return "Найдена копия"
+        case .missing: return "Не создана"
+        case .today: return "Сегодня"
+        case .yesterday: return "Вчера"
+        case .dated(let date): return date.formatted(.dateTime.day().month().year())
+        }
+    }
+}
