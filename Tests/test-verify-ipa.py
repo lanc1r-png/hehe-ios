@@ -28,6 +28,8 @@ def fixture():
         "CFBundleExecutable": "DownloadActivityExtension", "YumeAppGroup": GROUP,
         "NSExtension": {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"},
     }
+    for info, version in ((app, "16.0"), (ext, "16.2")):
+        info.update(CFBundleSupportedPlatforms=["iPhoneOS"], UIDeviceFamily=[1, 2], MinimumOSVersion=version)
     return {
         APP + "Info.plist": plistlib.dumps(app),
         APP + "Hehe": b"app executable", APP + "Assets.car": b"catalogue",
@@ -54,6 +56,19 @@ class IntegrityTests(unittest.TestCase):
     def compare(self, before, after):
         with archive(before) as a, archive(after) as b:
             verify_ipa.verify_compact(a, b)
+
+    def test_iphone_targets(self):
+        for prefix in (APP, EXT):
+            for key, value in [("CFBundleSupportedPlatforms", ["iPhoneSimulator"]),
+                               ("UIDeviceFamily", [2]), ("MinimumOSVersion", "17.0")]:
+                with self.subTest(prefix=prefix, key=key):
+                    files = fixture()
+                    path = prefix + "Info.plist"
+                    info = plistlib.loads(files[path])
+                    info[key] = value
+                    files[path] = plistlib.dumps(info)
+                    with archive(files) as package, self.assertRaises(ValueError):
+                        verify_ipa.verify(package)
 
     def test_icon_only_changes_pass(self):
         before = fixture()

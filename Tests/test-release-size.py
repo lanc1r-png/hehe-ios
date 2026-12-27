@@ -32,6 +32,14 @@ class ReleaseChecks(unittest.TestCase):
         with test["archive"](self.before) as a, test["archive"](self.after) as b:
             return release["compare"](a, b)
 
+    def test_baseline_delta(self):
+        old = dict(ipa_bytes=100, unpacked_app_bytes=300, executable_bytes=220,
+                   assets_bytes=40, widget_bytes=20, sha256="before")
+        new = dict(old, ipa_bytes=90, unpacked_app_bytes=305, sha256="after")
+        delta = release["baseline_delta"](old, new)
+        self.assertEqual(delta, dict(ipa_bytes=-10, unpacked_app_bytes=5, executable_bytes=0,
+                                    assets_bytes=0, widget_bytes=0))
+
     def test_reduced_symbols(self):
         self.assertEqual(len(self.compare()), 2)
 

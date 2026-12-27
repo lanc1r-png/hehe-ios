@@ -35,6 +35,10 @@ def verify(archive):
         info = plistlib.loads(archive.read(prefix + "Info.plist"))
         require(info.get("CFBundleIdentifier") == identity, "Unexpected bundle identifier")
         require(info.get("YumeAppGroup") == GROUP, "Unexpected configured App Group")
+        require(info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"], "Expected device build")
+        require(1 in info.get("UIDeviceFamily", []), "Missing iPhone device family")
+        target = "16.0" if prefix == APP else "16.2"
+        require(info.get("MinimumOSVersion") == target, "Unexpected iOS deployment target")
         exe = info.get("CFBundleExecutable")
         require(isinstance(exe, str) and exe and exe == PurePosixPath(exe).name
                 and exe not in (".", "..") and "\\" not in exe
