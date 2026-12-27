@@ -73,6 +73,7 @@ final class DownloadManager: ObservableObject {
     }
     @Published var notice: String?
     private var worker: Task<Void, Never>?
+    private var waitingForForeground = false
     private let monitor = NWPathMonitor()
     private(set) var expensive = false
     private let defaults = UserDefaults.standard
@@ -179,6 +180,7 @@ final class DownloadManager: ObservableObject {
         syncActivity(force: true)
     }
     func resumeAll() {
+        if notice == "Очередь на паузе. Нажмите «Возобновить очередь» в загрузках." { notice = nil }
         paused = false
         defaults.set(false, forKey: "off.queuePaused")
         startIfNeeded()
@@ -348,19 +350,26 @@ final class DownloadManager: ObservableObject {
         notice = nil
         let store = site.isManga ? OfflineStore.manga : OfflineStore.shared
         guard !store.writeBlocked else { notice = store.storageIssue; return }
+        var lookup = Dictionary(jobs.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        var additions: [Job] = []
         for c in targets {
             let key = DownloadKey(site: site.key, title: novel.id, chapter: c.id)
-            if let i = jobs.firstIndex(where: { $0.id == key }) {
-                if jobs[i].state == .failed {
+            if let i = lookup[key] {
+                if i < jobs.count && jobs[i].state == .failed {
                     jobs[i].state = .queued
                     jobs[i].error = nil
                 }
                 continue
             }
             guard repair || !store.isDownloaded(novel.id, c.id) else { continue }
-            jobs.append(Job(novel: novel, chapters: all, chapter: c, siteKey: site.key, repair: repair))
-            total += 1
+            lookup[key] = jobs.count + additions.count
+            additions.append(Job(novel: novel, chapters: all, chapter: c, siteKey: site.key, repair: repair))
         }
+        if !additions.isEmpty {
+            jobs += additions
+            total += additions.count
+        }
+        if paused { notice = "Очередь на паузе. Нажмите «Возобновить очередь» в загрузках." }
         persistQueue()
         startIfNeeded()
     }
@@ -394,15 +403,17 @@ final class DownloadManager: ObservableObject {
     }
 
     func refreshScheduling() {
+        if UIApplication.shared.applicationState == .active { waitingForForeground = false }
         if queueBlocked { restoreQueue(); return }
         if queueWriter.failure != nil { persistQueue() }
+        guard !jobs.isEmpty || worker != nil else { return }
         if !canDownload { interruptCurrent() }
         startIfNeeded()
         syncActivity(force: true)
     }
 
     private func startIfNeeded() {
-        guard !restoringQueue, !queueBlocked, worker == nil, !paused, canDownload, jobs.contains(where: { $0.state == .queued }) else { return }
+        guard !waitingForForeground, !restoringQueue, !queueBlocked, worker == nil, !paused, canDownload, jobs.contains(where: { $0.state == .queued }) else { return }
         worker = Task { [weak self] in await self?.run() }
     }
 
@@ -412,7 +423,10 @@ final class DownloadManager: ObservableObject {
             let id = box.id
             box.id = .invalid
             if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
-            Task { @MainActor in self?.pauseAll() }
+            // The system budget expired. This is not a user pause and must not persist.
+            guard let self else { return }
+            self.waitingForForeground = UIApplication.shared.applicationState != .active
+            self.interruptCurrent()
         }
         while !Task.isCancelled, !paused, canDownload,
               let job = jobs.first(where: { $0.state == .queued }) {
@@ -604,7 +618,7 @@ final class DownloadManager: ObservableObject {
                 req.setValue(referer, forHTTPHeaderField: "Referer")
                 req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
                 req.setValue(agent, forHTTPHeaderField: "User-Agent")
-                if let (data, resp) = try? await RequestGate.engine.data(for: req, session: DownloadManager.session, background: true) {
+                if let (data, resp) = try? await RequestGate.engine.data(for: req, session: DownloadManager.session, background: true, download: true) {
                     if (resp as? HTTPURLResponse)?.statusCode == 429 { return 0 }
                     if let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code),
                    validImageData(data) {
@@ -630,7 +644,7 @@ final class DownloadManager: ObservableObject {
             req.allowsCellularAccess = !Settings.bool("off.wifi", false)
             req.timeoutInterval = 30
             req.setValue("https://ranobelib.me/", forHTTPHeaderField: "Referer")
-            if let (data, resp) = try? await RequestGate.engine.data(for: req, session: DownloadManager.session, background: true) {
+            if let (data, resp) = try? await RequestGate.engine.data(for: req, session: DownloadManager.session, background: true, download: true) {
                 if (resp as? HTTPURLResponse)?.statusCode == 429 { return 0 }
                 if (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                validImageData(data) {

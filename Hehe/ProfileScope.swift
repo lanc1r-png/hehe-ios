@@ -34,3 +34,9 @@ struct ProfileRequest: Equatable {
         !cancelled && active == self && current == scope
     }
 }
+
+enum FriendCachePolicy {
+    static func base<T>(_ cached: [T], incomingCount: Int, complete: Bool) -> [T] {
+        complete && incomingCount > 0 ? [] : cached
+    }
+}

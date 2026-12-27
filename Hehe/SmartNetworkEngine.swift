@@ -74,6 +74,10 @@ enum SmartNetworkPolicy {
         return age == 0 ? limit : nil
     }
 
+    static func backgroundSlots(api: Bool, strikes: Int, download: Bool) -> Int {
+        download && !api && strikes == 0 ? 2 : 1
+    }
+
     static func spacing(strikes: Int, background: Bool, api: Bool) -> TimeInterval {
         let baseline = api ? (background ? 0.65 : 0.32) : (background ? 0.24 : 0.10)
         return baseline * pow(2, Double(min(3, max(0, strikes))))
@@ -126,6 +130,7 @@ actor SmartNetworkEngine {
         let request: URLRequest
         let session: URLSession
         let maxRetries: Int
+        let download: Bool
         let cacheGeneration: UInt64
         var attempts = 0
         var waiters: [UUID: Waiter]
@@ -198,7 +203,7 @@ actor SmartNetworkEngine {
     }
 
     func data(for request: URLRequest, session: URLSession, background: Bool = false,
-              retries: Int = 1, coalesce: Bool = false, cacheMetadata: Bool = false, refresh: Bool = false, speculative: Bool = false) async throws -> Response {
+              retries: Int = 1, coalesce: Bool = false, cacheMetadata: Bool = false, refresh: Bool = false, speculative: Bool = false, download: Bool = false) async throws -> Response {
         try Task.checkCancellation()
         // Existing image sessions explicitly allow cached bytes even when offline.
         // Never extend this exception to API sessions or a reload policy.
@@ -257,7 +262,7 @@ actor SmartNetworkEngine {
                     sequence &+= 1
                     let id = UUID()
                     jobs[id] = Job(id: id, host: host, sequence: sequence, key: key, request: request,
-                                   session: session, maxRetries: maxRetries, cacheGeneration: cacheGeneration, waiters: [waiterID: waiter])
+                                   session: session, maxRetries: maxRetries, download: download, cacheGeneration: cacheGeneration, waiters: [waiterID: waiter])
                     if let key { keys[key] = id }
                 }
                 schedule()
@@ -291,6 +296,9 @@ actor SmartNetworkEngine {
         var nextWake: Date?
         let queued = jobs.values.filter { running[$0.id] == nil }.sorted {
             if $0.background != $1.background { return !$0.background }
+            let a = $0.waiters.values.allSatisfy(\.speculative)
+            let b = $1.waiters.values.allSatisfy(\.speculative)
+            if a != b { return !a }
             return $0.sequence < $1.sequence
         }
         for job in queued {
@@ -298,7 +306,8 @@ actor SmartNetworkEngine {
             let active = running.values.filter { $0.host == job.host }
             let api = job.host == "api.cdnlibs.org"
             let limit = state.strikes > 0 ? 1 : (api ? 2 : 4)
-            guard active.count < limit, !job.background || !active.contains(where: \.background) else { continue }
+            let slots = SmartNetworkPolicy.backgroundSlots(api: api, strikes: state.strikes, download: job.download)
+            guard active.count < limit, !job.background || active.filter(\.background).count < slots else { continue }
             // Foreground work reserves the first available slot for this host.
             if job.background && queued.contains(where: { $0.host == job.host && !$0.background }) { continue }
             let ready = max(state.cooldown, state.nextStart)

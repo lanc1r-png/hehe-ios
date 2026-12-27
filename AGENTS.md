@@ -415,3 +415,8 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Design 06
 - design2/06-title on #88. TitleHero.swift, App.swift, TitleResumePolicy and TitleResumeTests. Adaptive cover header with native quick actions, library state and last position. One target calculation for episode label and player. Removed full-screen blurred covers on both detail screens. Local Python and shell checks, Swift/Release via Actions, visual and device validation pending per DESIGN_2.md. Stop before 07.
+
+## 2026-12-27 · Stability follow-up
+- fix/resume-library-network on design2/06-title (#89). App.swift moves external backup handling to Settings, removes repeated activation work, retains cached friends on unconfirmed responses and publishes comment batches incrementally. DownloadManager treats system expiration separately from user pause. SmartNetworkEngine limits CDN downloads to two background slots with normal host spacing and cooldown. ProfileScope, ReaderCommentSelection and corresponding tests updated. No model migration or image conversion.
+- Local Python and runner syntax checks. Actions for native regression/build/IPA. On iPhone 17 test rapid app switching, background expiration vs manual pause, Wi-Fi restrictions, external backup preservation, profile per account/site, delayed and failed comment batches, original downloaded page hashes. No crash log or Instruments trace provided. Do not mark device behavior as verified. Stop before Design 07.
+- #90 review: #88 and #89 standalone runs failed at LibraryChapters.swift catch variable shadowing. Renamed UI flag in this branch. Defer favorites as background requests and skip idle queue activation work.

@@ -16,7 +16,7 @@ struct LibraryChapters: View {
     @ObservedObject private var read = ReadStore.shared
     @ObservedObject private var auth = AuthStore.shared
     @State private var requested = false
-    @State private var error = false
+    @State private var loadFailed = false
     @State private var chapters: [NovelChapter]?
     @Binding var reader: LibraryChapterStart?
 
@@ -41,11 +41,11 @@ struct LibraryChapters: View {
                     Text(indices == nil ? "Недостаточно данных для сверки глав" : "После последней позиции нет неоткрытых глав")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-            } else if requested && !error {
+            } else if requested && !loadFailed {
                 ProgressView().frame(minHeight: 44)
             } else {
-                Button { error = false; requested = true } label: {
-                    Label(error ? "Повторить проверку глав" : "Проверить новые главы", systemImage: "book")
+                Button { loadFailed = false; requested = true } label: {
+                    Label(loadFailed ? "Повторить проверку глав" : "Проверить новые главы", systemImage: "book")
                         .font(.subheadline.weight(.medium)).frame(minHeight: 44)
                 }
             }
@@ -53,14 +53,14 @@ struct LibraryChapters: View {
         .task(id: requested) {
             guard requested, chapters == nil else { return }
             let session = auth.sessionStamp
-            guard let slug = anime.slugUrl, site == LibSite.current else { error = true; requested = false; return }
+            guard let slug = anime.slugUrl, site == LibSite.current else { loadFailed = true; requested = false; return }
             do {
                 let list = try await NovelService.chapters(slug: slug, site: site, authSnapshot: .captured(session.token))
                 guard !Task.isCancelled, auth.matches(session), site == LibSite.current else { return }
                 chapters = list
             } catch {
                 guard !Task.isCancelled, auth.matches(session) else { return }
-                error = true
+                loadFailed = true
                 requested = false
             }
         }
