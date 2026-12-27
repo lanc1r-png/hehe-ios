@@ -29,8 +29,132 @@ private final class StubHTTP: URLProtocol {
     override func stopLoading() {}
 }
 
+/// Explicit response gates let a newer request finish before an older one
+/// without sleeps that assume the network or actor will run in a given order.
+private final class ControlledHTTP: URLProtocol {
+    static let lock = NSLock()
+    static var hits: [String: Int] = [:]
+    static var pending: [String: [Int: () -> Void]] = [:]
+
+    static func count(_ key: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return hits[key, default: 0]
+    }
+
+    static func release(_ key: String, _ index: Int) {
+        lock.lock()
+        let action = pending[key]?.removeValue(forKey: index)
+        lock.unlock()
+        guard let action else { preconditionFailure("missing controlled response: \(key) #\(index)") }
+        action()
+    }
+
+    static func waitFor(_ key: String, _ index: Int) async throws {
+        for _ in 0..<300 {
+            if count(key) >= index { return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        preconditionFailure("request did not start: \(key) #\(index)")
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        let key = url.query ?? ""
+        Self.lock.lock()
+        let index = Self.hits[key, default: 0] + 1
+        Self.hits[key] = index
+        let control = (key == "race-refresh-erase" && index == 1) ? "no-store" : "private, max-age=60"
+        Self.pending[key, default: [:]][index] = { [self] in
+            guard let client = self.client else { return }
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Cache-Control": control, "Content-Type": "application/json"])!
+            client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(self, didLoad: Data(String(index).utf8))
+            client.urlProtocolDidFinishLoading(self)
+        }
+        Self.lock.unlock()
+    }
+    override func stopLoading() {}
+}
+
 @main
 struct SmartNetworkEngineTests {
+    static func isolatedRace(_ query: String, invalidation: Bool, mutation: Bool = false) async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [ControlledHTTP.self]
+        let session = URLSession(configuration: cfg)
+        let engine = SmartNetworkEngine()
+        let req = URLRequest(url: URL(string: "https://api.cdnlibs.org/api/anime?\(query)")!)
+        let old = Task { try await engine.data(for: req, session: session, coalesce: true, cacheMetadata: true) }
+        try await ControlledHTTP.waitFor(query, 1)
+        if mutation {
+            var write = URLRequest(url: URL(string: "https://api.cdnlibs.org/api/changes?race-mutation-write")!)
+            write.httpMethod = "POST"
+            let writeRequest = write
+            let writeTask = Task { try await engine.data(for: writeRequest, session: session, coalesce: true) }
+            try await ControlledHTTP.waitFor("race-mutation-write", 1)
+            ControlledHTTP.release("race-mutation-write", 1)
+            _ = try await writeTask.value
+        } else if invalidation {
+            await engine.clearMetadataCache()
+        }
+        let fresh = Task {
+            try await engine.data(for: req, session: session, coalesce: true,
+                                  cacheMetadata: true, refresh: !invalidation && !mutation)
+        }
+        try await ControlledHTTP.waitFor(query, 2)
+        // It must be possible for ordinary callers to coalesce with the new
+        // read, but never with the held pre-invalidation/refresh one.
+        let follower = Task { try await engine.data(for: req, session: session, coalesce: true, cacheMetadata: true) }
+        for _ in 0..<300 {
+            if (await engine.snapshot()).joined == 1 { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let waiting = await engine.snapshot()
+        precondition(waiting.joined == 1)
+        precondition(ControlledHTTP.count(query) == 2)
+
+        // Complete the authoritative read first, then the obsolete one.
+        ControlledHTTP.release(query, 2)
+        let newResponse = try await fresh.value
+        let followerResponse = try await follower.value
+        precondition(newResponse.0 == Data("2".utf8))
+        precondition(followerResponse.0 == Data("2".utf8))
+        ControlledHTTP.release(query, 1)
+        let oldResponse = try await old.value
+        precondition(oldResponse.0 == Data("1".utf8))
+
+        // The obsolete completion must neither overwrite nor evict the cache.
+        let snapshot = await engine.snapshot()
+        precondition(snapshot.cacheEntries == 1)
+        let cached = try await engine.data(for: req, session: session, coalesce: true, cacheMetadata: true)
+        precondition(cached.0 == Data("2".utf8))
+        precondition(ControlledHTTP.count(query) == 2)
+    }
+
+    static func explicitCookieDoesNotJoin() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [ControlledHTTP.self]
+        let session = URLSession(configuration: cfg)
+        let engine = SmartNetworkEngine()
+        let query = "race-cookie"
+        var req = URLRequest(url: URL(string: "https://api.cdnlibs.org/api/anime?\(query)")!)
+        req.setValue("test=value", forHTTPHeaderField: "Cookie")
+        let request = req
+        let first = Task { try await engine.data(for: request, session: session, coalesce: true, cacheMetadata: true) }
+        try await ControlledHTTP.waitFor(query, 1)
+        let second = Task { try await engine.data(for: request, session: session, coalesce: true, cacheMetadata: true) }
+        try await ControlledHTTP.waitFor(query, 2)
+        ControlledHTTP.release(query, 1)
+        ControlledHTTP.release(query, 2)
+        _ = try await first.value
+        _ = try await second.value
+        let snapshot = await engine.snapshot()
+        precondition(snapshot.joined == 0 && snapshot.cacheEntries == 0)
+    }
+
     static func main() async throws {
         let now = Date(timeIntervalSince1970: 0)
         precondition(SmartNetworkPolicy.retryAfter("120", now: now, strikes: 1) == 120)
@@ -103,6 +227,11 @@ struct SmartNetworkEngineTests {
         let result = try await engine.data(for: write, session: session, coalesce: true)
         precondition((result.1 as? HTTPURLResponse)?.statusCode == 429)
         precondition(StubHTTP.count("/write") == 1)
+        try await isolatedRace("race-invalidate", invalidation: true)
+        try await isolatedRace("race-mutation", invalidation: false, mutation: true)
+        try await isolatedRace("race-refresh", invalidation: false)
+        try await isolatedRace("race-refresh-erase", invalidation: false)
+        try await explicitCookieDoesNotJoin()
         print("Smart network tests passed")
     }
 }

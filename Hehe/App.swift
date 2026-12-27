@@ -952,7 +952,7 @@ actor AnimelibAPI {
         ["Referer": "https://v5.animelib.org/", "Origin": "https://v5.animelib.org"]
     }
 
-    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type, site: LibSite? = nil) async throws -> T {
+    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type, site: LibSite? = nil, authSnapshot: LibraryAuthSnapshot = .current) async throws -> T {
         guard var comps = URLComponents(string: apiURL + path) else { throw APIError.badURL }
         if !query.isEmpty { comps.queryItems = query }
         guard let url = comps.url else { throw APIError.badURL }
@@ -960,7 +960,7 @@ actor AnimelibAPI {
         for (k, v) in headers(for: site ?? LibSite.current) { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         // вошедшему пользователю сайт показывает и тайтлы 18+ (гостям они скрыты)
-        let tok = Keychain.get("lib.token")
+        let tok = authSnapshot.resolve(Keychain.get("lib.token"))
         if let t = tok { req.setValue("Bearer " + t, forHTTPHeaderField: "Authorization") }
         var (data, resp) = try await send(req, metadata: true)
         if tok != nil, let http = resp as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 403 {
@@ -1089,10 +1089,11 @@ actor AnimelibAPI {
 
     /// Все тайтлы одного автора. Имя параметра фильтра сайт нигде не описывает,
     /// поэтому пробуем варианты (по id и по slug) и принимаем тот, что реально меняет выдачу.
-    func byAuthor(_ id: Int, slug: String?, page: Int) async throws -> (items: [Anime], hasNext: Bool) {
-        let site = LibSite.current
+    func byAuthor(_ id: Int, slug: String?, page: Int, site: LibSite, session: AccountSessionStamp) async throws -> (items: [Anime], hasNext: Bool) {
         func run(_ extra: [URLQueryItem]) async throws -> (items: [Anime], hasNext: Bool) {
             for withSite in [true, false] {
+                try Task.checkCancellation()
+                guard await AuthStore.shared.matches(session) else { throw CancellationError() }
                 var q: [URLQueryItem] = [
                     .init(name: "page", value: String(page)),
                     .init(name: "sort_by", value: "rate_avg"),
@@ -1100,7 +1101,9 @@ actor AnimelibAPI {
                 ] + extra
                 if withSite { q.append(.init(name: "site_id[]", value: site.id)) }
                 do {
-                    let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self)
+                    let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self, site: site, authSnapshot: .captured(session.token))
+                    try Task.checkCancellation()
+                    guard await AuthStore.shared.matches(session) else { throw CancellationError() }
                     return (r.data, r.meta?.hasNextPage ?? !r.data.isEmpty)
                 } catch APIError.http(let code, _) where (code == 422 || code == 400) && withSite {
                     continue
@@ -1160,9 +1163,12 @@ actor AnimelibAPI {
                 try Task.checkCancellation()
                 let label = path + (q.isEmpty ? "" : "?" + q.map { $0.name + "=" + ($0.value ?? "") }.joined(separator: "&"))
                 do {
-                    let data = try await rawData(path, query: q)
+                    guard await AuthStore.shared.matches(session) else { throw CancellationError() }
+                    let data = try await rawData(path, query: q, site: site, authSnapshot: .captured(session.token))
+                    try Task.checkCancellation()
+                    guard await AuthStore.shared.matches(session) else { throw CancellationError() }
                     guard let root = J.obj(data) else { tryLog.append("\(label): не JSON"); continue }
-                    let found = titlesIn(root)
+                    let found = titlesIn(root, site: site)
                     if !found.isEmpty { return (found, false) }
                     tryLog.append("\(label): ответ есть, тайтлов нет")
                 } catch APIError.http(let code, _) where [400, 404, 422].contains(code) {
@@ -1177,10 +1183,10 @@ actor AnimelibAPI {
     }
 
     /// Собирает тайтлы из любого ответа: объекты с id и slug_url (авторов, людей и команды пропускаем).
-    private func titlesIn(_ root: Any, onlyAnime: Bool = false) -> [Anime] {
+    private func titlesIn(_ root: Any, onlyAnime: Bool = false, site: LibSite = LibSite.current) -> [Anime] {
         var out: [Anime] = []
         var seen = Set<Int>()
-        let siteKey = LibSite.current.key
+        let siteKey = site.key
         func walk(_ v: Any) {
             if let d = v as? [String: Any] {
                 let model = (d["model"] as? String)?.lowercased() ?? ""
@@ -1269,7 +1275,8 @@ actor AnimelibAPI {
 
     /// `site` — для фоновых задач (загрузки): запрос идёт к сайту задачи, даже если ты переключил вкладку.
     func rawData(_ path: String, query: [URLQueryItem] = [], token: String? = nil,
-                 method: String = "GET", json: [String: Any]? = nil, site: LibSite? = nil, wifiOnly: Bool = false) async throws -> Data {
+                 method: String = "GET", json: [String: Any]? = nil, site: LibSite? = nil, wifiOnly: Bool = false,
+                 authSnapshot: LibraryAuthSnapshot = .current) async throws -> Data {
         guard var comps = URLComponents(string: apiURL + path) else { throw APIError.badURL }
         if !query.isEmpty { comps.queryItems = query }
         guard let url = comps.url else { throw APIError.badURL }
@@ -1278,7 +1285,7 @@ actor AnimelibAPI {
         for (k, v) in headers(for: site ?? LibSite.current) { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         // у HentaiLib контент закрыт для гостей: отправляем токен вошедшего пользователя
-        let auth = token ?? Keychain.get("lib.token")
+        let auth = token ?? authSnapshot.resolve(Keychain.get("lib.token"))
         if let t = auth { req.setValue("Bearer " + t, forHTTPHeaderField: "Authorization") }
         req.httpMethod = method
         if let j = json {
@@ -1351,10 +1358,11 @@ actor AnimelibAPI {
     }
 
     /// Сколько серий/глав у тайтла и когда вышла последняя (если сайт сообщает дату).
-    func updateInfo(slug: String?) async -> (count: Int?, date: String?) {
-        guard let slug, !slug.isEmpty else { return (nil, nil) }
-        let path = LibSite.current.apiPath + "/" + slug
-        guard let data = try? await rawData(path), let root = J.obj(data) else { return (nil, nil) }
+    func updateInfo(slug: String?, site: LibSite, session: AccountSessionStamp) async -> (count: Int?, date: String?) {
+        guard let slug, !slug.isEmpty, !Task.isCancelled, await AuthStore.shared.matches(session) else { return (nil, nil) }
+        let path = site.apiPath + "/" + slug
+        guard let data = try? await rawData(path, site: site, authSnapshot: .captured(session.token)),
+              !Task.isCancelled, await AuthStore.shared.matches(session), let root = J.obj(data) else { return (nil, nil) }
         return FavUpdate.parse(root)
     }
 
@@ -2315,10 +2323,10 @@ final class FavMetaStore: ObservableObject {
            let v = try? JSONDecoder().decode([String: FavMeta].self, from: d) { items = v }
     }
 
-    static func key(_ a: Anime) -> String { "\(LibSite.current.key)-\(a.id)" }
+    static func key(_ a: Anime, site: LibSite = LibSite.current) -> String { "\(site.key)-\(a.id)" }
 
-    func status(_ a: Anime) -> ListStatus? {
-        items[Self.key(a)]?.status.flatMap { ListStatus(rawValue: $0) }
+    func status(_ a: Anime, site: LibSite = LibSite.current) -> ListStatus? {
+        items[Self.key(a, site: site)]?.status.flatMap { ListStatus(rawValue: $0) }
     }
 
     func setStatus(_ a: Anime, _ s: ListStatus?) {
@@ -2386,8 +2394,8 @@ final class FavMetaStore: ObservableObject {
         save()
     }
 
-    func needsCheck(_ a: Anime) -> Bool {
-        guard let c = items[Self.key(a)]?.checked else { return true }
+    func needsCheck(_ a: Anime, site: LibSite = LibSite.current) -> Bool {
+        guard let c = items[Self.key(a, site: site)]?.checked else { return true }
         return Date().timeIntervalSince(c) > 1800
     }
 
@@ -2396,17 +2404,19 @@ final class FavMetaStore: ObservableObject {
     }
 
     /// Применяет сразу пачку результатов: одна запись на диск и одна перерисовка вместо десятков.
-    func applyBatch(_ results: [(Anime, Int?, String?)]) {
-        guard !results.isEmpty else { return }
+    func applyBatch(_ results: [(Anime, Int?, String?)], site: LibSite = LibSite.current) {
+        let valid = results.filter { $0.1 != nil || $0.2 != nil }
+        guard !valid.isEmpty else { return }
         var all = items
-        for (a, count, date) in results {
-            var m = all[Self.key(a)] ?? FavMeta()
+        for (a, count, date) in valid {
+            let key = Self.key(a, site: site)
+            var m = all[key] ?? FavMeta()
             if m.seen == nil, let n = count { m.seen = m.count ?? n }
             if let old = m.count, let n = count, n > old { m.changed = Date() }
             if let n = count { m.count = n }
             if let d = date, let parsed = parseLibDate(d) { m.release = parsed }
             m.checked = Date()
-            all[Self.key(a)] = m
+            all[key] = m
         }
         items = all
         save()
@@ -2542,24 +2552,29 @@ enum SiteListSync {
     /// Последняя ошибка синхронизации по платформе — покажем в «Избранном»
     static var lastError: [String: String] = [:]
 
-    static func syncIfDue(force: Bool = false) async {
-        let site = LibSite.current
-        if let t = tasks[site.key] { await t.value; return }
-        let t = Task { @MainActor in
-            await RequestGate.inBackground { await sync(site, force: force) }
+    static func syncIfDue(force: Bool = false, site: LibSite = LibSite.current) async {
+        let auth = AuthStore.shared
+        let session = auth.sessionStamp
+        guard let uid = auth.user?.id, session.token != nil, !Task.isCancelled else { return }
+        let key = "\(site.key).\(session.generation.uuidString)"
+        if let task = tasks[key] { await task.value; return }
+        let task = Task { @MainActor in
+            await RequestGate.inBackground { await sync(site, force: force, session: session, uid: uid) }
         }
-        tasks[site.key] = t
-        await t.value
-        tasks[site.key] = nil
+        tasks[key] = task
+        await task.value
+        tasks[key] = nil
     }
 
     /// Синхронизация конкретной платформы: результат пишется в её хранилища, даже если ты уже переключился
-    private static func sync(_ site: LibSite, force: Bool) async {
+    private static func sync(_ site: LibSite, force: Bool, session: AccountSessionStamp, uid: Int) async {
         let auth = AuthStore.shared
-        guard let t = auth.token, let uid = auth.user?.id else { return }
-        let lastKey = "sitelists.last.\(site.key)"
+        func isCurrent() -> Bool { auth.matches(session) && auth.user?.id == uid && !Task.isCancelled }
+        guard let t = session.token, isCurrent() else { return }
+        let lastKey = "sitelists.last.\(site.key).\(uid)"
         if !force, let d = UserDefaults.standard.object(forKey: lastKey) as? Date, Date().timeIntervalSince(d) < 1800 { return }
         func fail(_ e: Error?) {
+            guard isCurrent() else { return }
             // отмена — не ошибка сайта: просто повторим в следующий раз
             if let e, e is CancellationError || (e as? URLError)?.code == .cancelled { return }
             lastError[site.key] = e.map { "\($0.localizedDescription)" } ?? "неожиданный ответ сайта"
@@ -2567,6 +2582,7 @@ enum SiteListSync {
         let data: Data
         do { data = try await AnimelibAPI.shared.rawData("/bookmarks/folder/\(uid)", token: t, site: site) }
         catch { fail(error); return }
+        guard isCurrent() else { return }
         guard let root = J.obj(data) as? [String: Any],
               let arr = root["data"] as? [[String: Any]] else { fail(nil); return }
         let folders: [(Int, String)] = arr.compactMap { d in
@@ -2583,6 +2599,7 @@ enum SiteListSync {
             var seen = Set<Int>()
             var page = 1
             while page <= 40 {
+                guard isCurrent() else { return }
                 let q = [URLQueryItem(name: "user_id", value: String(uid)),
                          URLQueryItem(name: "page", value: String(page)),
                          URLQueryItem(name: "status", value: String(fid))]
@@ -2590,6 +2607,7 @@ enum SiteListSync {
                 let d: Data
                 do { d = try await AnimelibAPI.shared.rawData("/bookmarks", query: q, token: t, site: site) }
                 catch { fail(error); return }
+                guard isCurrent() else { return }
                 guard let r = J.obj(d) as? [String: Any],
                       let list = r["data"] as? [[String: Any]] else { fail(nil); return }
                 let got = list.compactMap { ProfileViewModel.anime(from: $0) }.filter { seen.insert($0.id).inserted }
@@ -2603,7 +2621,7 @@ enum SiteListSync {
             }
             if st == nil { custom.append(.init(id: fid, name: name, ids: members)) }
         }
-        guard !folders.isEmpty else { return }
+        guard isCurrent(), !folders.isEmpty else { return }
         FavoritesStore.store(for: site).mergeFromSite(titles, siteKey: site.key)
         FavMetaStore.shared.applySiteStatuses(titles.map { ($0, status[$0.id]) }, site: site.key)
         SiteFolders.shared.set(custom, site: site.key)
@@ -2615,43 +2633,52 @@ enum SiteListSync {
 /// Плановая проверка обновлений избранного: при запуске и возвращении в приложение, не чаще раза в час.
 @MainActor
 enum FavUpdater {
-    static func refresh(_ list: [Anime], force: Bool) async {
+    static func refresh(_ list: [Anime], force: Bool, site: LibSite, session supplied: AccountSessionStamp? = nil) async {
+        let auth = AuthStore.shared
+        let session = supplied ?? auth.sessionStamp
+        guard auth.matches(session), !Task.isCancelled else { return }
         let meta = FavMetaStore.shared
-        let site = LibSite.current.key
-        // только то, что читаешь (и добавленное без статуса): «В планах», «Брошено», «Прочитано» не проверяем
+        // Keep the source captured across awaits; UI platform switches do not alter this batch.
         let todo = list.filter { a in
-            let st = meta.status(a)
-            return (st == nil || st == .active) && (force || meta.needsCheck(a))
+            let st = meta.status(a, site: site)
+            return (st == nil || st == .active) && (force || meta.needsCheck(a, site: site))
         }.prefix(80).map { $0 }
         var results: [(Anime, Int?, String?)] = []
         var i = 0
         while i < todo.count {
+            guard auth.matches(session), !Task.isCancelled else { return }
             let chunk = Array(todo[i..<min(i + 4, todo.count)])
-            await withTaskGroup(of: (Anime, Int?, String?).self) { group in
+            let got = await withTaskGroup(of: (Anime, Int?, String?).self) { group in
                 for a in chunk {
                     group.addTask {
-                        let r = await RequestGate.inBackground { await AnimelibAPI.shared.updateInfo(slug: a.slugUrl) }
+                        let r = await RequestGate.inBackground {
+                            await AnimelibAPI.shared.updateInfo(slug: a.slugUrl, site: site, session: session)
+                        }
                         return (a, r.count, r.date)
                     }
                 }
-                var got: [(Anime, Int?, String?)] = []
-                for await r in group { got.append(r) }
-                if LibSite.current.key == site { results += got }
+                var values: [(Anime, Int?, String?)] = []
+                for await r in group { values.append(r) }
+                return values
             }
+            guard auth.matches(session), !Task.isCancelled else { return }
+            results += got
             i += 4
-            // Записываем пачками по 20 тайтлов: прогресс не теряется, а экран перерисовывается редко.
             if results.count >= 20 || i >= todo.count {
-                if LibSite.current.key == site { meta.applyBatch(results) }
+                meta.applyBatch(results, site: site)
                 results.removeAll()
             }
         }
     }
 
     static func refreshIfDue() async {
-        let last = UserDefaults.standard.object(forKey: "new.lastRun") as? Date ?? .distantPast
+        let site = LibSite.current
+        let session = AuthStore.shared.sessionStamp
+        let key = "new.lastRun.\(site.key)"
+        let last = UserDefaults.standard.object(forKey: key) as? Date ?? .distantPast
         guard Date().timeIntervalSince(last) > 3600 else { return }
-        UserDefaults.standard.set(Date(), forKey: "new.lastRun")
-        await refresh(FavoritesStore.current.items, force: false)
+        UserDefaults.standard.set(Date(), forKey: key)
+        await refresh(FavoritesStore.store(for: site).items, force: false, site: site, session: session)
     }
 }
 
@@ -2659,6 +2686,7 @@ struct NewInFavoritesView: View {
     @ObservedObject private var favorites: FavoritesStore = FavoritesStore.current
     @ObservedObject private var meta = FavMetaStore.shared
     @State private var refreshing = false
+    private let source = LibSite.current
     private let unit = LibSite.current.isBook ? "гл." : "сер."
 
     private var fresh: [Anime] {
@@ -2774,12 +2802,12 @@ struct NewInFavoritesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             refreshing = true
-            await FavUpdater.refresh(favorites.items, force: true)
+            await FavUpdater.refresh(FavoritesStore.store(for: source).items, force: true, site: source)
             refreshing = false
         }
         .task {
             refreshing = true
-            await FavUpdater.refresh(favorites.items, force: false)
+            await FavUpdater.refresh(FavoritesStore.store(for: source).items, force: false, site: source)
             refreshing = false
         }
     }
@@ -3043,9 +3071,12 @@ struct FavoritesView: View {
 
     private func refresh(force: Bool) async {
         refreshing = true
-        await SiteListSync.syncIfDue(force: force)
-        await FavUpdater.refresh(favorites.items, force: force)
-        refreshing = false
+        defer { refreshing = false }
+        let site = librarySite
+        let session = AuthStore.shared.sessionStamp
+        await SiteListSync.syncIfDue(force: force, site: site)
+        guard !Task.isCancelled, AuthStore.shared.matches(session) else { return }
+        await FavUpdater.refresh(FavoritesStore.store(for: site).items, force: force, site: site, session: session)
     }
 
     /// Где остановился: последняя открытая глава/серия, иначе сколько всего вышло
@@ -5049,24 +5080,28 @@ final class FreshInfo: ObservableObject {
     }()
 
     func load(_ a: Anime) async {
-        let k = key(a)
-        guard items[k] == nil, !loading.contains(k) else { return }
+        let site = LibSite.current
+        let session = AuthStore.shared.sessionStamp
+        let k = "\(site.key)-\(a.id)"
+        guard !Task.isCancelled, items[k] == nil, !loading.contains(k) else { return }
         if let s = disk[k], Date().timeIntervalSince(s.at) < 6 * 3600 {
             items[k] = Info(count: s.count, date: s.date, num: s.num)
             return
         }
         loading.insert(k)
-        let r = await RequestGate.inBackground { await AnimelibAPI.shared.updateInfo(slug: a.slugUrl) }
+        defer { loading.remove(k) }
+        let r = await RequestGate.inBackground { await AnimelibAPI.shared.updateInfo(slug: a.slugUrl, site: site, session: session) }
+        guard !Task.isCancelled, AuthStore.shared.matches(session) else { return }
         var v = Info(count: r.count, date: r.date.flatMap(parseLibDate), num: nil)
         // манга и ранобэ: номер и дата последней главы — из списка глав
-        if LibSite.current.isBook, let slug = a.slugUrl, !slug.isEmpty,
-           let list = try? await RequestGate.inBackground({ try await NovelService.chapters(slug: slug) }),
+        if site.isBook, let slug = a.slugUrl, !slug.isEmpty,
+           let list = try? await RequestGate.inBackground({ try await NovelService.chapters(slug: slug, site: site, authSnapshot: .captured(session.token)) }),
            let last = list.last {
             v.num = last.number
             if let d = list.compactMap({ $0.date }).max() { v.date = d }
             if v.count == nil { v.count = list.count }
         }
-        loading.remove(k)
+        guard !Task.isCancelled, AuthStore.shared.matches(session) else { return }
         items[k] = v
         if v.count != nil || v.date != nil || v.num != nil {
             disk[k] = Saved(count: v.count, date: v.date, num: v.num, at: Date())
@@ -6847,18 +6882,23 @@ final class AuthorViewModel: ObservableObject {
     private var finished = false
     let authorID: Int
     let slug: String?
+    private let site: LibSite
+    private let session: AccountSessionStamp
 
     init(authorID: Int, slug: String?) {
         self.authorID = authorID
         self.slug = slug
+        self.site = LibSite.current
+        self.session = AuthStore.shared.sessionStamp
     }
 
     func loadMore() async {
-        guard !isLoading, !finished else { return }
+        guard !isLoading, !finished, !Task.isCancelled, AuthStore.shared.matches(session) else { return }
         isLoading = true
         defer { isLoading = false }
         do {
-            let r = try await AnimelibAPI.shared.byAuthor(authorID, slug: slug, page: page)
+            let r = try await AnimelibAPI.shared.byAuthor(authorID, slug: slug, page: page, site: site, session: session)
+            guard !Task.isCancelled, AuthStore.shared.matches(session) else { return }
             let known = Set(items.map { $0.id })
             let fresh = r.items.filter { !known.contains($0.id) }
             items += fresh
@@ -6867,6 +6907,7 @@ final class AuthorViewModel: ObservableObject {
             if fresh.isEmpty || !r.hasNext { finished = true }
             error = nil
         } catch {
+            guard !(error is CancellationError), !Task.isCancelled, AuthStore.shared.matches(session) else { return }
             if items.isEmpty { self.error = error.localizedDescription } else { finished = true }
         }
     }
@@ -9190,8 +9231,11 @@ struct ProfileUser {
 @MainActor
 final class AuthStore: ObservableObject {
     static let shared = AuthStore()
-    @Published var token: String?
-    @Published var user: ProfileUser?
+    private var generation = UUID()
+    @Published private(set) var token: String?
+    @Published private(set) var user: ProfileUser?
+    var sessionStamp: AccountSessionStamp { .init(generation: generation, token: token) }
+    func matches(_ session: AccountSessionStamp) -> Bool { session.matches(sessionStamp) }
     @Published var error: String?
     @Published var coverDebug = ""
 
@@ -9201,16 +9245,25 @@ final class AuthStore: ObservableObject {
     }
 
     func signIn(access: String, refresh: String?) async {
+        generation = UUID()
         token = access
+        user = nil
+        error = nil
+        coverDebug = ""
         Keychain.set(access, key: "lib.token")
+        if let r = refresh { Keychain.set(r, key: "lib.refresh") } else { Keychain.delete("lib.refresh") }
+        let session = sessionStamp
         await RequestGate.engine.clearMetadataCache()
-        if let r = refresh { Keychain.set(r, key: "lib.refresh") }
+        guard matches(session), !Task.isCancelled else { return }
         await refreshUser()
     }
 
     func signOut() {
+        generation = UUID()
         token = nil
         user = nil
+        error = nil
+        coverDebug = ""
         Keychain.delete("lib.token")
         Keychain.delete("lib.refresh")
         Task { await RequestGate.engine.clearMetadataCache() }
@@ -9235,14 +9288,16 @@ final class AuthStore: ObservableObject {
     }
 
     /// Баннер может прийти только в публичном профиле, поэтому спрашиваем его отдельно.
-    private func loadCover(id: Int, token: String) async {
+    private func loadCover(id: Int, token: String, site: LibSite, session: AccountSessionStamp) async {
         var log: [String] = []
         let variants: [[String]] = [[], ["background"], ["cover"], ["banner"]]
         for fields in variants {
+            guard !Task.isCancelled, matches(session), user?.id == id else { return }
             let q = fields.map { URLQueryItem(name: "fields[]", value: $0) }
             let label = fields.first ?? "без полей"
             do {
-                let data = try await AnimelibAPI.shared.rawData("/user/\(id)", query: q, token: token)
+                let data = try await AnimelibAPI.shared.rawData("/user/\(id)", query: q, token: token, site: site)
+                guard !Task.isCancelled, matches(session), user?.id == id else { return }
                 guard let root = J.obj(data) as? [String: Any] else { log.append("\(label): не JSON"); continue }
                 let d = (root["data"] as? [String: Any]) ?? root
                 if let u = AuthStore.coverURL(d) { user?.cover = u; coverDebug = ""; return }
@@ -9253,13 +9308,17 @@ final class AuthStore: ObservableObject {
                 log.append("\(label): сбой")
             }
         }
+        guard !Task.isCancelled, matches(session), user?.id == id else { return }
         coverDebug = log.joined(separator: "\n")
     }
 
     func refreshUser() async {
-        guard let t = token else { return }
+        let session = sessionStamp
+        let site = LibSite.current
+        guard let t = session.token, !Task.isCancelled else { return }
         do {
-            let data = try await AnimelibAPI.shared.rawData("/auth/me", token: t)
+            let data = try await AnimelibAPI.shared.rawData("/auth/me", token: t, site: site)
+            guard !Task.isCancelled, matches(session) else { return }
             guard let root = J.obj(data) as? [String: Any] else { throw APIError.badURL }
             let d = (root["data"] as? [String: Any]) ?? root
             guard let id = J.int(d["id"]) else { throw APIError.badURL }
@@ -9273,8 +9332,10 @@ final class AuthStore: ObservableObject {
                                premium: ((d["premium"] as? [String: Any])?["enabled"] as? Bool) ?? false,
                                cover: AuthStore.coverURL(d))
             error = nil
-            if user?.cover == nil { await loadCover(id: id, token: t) }
+            if user?.cover == nil { await loadCover(id: id, token: t, site: site, session: session) }
         } catch {
+            // A response from a previous login must never clear the current session.
+            guard !Task.isCancelled, !(error is CancellationError), matches(session) else { return }
             if case APIError.http(let code, _) = error, code == 401 || code == 403 {
                 signOut()
                 self.error = "Сессия закончилась, войдите снова"
@@ -12292,8 +12353,9 @@ enum ChapterAge {
 }
 
 enum NovelService {
-    static func chapters(slug: String, site: LibSite? = nil, wifiOnly: Bool = false) async throws -> [NovelChapter] {
-        let data = try await AnimelibAPI.shared.rawData("/manga/\(slug)/chapters", site: site, wifiOnly: wifiOnly)
+    static func chapters(slug: String, site: LibSite? = nil, wifiOnly: Bool = false,
+                         authSnapshot: LibraryAuthSnapshot = .current) async throws -> [NovelChapter] {
+        let data = try await AnimelibAPI.shared.rawData("/manga/\(slug)/chapters", site: site, wifiOnly: wifiOnly, authSnapshot: authSnapshot)
         guard let root = J.obj(data) as? [String: Any],
               let arr = root["data"] as? [[String: Any]] else { throw APIError.badURL }
         return arr.compactMap { NovelChapter($0) }

@@ -78,3 +78,6 @@ swiftc Hehe/SmartNetworkEngine.swift Tests/SmartNetworkEngineTests.swift -o "$te
 
 swiftc Hehe/DataSafetyPolicy.swift Tests/DataSafetyPolicyTests.swift -o "$temp/data-safety-tests"
 "$temp/data-safety-tests"
+
+swiftc Hehe/SessionContextPolicy.swift Tests/SessionContextPolicyTests.swift -o "$temp/session-context-tests"
+"$temp/session-context-tests"
