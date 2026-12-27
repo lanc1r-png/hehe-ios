@@ -400,3 +400,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - design2/02-navigation → design2/01-system (#83), draft PR #84. NavigationChrome.swift, App.swift, CatalogView, HomeView, FavoritesView and RateLimitBanner in LibAPI.swift. Shared window inset, profile fade, native tab edges. DesignPolicyTests cover fade bounds. No reader, player, persistent data or platform routing changes.
 - Python integrity, size, icon and shell checks locally. Swift regressions and Release IPA require the macOS Actions job. Follow DESIGN_2.md on iPhone 17 for visual acceptance. Stop before 03.
 - Review removed residual +4 and -4 pt header offsets and ensured the legacy tab tint reads the initialized palette.
+
+## 2026-12-27 · Reader comment control
+- design2/reader-comments after #84. App.swift and READER_DEVICE_CHECKLIST.md. Always use the bottom island for a loaded page, including downloads. Offline comment requests require explicit opt-in on a manga platform. No offline preload. Source page and chapter freeze before opening. Python checks locally, ReaderCommentSelectionTests and Release via Actions. Device case C03g pending. Next Design 03 and 04.
