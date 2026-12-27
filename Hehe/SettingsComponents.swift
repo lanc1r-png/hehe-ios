@@ -34,8 +34,6 @@ struct SettingsBackdrop: View {
 struct SettingsCategoryRow: View {
     let category: SettingsCategory
     let value: String?
-    let expanded: Bool
-    let toggle: () -> Void
     @Environment(\.dynamicTypeSize) private var type
     @ScaledMetric(relativeTo: .body) private var glyph: CGFloat = 17
 
@@ -45,7 +43,7 @@ struct SettingsCategoryRow: View {
     }
 
     var body: some View {
-        Button(action: toggle) {
+        NavigationLink(value: category) {
             HStack(spacing: 12) {
                 Image(systemName: category.symbol)
                     .font(.system(size: min(20, glyph), weight: .medium))
@@ -69,7 +67,7 @@ struct SettingsCategoryRow: View {
                     title
                     Spacer(minLength: 0)
                 }
-                Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
@@ -82,8 +80,7 @@ struct SettingsCategoryRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(category.rawValue)
-        .accessibilityValue([value, expanded ? "Развёрнуто" : "Свёрнуто"].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityHint(expanded ? "Свернуть настройки" : "Показать настройки")
+        .accessibilityValue(value ?? "")
     }
 }
 

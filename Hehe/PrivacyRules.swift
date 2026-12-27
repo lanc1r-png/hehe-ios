@@ -25,8 +25,8 @@ struct PrivacyRules: Codable, Equatable {
 enum SettingsCategory: String, CaseIterable {
     case platform = "Внешний вид", feel = "Отклик и экран"
     case reader = "Чтение", player = "Аниме-плеер", downloads = "Загрузки"
-    case data = "Память и сеть", backup = "Резервные копии", widgets = "Виджеты"
-    case profile = "Личный профиль", privacy = "Приватность"
+    case data = "Память и кэш", network = "Сеть и запросы", backup = "Резервные копии", widgets = "Виджеты"
+    case profile = "Оформление профиля", activity = "Моя активность", about = "О приложении", privacy = "Приватность"
     case developer = "Для разработчика", account = "Аккаунт и сброс"
 
     private var keywords: String {
@@ -36,10 +36,13 @@ enum SettingsCategory: String, CaseIterable {
         case .reader: return "манги манга ранобэ ридер режим страницы лента прокрутка листание сдвиг плавно как в книге тап по краям фон под страницу"
         case .player: return "видео родной плеер iOS Kodik автопереход с места остановки серия"
         case .downloads: return "центр загрузок скачанное скачать офлайн лимит места докачивать вперёд wifi wi-fi удалять прочитанное"
-        case .data: return "кэш кеш картинок очистить обложки запросы очередь ограничения"
+        case .data: return "кэш кеш картинок очистить обложки хранилище"
+        case .network: return "очередь ограничения соединение интернет"
         case .backup: return "файл восстановить загрузить сохранить отправить резервная копия бэкап backup экспорт импорт"
         case .widgets: return "виджет экран блокировки названия"
-        case .profile: return "шапка аватарка фото gif видео моя активность статистика"
+        case .profile: return "шапка аватарка фото gif видео личный профиль"
+        case .activity: return "статистика просмотрено прочитано"
+        case .about: return "версия yume источник"
         case .privacy: return "скрыть скрытые тайтлы разделы друзья календарь история обновления рекомендации"
         case .developer: return "журнал запросов любой сайт синхронизация"
         case .account: return "очистить избранное история просмотр чтение выйти выход"
