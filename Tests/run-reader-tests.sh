@@ -114,3 +114,5 @@ swiftc Hehe/ReadingPosition.swift Hehe/LibraryPosition.swift Tests/LibraryPositi
 "$temp/library-position"
 swiftc Hehe/TitleResumePolicy.swift Tests/TitleResumeTests.swift -o "$temp/title-resume"
 "$temp/title-resume"
+swiftc Hehe/VisitLog.swift Tests/VisitLogTests.swift -o "$temp/visits"
+"$temp/visits"
