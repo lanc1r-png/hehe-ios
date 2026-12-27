@@ -3270,7 +3270,6 @@ struct FavoritesView: View {
             .sheet(item: $personalAnime) { anime in LibraryPersonalEditor(anime: anime, site: librarySite) }
             .sheet(item: $savedFilter) { value in LibraryCollectionEditor(collection: value, favorites: favorites.items, site: librarySite) }
             .id(namesTick)
-            .modifier(YumeFluidRootMarker(tab: 2))
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0) }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0) }
@@ -3875,7 +3874,6 @@ enum SettingsTint {
 }
 
 struct SettingsView: View {
-    @AppStorage("set.fluidGlass") private var fluidGlass = true
     @State private var imageCacheBytes = 0
     @State private var showDeveloper = false
     @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
@@ -4261,10 +4259,6 @@ struct SettingsView: View {
                     }
             }
             .padding(.vertical, 14)
-            if #available(iOS 26.0, *) {
-                rowDivider
-                toggleRow("sparkle", "Yume Fluid Glass", "Новая нижняя панель; выключите для системной", $fluidGlass)
-            }
         }
     }
 
@@ -4587,7 +4581,6 @@ struct SettingsView: View {
             }
             .statusBarBlur()
             .background(AppBackground())
-            .modifier(YumeFluidRootMarker(tab: 4))
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: OfflineRoute.self) { route in
                 switch route {
@@ -5781,7 +5774,6 @@ struct HomeView: View {
                     }
                 }
             }
-            .modifier(YumeFluidRootMarker(tab: 0))
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0) }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0) }
@@ -5811,13 +5803,6 @@ struct TabBarMinimize: ViewModifier {
 }
 
 struct RootView: View {
-    @AppStorage("set.fluidGlass") private var fluidGlass = true
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var schemeContrast
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @StateObject private var fluidNavigation = YumeFluidNavigationState()
-    @State private var keyboardVisible = false
     @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
     @AppStorage("set.platform") private var platform = "anime"
     @AppStorage("set.theme") private var appTheme = "system"
@@ -5830,14 +5815,6 @@ struct RootView: View {
     @State private var widgetDestination: WidgetDestination?
     @State private var showUniversalSearch = false
     @State private var pendingUniversalTitle: UniversalTitle?
-
-    private var usesFluidGlass: Bool {
-        if #available(iOS 26.0, *) {
-            return fluidGlass && !reduceTransparency && schemeContrast != .increased
-                && !dynamicTypeSize.isAccessibilitySize && verticalSizeClass != .compact
-        }
-        return false
-    }
 
     private func finishUniversalSearch() {
         guard let hit = pendingUniversalTitle else { return }
@@ -5905,59 +5882,27 @@ struct RootView: View {
         }
     }
 
-    // Platform content can be recreated without replacing the chrome or its selection state.
-    private var platformTabs: some View {
+    var body: some View {
         TabView(selection: $router.tab) {
             HomeView()
-                .modifier(YumeNativeTabBarVisibility(hidden: usesFluidGlass))
                 .tabItem { Label("Главная", systemImage: "house.fill") }
                 .tag(0)
             CatalogView()
-                .modifier(YumeNativeTabBarVisibility(hidden: usesFluidGlass))
                 .tabItem { Label("Каталог", systemImage: "square.grid.2x2") }
                 .tag(1)
             FavoritesView()
-                .modifier(YumeNativeTabBarVisibility(hidden: usesFluidGlass))
                 .badge(newBadge)
                 .tabItem { Label("Избранное", systemImage: "heart") }
                 .tag(2)
             ProfileView()
-                .modifier(YumeNativeTabBarVisibility(hidden: usesFluidGlass))
                 .tabItem { Label("Профиль", systemImage: "person.crop.circle") }
                 .tag(3)
             SettingsView()
-                .modifier(YumeNativeTabBarVisibility(hidden: usesFluidGlass))
                 .tabItem { Label("Настройки", systemImage: "gearshape") }
                 .tag(4)
         }
-        .environment(\.yumeFluidPlatform, platform)
         .id(platform)
         .modifier(TabBarMinimize())
-    }
-
-    var body: some View {
-        // The bottom chrome owns a real layout slot, rather than overlaying scroll rows.
-        // Its identity stays outside the platform-specific (resettable) TabView.
-        VStack(spacing: 0) {
-            ZStack {
-                platformTabs
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if #available(iOS 26.0, *), usesFluidGlass,
-               fluidNavigation.showsBar(for: router.tab, platform: platform), !keyboardVisible {
-                YumeFluidTabBar(selection: $router.tab, badge: newBadge, accent: Color(hex: accentHex))
-            }
-        }
-        .environmentObject(fluidNavigation)
-        .environment(\.yumeFluidEnabled, usesFluidGlass)
-        .onChange(of: platform) { value in fluidNavigation.platformChanged(value) }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            keyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardVisible = false
-        }
         .overlay(alignment: .top) { RateLimitBanner() }
         .transition(.opacity)
         .tint(Color(hex: accentHex))
@@ -6673,7 +6618,6 @@ struct CatalogView: View {
             }
             }
             .background(AppBackground())
-            .modifier(YumeFluidRootMarker(tab: 1))
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0) }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0) }
@@ -11954,7 +11898,6 @@ struct ProfileView: View {
             .fullScreenCover(item: $viewer) { ProfileImageViewer(item: $0) }
             .sheet(isPresented: $showLook) { NavigationStack { ProfileAppearanceView() } }
             .sheet(item: $styleFolder) { f in FolderStyleSheet(folder: f) }
-            .modifier(YumeFluidRootMarker(tab: 3))
             .toolbarBackground(.hidden, for: .navigationBar)
             // в профиле своя панель кнопок (нейтральное стекло), системная скрыта
             .toolbar(auth.user != nil ? .hidden : .visible, for: .navigationBar)
