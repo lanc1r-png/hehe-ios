@@ -2694,6 +2694,7 @@ final class HistoryStore: ObservableObject {
         return site.isManga ? manga : (site.isRanobe ? novels : shared)
     }
     @Published private(set) var items: [HistoryItem] = []
+    @Published private(set) var visits = VisitLog()
     private let key: String
 
     init(key: String) {
@@ -2702,12 +2703,19 @@ final class HistoryStore: ObservableObject {
            let v = try? JSONDecoder().decode([HistoryItem].self, from: d) {
             items = v
         }
+        if let bytes = UserDefaults.standard.data(forKey: key + ".visits"),
+           let log = try? JSONDecoder().decode(VisitLog.self, from: bytes) {
+            visits = log
+        } else {
+            for item in items.reversed() { visits.record(item.anime.id, item.episodeID, at: item.updated) }
+        }
     }
 
     func recordChapter(anime: Anime, chapterID: Int, title: String) {
         FavMetaStore.shared.markSeen(anime)
         items.removeAll { $0.anime.id == anime.id }
         items.insert(HistoryItem(anime: anime, episodeID: chapterID, episodeTitle: title, updated: Date()), at: 0)
+        if let item = items.first { visits.record(item.anime.id, item.episodeID, at: item.updated) }
         if items.count > 30 { items = Array(items.prefix(30)) }
         save()
     }
@@ -2717,22 +2725,26 @@ final class HistoryStore: ObservableObject {
         items.removeAll { $0.anime.id == anime.id }
         items.insert(HistoryItem(anime: anime, episodeID: episode.id,
                                  episodeTitle: episode.title, updated: Date()), at: 0)
+        if let item = items.first { visits.record(item.anime.id, item.episodeID, at: item.updated) }
         if items.count > 30 { items = Array(items.prefix(30)) }
         save()
     }
 
     func remove(_ animeID: Int) {
+        visits.entries.removeAll { $0.title == animeID }
         items.removeAll { $0.anime.id == animeID }
         save()
     }
 
     func clear() {
+        visits = VisitLog()
         items = []
         save()
     }
 
     private func save() {
         if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        if let bytes = try? JSONEncoder().encode(visits) { UserDefaults.standard.set(bytes, forKey: key + ".visits") }
         WidgetBridge.shared.refresh()
     }
 }
@@ -3067,6 +3079,9 @@ struct DetailView: View {
     @StateObject private var vm: DetailViewModel
     @State private var selected: EpisodeShort?
     @State private var episodeQuery = ""
+    @State private var showVisits = false
+    @State private var requestedPart: Int?
+    @State private var onlyNew = false
     @State private var showComments = false
     @State private var showBookmark = false
     @ObservedObject private var progress = ProgressStore.shared
@@ -3159,7 +3174,14 @@ struct DetailView: View {
                     Text("Серии").font(.title2.bold())
                     if !vm.episodes.isEmpty { Text("\(vm.episodes.count)").font(.subheadline).foregroundStyle(.secondary) }
                 }
-                if !vm.episodes.isEmpty { SearchBar(text: $episodeQuery) {} }
+                if !vm.episodes.isEmpty {
+                    SearchBar(text: $episodeQuery) {}
+                    HStack {
+                        Toggle("Не просмотрены", isOn: $onlyNew).toggleStyle(.button)
+                        Spacer()
+                        Button { showVisits = true } label: { Label("История", systemImage: "clock") }
+                    }.font(.subheadline).frame(minHeight: 44)
+                }
                 if vm.isLoading { ProgressView() }
                 if let e = vm.error { Text(e).foregroundStyle(.red).font(.footnote) }
                 if !vm.isLoading && vm.episodes.isEmpty && vm.error == nil {
@@ -3168,6 +3190,7 @@ struct DetailView: View {
                 LazyVStack(spacing: 8) {
                     ForEach(vm.episodes.filter { ep in
                         let term = episodeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if onlyNew && progress.get(ep.id)?.finished == true { return false }
                         return term.isEmpty || (ep.number ?? "").localizedStandardContains(term) || (ep.name ?? "").localizedStandardContains(term)
                     }) { ep in
                         let pr = progress.get(ep.id)
@@ -3183,6 +3206,9 @@ struct DetailView: View {
                                         .font(.subheadline)
                                         .lineLimit(2)
                                         .multilineTextAlignment(.leading)
+                                    if history.items.first(where: { $0.anime.id == vm.anime.id })?.episodeID == ep.id {
+                                        Text("Последняя открытая серия").font(.caption.bold()).foregroundStyle(Theme.accent)
+                                    }
                                     if let s = ep.season, s != "1" {
                                         Text("Сезон \(s)").font(.caption2).foregroundStyle(.secondary)
                                     }
@@ -3235,6 +3261,13 @@ struct DetailView: View {
                 didAutoContinue = true
                 openContinue()
             }
+        }
+        .sheet(isPresented: $showVisits, onDismiss: {
+            defer { requestedPart = nil }
+            guard let id = requestedPart, let index = vm.episodes.firstIndex(where: { $0.id == id }) else { return }
+            selected = vm.episodes[index]
+        }) {
+            PartHistory(title: vm.anime.id, parts: vm.episodes.map { ($0.id, $0.title) }) { requestedPart = $0 }
         }
         .sheet(isPresented: $showComments) { CommentsView(anime: vm.anime) }
         .sheet(isPresented: $showBookmark) { BookmarkSheet(anime: vm.anime) }
@@ -7377,6 +7410,10 @@ struct NovelDetailView: View {
     @State private var expanded = false
     @State private var reversed = false
     @State private var chapterQuery = ""
+    @State private var showVisits = false
+    @State private var requestedPart: Int?
+    @State private var onlyNew = false
+    @State private var volume: String?
     @State private var collapsedVolumes: Set<String> = []
     @State private var reader: ReaderStart?
     @State private var showComments = false
@@ -7556,10 +7593,10 @@ struct NovelDetailView: View {
                         if let f = dl.job(novel: vm.anime.id, chapter: c.id)?.error {
                             Text(f).font(.caption2).foregroundStyle(Color.orange).lineLimit(1)
                         } else if let dt = c.date {
-                            Text((isRead ? "Прочитано · " : "") + ChapterAge.full(dt))
+                            Text((isRead ? "Открывали · " : "Не открыта · ") + ChapterAge.full(dt))
                                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        } else if isRead {
-                            Text("Прочитано").font(.caption2).foregroundStyle(.secondary)
+                        } else {
+                            Text(isRead ? "Открывали" : "Не открыта").font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     .foregroundStyle(isRead ? Color.secondary : Color.primary)
@@ -7626,8 +7663,23 @@ struct NovelDetailView: View {
                 }
                 if !vm.chapters.isEmpty {
                     SearchBar(text: $chapterQuery) {}
-                    if read.lastChapter(vm.anime.readKey) != nil {
+                    HStack {
+                        Menu {
+                            Button("Все тома") { volume = nil }
+                            ForEach(vm.volumeGroups.map { $0.volume }, id: \.self) { value in
+                                Button("Том \(value)") { volume = value; collapsedVolumes.remove(value) }
+                            }
+                        } label: { Label(volume.map { "Том \($0)" } ?? "Все тома", systemImage: "books.vertical") }
+                        Spacer()
+                        Toggle("Не открыты", isOn: $onlyNew).toggleStyle(.button)
+                        Spacer()
+                        Button { showVisits = true } label: { Image(systemName: "clock").frame(width: 44, height: 44) }
+                            .accessibilityLabel("История чтения")
+                    }.font(.subheadline)
+                    if chapterPosition != nil {
                         Button {
+                            volume = nil
+                            onlyNew = false
                             chapterQuery = ""
                             collapsedVolumes.removeAll()
                             let target = resumeIndex
@@ -7653,12 +7705,13 @@ struct NovelDetailView: View {
                     Text("Глав пока нет").foregroundStyle(.secondary)
                 }
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    let groups = reversed ? Array(vm.volumeGroups.reversed()) : vm.volumeGroups
+                    let groups = (reversed ? Array(vm.volumeGroups.reversed()) : vm.volumeGroups).filter { volume == nil || volume == $0.volume }
                     ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
                         let key = String(describing: g.volume)
                         let term = chapterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                         let indices = (reversed ? Array(g.indices.reversed()) : g.indices).filter { i in
-                            term.isEmpty || vm.chapters[i].number.localizedStandardContains(term) || vm.chapters[i].name.localizedStandardContains(term)
+                            if onlyNew && read.isRead(vm.anime.readKey, vm.chapters[i].id) { return false }
+                            return term.isEmpty || vm.chapters[i].number.localizedStandardContains(term) || vm.chapters[i].name.localizedStandardContains(term)
                         }
                         if !indices.isEmpty {
                             HStack {
@@ -7733,6 +7786,13 @@ struct NovelDetailView: View {
             }
             Button("Последнее место") { reader = ReaderStart(id: resumeIndex) }
             Button("Отмена", role: .cancel) {}
+        }
+        .sheet(isPresented: $showVisits, onDismiss: {
+            defer { requestedPart = nil }
+            guard let id = requestedPart, let index = vm.chapters.firstIndex(where: { $0.id == id }) else { return }
+            reader = ReaderStart(id: index)
+        }) {
+            PartHistory(title: vm.anime.id, parts: vm.chapters.map { ($0.id, $0.title) }) { requestedPart = $0 }
         }
         .sheet(isPresented: $showComments) { CommentsView(anime: vm.anime) }
         .sheet(isPresented: $showBookmark) { BookmarkSheet(anime: vm.anime) }
