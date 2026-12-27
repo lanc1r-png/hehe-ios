@@ -4,6 +4,12 @@ import Foundation
 /// application-supplied request headers. Legacy header options remain a local
 /// compatibility fallback, never an attempt to override a provider's access rules.
 enum AnimePlaybackPolicy {
+    static func matches(_ term: String, number: String?, title: String) -> Bool {
+        guard !term.isEmpty else { return true }
+        if let n = Int(term), let number, let candidate = Int(number) { return n == candidate }
+        return title.localizedStandardContains(term)
+    }
+
     struct Attempt: Equatable {
         let url: URL
         let headers: [String: String]

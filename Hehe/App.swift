@@ -8606,7 +8606,7 @@ struct MangaChapterPicker: View {
             ZStack {
                 VStack(spacing: 2) {
                     Text("Главы").font(.headline)
-                    Text("\(chapters.count) всего · прочитано \(chapters.filter { read.isRead(readKey, $0.id) }.count)")
+                    Text("\(chapters.count) всего · открыто \(chapters.filter { read.isRead(readKey, $0.id) }.count)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
@@ -8616,6 +8616,7 @@ struct MangaChapterPicker: View {
                             .foregroundStyle(.primary).frame(width: 46, height: 46).glassShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Закрыть список глав")
                 }
             }
             .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 10)
@@ -8643,6 +8644,7 @@ struct MangaChapterPicker: View {
                         .background(Color.primary.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(newestFirst ? "Показать сначала ранние главы" : "Показать сначала новые главы")
             }
             .padding(.horizontal, 16).padding(.bottom, 8)
 
@@ -8939,6 +8941,8 @@ struct MangaReaderView: View {
     @State private var scrollPage = 0
     @State private var historyTask: Task<Void, Never>?
     @State private var showChapters = false
+    @State private var jumpChapter: Int?
+    @State private var pageInput = ""
     @State private var stripPosition = MangaStripPosition()
     @State private var loadedChapterID: Int?
     @State private var chapterPositions: [Int: ReadPos] = [:]
@@ -9253,7 +9257,7 @@ struct MangaReaderView: View {
 
     private var autoMayRun: Bool {
         autoOn && vertical && !loading && loadedChapterID == chapter?.id && !pages.isEmpty &&
-        chromeHidden && !sliding && !showSettings && commentsContext == nil && !showChapters &&
+        chromeHidden && !sliding && !showSettings && commentsContext == nil && !showChapters && jumpChapter == nil &&
         !showBookmarks && !savingPage && zoomPage == nil && visionSession == nil
     }
 
@@ -9768,12 +9772,37 @@ struct MangaReaderView: View {
     }
 
     private var pageReadout: some View {
-        Text(progressText)
-            .font(.footnote.weight(.semibold).monospacedDigit())
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityHidden(pages.count > 1)
+        Button {
+            guard !sliding, !loading, let id = chapter?.id, loadedChapterID == id else { return }
+            pauseForInteraction()
+            pageInput = ""
+            jumpChapter = id
+        } label: {
+            Text(progressText)
+                .font(.footnote.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(loading || pages.count < 2 || sliding)
+        .accessibilityLabel("Перейти к странице")
+        .accessibilityValue(progressText)
+        .alert("Номер страницы", isPresented: Binding(get: { jumpChapter != nil }, set: { value in
+            if !value { jumpChapter = nil }
+        }), presenting: jumpChapter) { id in
+            TextField("От 1 до \(pages.count)", text: $pageInput).keyboardType(.numberPad)
+            Button("Перейти") {
+                guard !loading, loadedChapterID == id, chapter?.id == id,
+                      let target = ReaderChromePolicy.pageIndex(pageInput, count: pages.count) else { return }
+                sliderValue = Double(target)
+                seek(target)
+            }.disabled(ReaderChromePolicy.pageIndex(pageInput, count: pages.count) == nil)
+            Button("Отмена", role: .cancel) {}
+        } message: { _ in
+            Text("В главе страниц — \(pages.count)")
+        }
     }
 
     private var pageSeekSlider: some View {
@@ -9789,7 +9818,7 @@ struct MangaReaderView: View {
         .accessibilityValue(progressText)
         .onAppear { sliderValue = Double(min(shown, max(pages.count - 1, 0))) }
         .onChange(of: shown) { v in
-            if !sliding { sliderValue = Double(min(v, pages.count - 1)) }
+            if !sliding { sliderValue = Double(min(max(0, v), max(0, pages.count - 1))) }
         }
         .onChange(of: pages.count) { _ in
             sliderValue = Double(min(shown, max(pages.count - 1, 0)))
@@ -10877,6 +10906,7 @@ struct NovelReaderSettings: View {
                             .background(Color.primary, in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Закрыть список глав")
                 }
             }
             .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 10)
@@ -11023,6 +11053,8 @@ private extension View {
 }
 
 struct NovelReaderView: View {
+    @State private var listPresented = false
+    @Environment(\.accessibilityReduceMotion) private var reduceReaderMotion
     let novel: Anime
     let chapters: [NovelChapter]
     private let offlineOnly: Bool
@@ -11146,7 +11178,7 @@ struct NovelReaderView: View {
         if Date().timeIntervalSince(lastLongPress) < 0.8 { return }
         if x < 0.3 { turn(-1) }
         else if x > 0.7 { turn(1) }
-        else { withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
+        else { withAnimation(reduceReaderMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
     }
 
     private var chapterID: Int { chapters.indices.contains(index) ? chapters[index].id : 0 }
@@ -11555,7 +11587,7 @@ struct NovelReaderView: View {
                     .padding(.top, 8)
                     .foregroundStyle(fg)
                     .contentShape(Rectangle())
-                    .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
+                    .onTapGesture { withAnimation(reduceReaderMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden.toggle() } }
                 }
                 .coordinateSpace(name: "novel-reader-scroll")
                 .background(bg.ignoresSafeArea())
@@ -11602,13 +11634,20 @@ struct NovelReaderView: View {
             .safeAreaInset(edge: .bottom) {
                 if !chromeHidden {
                 HStack {
-                    Button { Haptics.tap(); changeChapter(index - 1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 40) }
-                        .disabled(index <= 0)
+                    Button { Haptics.tap(); changeChapter(index - 1) } label: {
+                        Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                    }.disabled(index <= 0).accessibilityLabel("Предыдущая глава")
                     Spacer()
-                    Text("\(index + 1) из \(chapters.count)").font(.footnote.weight(.semibold))
+                    Button { listPresented = true } label: {
+                        Label("\(index + 1) из \(chapters.count)", systemImage: "list.bullet")
+                            .font(.footnote.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Список глав")
+                    .accessibilityValue("Глава \(index + 1) из \(chapters.count)")
                     Spacer()
-                    Button { Haptics.tap(); changeChapter(index + 1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 40) }
-                        .disabled(index >= chapters.count - 1)
+                    Button { Haptics.tap(); changeChapter(index + 1) } label: {
+                        Image(systemName: "chevron.right").frame(width: 44, height: 44)
+                    }.disabled(index >= chapters.count - 1).accessibilityLabel("Следующая глава")
                 }
                 .padding(.horizontal, 12).padding(.vertical, 6)
                 .liquidGlass(Capsule())
@@ -11630,11 +11669,11 @@ struct NovelReaderView: View {
                     if mode == "pages" {
                         Button { toggleBookmark() } label: {
                             Image(systemName: currentBookmark == nil ? "bookmark" : "bookmark.fill")
-                        }
+                        }.accessibilityLabel(currentBookmark == nil ? "Добавить закладку" : "Удалить закладку")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showReaderSettings = true } label: { Image(systemName: "textformat.size") }
+                    Button { showReaderSettings = true } label: { Image(systemName: "textformat.size") }.accessibilityLabel("Настройки чтения")
                 }
             }
         }
@@ -11645,6 +11684,11 @@ struct NovelReaderView: View {
                 if warmV > 0.001 { Color(red: 1, green: 0.6, blue: 0.2).opacity(warmV * 0.5).ignoresSafeArea() }
             }
             .allowsHitTesting(false)
+        }
+        .sheet(isPresented: $listPresented) {
+            MangaChapterPicker(chapters: chapters, current: index, readKey: novel.readKey) { target in
+                changeChapter(target)
+            }
         }
         .sheet(isPresented: $showReaderSettings) {
             NovelReaderSettings(fontSize: $fontSize, lineGap: $lineGap, serif: $serif, family: $family,

@@ -3,6 +3,10 @@ import Foundation
 @main
 struct AnimePlaybackPolicyTests {
     static func main() {
+        precondition(AnimePlaybackPolicy.matches("2", number: "02", title: "Серия 02"))
+        precondition(!AnimePlaybackPolicy.matches("2", number: "12", title: "Серия 12"))
+        precondition(AnimePlaybackPolicy.matches("лес", number: nil, title: "Лес"))
+        precondition(AnimePlaybackPolicy.matches("", number: nil, title: ""))
         let primary = URL(string: "https://example.com/a.mp4")!
         let alternate = URL(string: "https://example.org/a.mp4")!
         let a = ["Referer": "https://example.com/"]

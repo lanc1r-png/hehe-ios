@@ -1,6 +1,12 @@
 @main
 struct ReaderChromePolicyTests {
     static func main() {
+        precondition(ReaderChromePolicy.pageIndex(" 1 ", count: 51) == 0)
+        precondition(ReaderChromePolicy.pageIndex("51", count: 51) == 50)
+        precondition(ReaderChromePolicy.pageIndex("1", count: 0) == nil)
+        for input in ["0", "-1", "52", "1.5", "", "2a", String(repeating: "9", count: 80)] {
+            precondition(ReaderChromePolicy.pageIndex(input, count: 51) == nil)
+        }
         for native in [false, true] {
             for reduce in [false, true] {
                 for highContrast in [false, true] {
