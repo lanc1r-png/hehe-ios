@@ -81,3 +81,6 @@ swiftc Hehe/DataSafetyPolicy.swift Tests/DataSafetyPolicyTests.swift -o "$temp/d
 
 swiftc Hehe/SessionContextPolicy.swift Tests/SessionContextPolicyTests.swift -o "$temp/session-context-tests"
 "$temp/session-context-tests"
+
+swiftc Hehe/ReadingPosition.swift Hehe/NovelAnchorPolicy.swift Tests/NovelAnchorPolicyTests.swift -o "$temp/novel-anchor-tests"
+"$temp/novel-anchor-tests"
