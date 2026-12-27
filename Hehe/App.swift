@@ -2595,10 +2595,11 @@ struct SettingsView: View {
                     accountBlock
                     versionFooter
                 }
-                .padding(14)
-                .padding(.bottom, 24)
+                .padding(.horizontal, YumeDesign.gutter)
+                .padding(.top, YumeDesign.tabTopGap)
+                .padding(.bottom, 38)
             }
-            .statusBarBlur()
+            .yumeTabEdges()
             .background(AppBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: OfflineRoute.self) { route in
@@ -2734,46 +2735,6 @@ final class HistoryStore: ObservableObject {
 struct ProfileScrollKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
-extension View {
-    /// Мягкое размытие под часами: содержимое уезжает под строку состояния, как в системных приложениях
-    func statusBarBlur(opacity: Double = 1) -> some View {
-        overlay(alignment: .top) {
-            GeometryReader { g in
-                StatusBarFill(height: g.safeAreaInsets.top)
-            }
-            .ignoresSafeArea(edges: .top)
-            .opacity(opacity)
-            .allowsHitTesting(false)
-        }
-    }
-}
-
-struct TopBlur: View {
-    let inset: CGFloat
-    var body: some View {
-        StatusBarFill(height: inset)
-            .offset(y: -inset)
-    }
-}
-
-/// Полоса под часами: плотное размытие и лёгкое затемнение фоном, чтобы текст под ней не читался поверх часов.
-struct StatusBarFill: View {
-    let height: CGFloat
-    var body: some View {
-        ZStack {
-            Rectangle().fill(.regularMaterial)
-            Color(uiColor: .systemBackground).opacity(0.35)
-        }
-        .frame(height: height + 22)
-        .mask(LinearGradient(stops: [
-            .init(color: .black, location: 0),
-            .init(color: .black, location: 0.7),
-            .init(color: .clear, location: 1)
-        ], startPoint: .top, endPoint: .bottom))
-        .allowsHitTesting(false)
-    }
 }
 
 /// Компактная иконка-пометка на обложке: «НОВОЕ» — искра, «НОВАЯ ГЛАВА» — плюс главы. Почти не закрывает обложку.
@@ -5963,7 +5924,6 @@ private struct ProfileContent: View {
     @ObservedObject private var history: HistoryStore = HistoryStore.current
     @ObservedObject private var activity = ActivityStore.shared
     /// Насколько прокручена страница — размытие под часами появляется, когда шапка уехала
-    @State private var scrollY: CGFloat = 0
     @StateObject private var genreStats = UserGenreStats()
     @ObservedObject private var readStore = ReadStore.shared
     @ObservedObject private var favMeta = FavMetaStore.shared
@@ -5979,10 +5939,7 @@ private struct ProfileContent: View {
         }
     }
 
-    /// Отступ под часы (вью игнорирует безопасную зону сверху)
-    private var topInset: CGFloat {
-        (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow?.safeAreaInsets.top ?? 47
-    }
+    @Environment(\.yumeTopInset) private var topInset
 
     /// Круглая кнопка из нейтрального стекла с белой иконкой — не окрашивается баннером
     private func glassCircle(_ icon: String) -> some View {
@@ -6858,9 +6815,7 @@ private struct ProfileContent: View {
             .toolbarBackground(.hidden, for: .navigationBar)
             // в профиле своя панель кнопок (нейтральное стекло), системная скрыта
             .toolbar(auth.user != nil ? .hidden : .visible, for: .navigationBar)
-            .onPreferenceChange(ProfileScrollKey.self) { scrollY = $0 }
-
-            .statusBarBlur(opacity: auth.user == nil ? 1 : Double(min(1, max(0, (-scrollY - 110) / 50))))
+            .yumeTabEdges(profileArtwork: auth.user != nil)
             .navigationTitle(auth.user != nil ? "" : "Профиль")
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmSignOut, titleVisibility: .visible) {
@@ -12411,18 +12366,10 @@ struct HeheApp: App {
             defaults.set(safePlatform, forKey: "set.platform")
             PlatformSwitcher.applyAccent(defaults.string(forKey: "accent.hex.\(safePlatform)") ?? PlatformSwitcher.defaultHex(safePlatform), platform: safePlatform)
         }
-        // Неактивные вкладки — серые с оттенком акцента, а не чистые серые/чёрные
-        _ = Theme.accent
-        UITabBar.appearance().unselectedItemTintColor = Theme.mutedUI
-        // iOS 26+: стеклянный таб-бар берёт цвета из «внешнего вида» — меняем только цвет неактивных иконок и подписей,
-        // фон не трогаем
-        let tabLook = UITabBar.appearance().standardAppearance.copy()
-        for item in [tabLook.stackedLayoutAppearance, tabLook.inlineLayoutAppearance, tabLook.compactInlineLayoutAppearance] {
-            item.normal.iconColor = Theme.mutedUI
-            item.normal.titleTextAttributes = [.foregroundColor: Theme.mutedUI]
+        // Liquid Glass adapts inactive labels to the covers beneath the native bar.
+        if #unavailable(iOS 26.0) {
+            UITabBar.appearance().unselectedItemTintColor = Theme.mutedUI
         }
-        UITabBar.appearance().standardAppearance = tabLook
-        UITabBar.appearance().scrollEdgeAppearance = tabLook
         // Только выбираем режим «воспроизведение видео». Саму аудиосессию iOS включит при старте плеера:
         // музыка из других приложений не обрывается, пока ты просто листаешь каталог или читаешь.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
@@ -12430,7 +12377,7 @@ struct HeheApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            YumeWindowRoot()
                 .onAppear { DownloadManager.shared.refreshScheduling() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                     DownloadManager.shared.refreshScheduling()

@@ -977,11 +977,11 @@ struct HomeView: View {
                         if vm.isLoading && vm.fresh.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
                         Color.clear.frame(height: 24)
                     }
-                    .padding(.top, 6)
+                    .padding(.top, YumeDesign.tabTopGap)
                 }
                 .scrollDismissesKeyboard(.immediately)
                 .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.load(force: true) } }
-                .statusBarBlur()
+                .yumeTabEdges()
 
             }
             .background {

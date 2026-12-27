@@ -8,6 +8,10 @@ struct DesignPolicyTests {
         precondition(YumeDesign.pressScale(pressed: true, reduceMotion: true) == 1)
         precondition(YumeDesign.pressScale(pressed: false, reduceMotion: false) == 1)
         precondition(YumeDesign.pressScale(pressed: true, reduceMotion: false) < 1)
+        precondition(YumeDesign.profileShield(at: 100) == YumeDesign.profileShield(at: 0))
+        precondition(YumeDesign.profileShield(at: -22) > YumeDesign.profileShield(at: 0))
+        precondition(YumeDesign.profileShield(at: -44) == 1)
+        precondition(YumeDesign.profileShield(at: -2000) == 1)
         for r in stride(from: 0, through: 255, by: 17) {
             for g in stride(from: 0, through: 255, by: 17) {
                 for b in stride(from: 0, through: 255, by: 17) {

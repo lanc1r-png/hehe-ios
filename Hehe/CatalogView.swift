@@ -591,7 +591,6 @@ struct CatalogView: View {
 
     var body: some View {
         NavigationStack {
-            GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 10) {
                     HStack {
@@ -616,7 +615,7 @@ struct CatalogView: View {
                     }
                 }
                 .padding(.horizontal, 14)
-                .padding(.top, geo.safeAreaInsets.top + 4)
+                .padding(.top, YumeDesign.tabTopGap)
                 .padding(.bottom, 10)
 
                 if let e = vm.error, vm.items.isEmpty {
@@ -654,13 +653,7 @@ struct CatalogView: View {
             }
             .scrollDismissesKeyboard(.immediately)
             .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.reload() } }
-            .ignoresSafeArea(edges: .top)
-            .overlay(alignment: .top) {
-                // мягкое размытие под строкой состояния: обложки заезжают под неё, как в системных приложениях
-                StatusBarFill(height: geo.safeAreaInsets.top)
-                    .offset(y: -geo.safeAreaInsets.top)
-            }
-            }
+            .yumeTabEdges()
             .background(AppBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0) }
