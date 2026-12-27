@@ -1,0 +1,56 @@
+import Foundation
+
+struct PrivacyRules: Codable, Equatable {
+    var enabled = false
+    var sections: Set<String> = []
+    var titles: [String: String] = [:]
+
+    func hides(_ section: String) -> Bool { enabled && sections.contains(section) }
+
+    func hiddenIDs(site: String) -> Set<Int> {
+        guard enabled else { return [] }
+        let prefix = site + ":"
+        return Set(titles.keys.compactMap { key in
+            key.hasPrefix(prefix) ? Int(key.dropFirst(prefix.count)) : nil
+        })
+    }
+
+    func hidden(_ id: Int, site: String) -> Bool {
+        enabled && titles[site + ":" + String(id)] != nil
+    }
+}
+
+enum SettingsCategory: String, CaseIterable {
+    case platform = "Платформа и оформление", feel = "Отклик и экран"
+    case reader = "Чтение", player = "Аниме-плеер", downloads = "Загрузки"
+    case data = "Память и сеть", backup = "Резервные копии", widgets = "Виджеты"
+    case profile = "Личный профиль", privacy = "Приватность"
+    case developer = "Для разработчика", account = "Аккаунт и сброс"
+
+    private var keywords: String {
+        switch self {
+        case .platform: return "тема светлая тёмная системная акцент цвет платформа аниме манга ранобэ"
+        case .feel: return "вибрация не гасить экран"
+        case .reader: return "манги манга ранобэ ридер режим страницы лента прокрутка листание сдвиг плавно как в книге тап по краям фон под страницу"
+        case .player: return "видео родной плеер iOS Kodik автопереход с места остановки серия"
+        case .downloads: return "центр загрузок скачанное скачать офлайн лимит места докачивать вперёд wifi wi-fi удалять прочитанное"
+        case .data: return "кэш кеш картинок очистить обложки запросы очередь ограничения"
+        case .backup: return "файл восстановить загрузить сохранить отправить резервная копия бэкап backup экспорт импорт"
+        case .widgets: return "виджет экран блокировки названия"
+        case .profile: return "шапка аватарка фото gif видео моя активность статистика"
+        case .privacy: return "скрыть скрытые тайтлы разделы друзья календарь история обновления рекомендации"
+        case .developer: return "журнал запросов любой сайт синхронизация"
+        case .account: return "очистить избранное история просмотр чтение выйти выход"
+        }
+    }
+
+    static func results(_ query: String, platform: String) -> [Self] {
+        let terms = query.replacingOccurrences(of: "‑", with: "-").split(whereSeparator: { $0.isWhitespace })
+        return allCases.filter { category in
+            if category == .player && platform != "anime" { return false }
+            if [.reader, .downloads].contains(category) && platform == "anime" { return false }
+            let index = category.rawValue + " " + category.keywords
+            return terms.allSatisfy { index.localizedStandardContains(String($0)) }
+        }
+    }
+}

@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 
 struct FavoritesView: View {
+    @ObservedObject private var privacy = PrivacyStore.shared
     @ObservedObject private var favorites: FavoritesStore = FavoritesStore.current
     @ObservedObject private var meta = FavMetaStore.shared
     @ObservedObject private var history: HistoryStore = HistoryStore.current
@@ -36,8 +37,14 @@ struct FavoritesView: View {
 
     private var sort: FavSort { FavSort(rawValue: sortRaw) ?? .added }
 
+    private var libraryItems: [Anime] { privacy.visible(favorites.items, site: librarySite) }
+    private var visibleHistory: [HistoryItem] {
+        guard privacy.rules.enabled else { return history.items }
+        return history.items.filter { !privacy.rules.hidden($0.id, site: librarySite.key) }
+    }
+
     private func filteredItems(historyByID: [Int: HistoryItem]) -> [Anime] {
-        var list = favorites.items
+        var list = libraryItems
         if let f = filter { list = list.filter { meta.status($0) == f } }
         if let fid = folderFilter, let folder = siteFolders.current.first(where: { $0.id == fid }) {
             let ids = Set(folder.ids)
@@ -90,11 +97,11 @@ struct FavoritesView: View {
     }
 
     private var chips: some View {
-        let counts = ScreenProjections.counts(favorites.items) { meta.status($0) }
+        let counts = ScreenProjections.counts(libraryItems) { meta.status($0) }
         let have = favorites.membership.value
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                chip("Все", favorites.items.count, filter == nil && folderFilter == nil) { filter = nil; folderFilter = nil }
+                chip("Все", libraryItems.count, filter == nil && folderFilter == nil) { filter = nil; folderFilter = nil }
                 // пустые списки не показываем (кроме выбранного)
                 ForEach(ListStatus.allCases.filter { st in filter == st || counts[st] != nil }, id: \.self) { st in
                     chip(st.title(book: book), counts[st] ?? 0, filter == st, dot: st.color) {
@@ -163,7 +170,7 @@ struct FavoritesView: View {
     }
 
     private var updatesLink: some View {
-        let count = meta.totalNew(favorites.items)
+        let count = meta.totalNew(libraryItems)
         return Button { showNew = true } label: {
             HStack(spacing: 10) {
                 Image(systemName: count > 0 ? "bell.badge.fill" : "bell").foregroundStyle(Theme.accent)
@@ -272,7 +279,7 @@ struct FavoritesView: View {
     }
 
     var body: some View {
-        let historyByID = ScreenProjections.firstByID(history.items) { $0.anime.id }
+        let historyByID = ScreenProjections.firstByID(visibleHistory) { $0.anime.id }
         let visible = showCollections && !showBulk ? [] : filteredItems(historyByID: historyByID)
         return NavigationStack {
             ScrollView {
@@ -285,14 +292,14 @@ struct FavoritesView: View {
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 14)
                     if showCollections {
-                        LibraryCollectionsPanel(site: librarySite, favorites: favorites.items, history: history.items,
+                        LibraryCollectionsPanel(site: librarySite, favorites: libraryItems, history: visibleHistory,
                                                 meta: meta, read: readStore)
                     } else {
-                    if !favorites.items.isEmpty {
-                        updatesLink
+                    if !libraryItems.isEmpty {
+                        if !privacy.rules.hides("updates") { updatesLink }
                         SearchBar(text: $query) {}.padding(.horizontal, 14)
                     }
-                    if !favorites.items.isEmpty {
+                    if !libraryItems.isEmpty {
                         chips
                         HStack {
                             Text("\(visible.count) · " + sort.title).font(.caption).foregroundStyle(.secondary)
@@ -312,14 +319,14 @@ struct FavoritesView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 18)
                     }
-                    if sort == .updated, !favorites.items.isEmpty,
-                       favorites.items.allSatisfy({ meta.updateDate($0) == nil }) {
+                    if sort == .updated, !libraryItems.isEmpty,
+                       libraryItems.allSatisfy({ meta.updateDate($0) == nil }) {
                         Text(refreshing ? "Проверяю обновления…"
                              : "Сайт не сообщил даты выхода: порядок по обновлению появится, когда приложение заметит новые серии или главы.")
                             .font(.caption2).foregroundStyle(.secondary)
                             .padding(.horizontal, 14)
                     }
-                    if favorites.items.isEmpty {
+                    if libraryItems.isEmpty {
                         VStack(spacing: 10) {
                             Image(systemName: "heart.slash").font(.largeTitle).foregroundStyle(.secondary)
                             Text("Пока пусто.\nОткройте тайтл и нажмите сердечко.")
@@ -337,7 +344,10 @@ struct FavoritesView: View {
                         LazyVStack(spacing: 12) {
                             ForEach(visible) { anime in
                                 favoriteRow(anime, last: historyByID[anime.id])
-                                    .contextMenu { Button { personalAnime = anime } label: { Label("Личные данные и коллекции", systemImage: "tag") } }
+                                    .contextMenu {
+                                    PrivacyTitleAction(anime: anime, site: librarySite)
+                                    Button { personalAnime = anime } label: { Label("Личные данные и коллекции", systemImage: "tag") }
+                                }
                             }
                         }.padding(.horizontal, 14)
                     } else {
@@ -357,7 +367,10 @@ struct FavoritesView: View {
                                         continueAnime = anime
                                         pushContinue = true
                                     })
-                                .contextMenu { Button { personalAnime = anime } label: { Label("Личные данные и коллекции", systemImage: "tag") } }
+                                .contextMenu {
+                                    PrivacyTitleAction(anime: anime, site: librarySite)
+                                    Button { personalAnime = anime } label: { Label("Личные данные и коллекции", systemImage: "tag") }
+                                }
                         }
                     }
                     .padding(.horizontal, 14)
@@ -385,7 +398,7 @@ struct FavoritesView: View {
             }
             .sheet(isPresented: $showBulk) { LibraryBulkView(items: visible, site: librarySite) }
             .sheet(item: $personalAnime) { anime in LibraryPersonalEditor(anime: anime, site: librarySite) }
-            .sheet(item: $savedFilter) { value in LibraryCollectionEditor(collection: value, favorites: favorites.items, site: librarySite) }
+            .sheet(item: $savedFilter) { value in LibraryCollectionEditor(collection: value, favorites: libraryItems, site: librarySite) }
             .id(namesTick)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0) }

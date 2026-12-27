@@ -426,3 +426,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Design 08
 - design2/08-activity after #91. App.swift, ActivityCalendar, MonthDays and MonthDaysTests. Preserve existing profile header. Calendar reads activity.v1 with no new persistence. Local Python/runner checks, CI and device cases per DESIGN_2.md. Next optional privacy and settings.
+
+## 2026-12-27 · Design 09
+- design2/09-settings after #92. Settings categories, privacy filters and widget pause. PrivacyRules and PrivacyTests added to regression runner. Local Python/runner checks, CI and device cases per DESIGN_2.md. No stage 10.
