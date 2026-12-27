@@ -192,6 +192,10 @@ struct SmartNetworkEngineTests {
         precondition(SmartNetworkPolicy.retryAfter("Thu, 01 Jan 1970 00:01:00 GMT", now: now, strikes: 1) == 60)
         precondition(SmartNetworkPolicy.retryAfter(nil, now: now, strikes: 2) == 30)
         precondition(SmartNetworkPolicy.retryAfter("nan", now: now, strikes: 1) == 15)
+        precondition(SmartNetworkPolicy.backgroundSlots(api: true, strikes: 0, download: true) == 1)
+        precondition(SmartNetworkPolicy.backgroundSlots(api: false, strikes: 0, download: true) == 2)
+        precondition(SmartNetworkPolicy.backgroundSlots(api: false, strikes: 1, download: true) == 1)
+        precondition(SmartNetworkPolicy.backgroundSlots(api: false, strikes: 0, download: false) == 1)
         precondition(SmartNetworkPolicy.spacing(strikes: 2, background: false, api: true) >
                      SmartNetworkPolicy.spacing(strikes: 0, background: false, api: true))
         let cfg = URLSessionConfiguration.ephemeral

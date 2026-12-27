@@ -57,3 +57,10 @@ struct ReaderCommentGeneration {
     mutating func advance() { ticket &+= 1 }
     func matches(_ candidate: UInt64) -> Bool { ticket == candidate }
 }
+
+enum ReaderCommentBatch {
+    static func next(page: Int, added: Int, hasNext: Bool?) -> Int? {
+        guard added > 0, hasNext != false else { return nil }
+        return page + 1
+    }
+}

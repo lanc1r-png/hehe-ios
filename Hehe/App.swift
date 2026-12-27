@@ -1883,6 +1883,18 @@ struct SettingsView: View {
     @AppStorage("backup.sent") private var backupSent: Double = 0
 
     @State private var preparingBackup = false
+    @State private var externalDate: Date?
+    @State private var backupDate: Date?
+    @State private var restoreIssue = false
+
+    private func readBackupStatus() async {
+        let status = await StorageIO.run(on: StorageIO.backups) {
+            (BackupManager.lastAuto, BackupManager.hasPendingRestore ? nil : BackupManager.externalCopyDate(),
+             BackupManager.restoreNeedsAttention)
+        }
+        guard !Task.isCancelled else { return }
+        (backupDate, externalDate, restoreIssue) = status
+    }
 
     private func exportBackup() {
         guard !preparingBackup else { return }
@@ -2458,7 +2470,7 @@ struct SettingsView: View {
             HStack(spacing: 12) {
                 iconBadge("folder.fill")
                 rowText("Файл копии",
-                        "Файлы → На iPhone → Yume" + (BackupManager.lastAuto.map { " · \(ruDate($0))" } ?? ""))
+                        "Файлы → На iPhone → Yume" + (backupDate.map { " · \(ruDate($0))" } ?? ""))
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 9)
@@ -2474,11 +2486,27 @@ struct SettingsView: View {
                 rowDivider
                 actionRow("power", "Закрыть приложение", "чтобы применить копию") { exit(0) }
             }
-            if BackupManager.restoreNeedsAttention {
+            if let externalDate, !restored {
+                rowDivider
+                textRow("Обнаружена копия от \(ruDate(externalDate)). Автозапись приостановлена для защиты файла. Можно загрузить копию или сохранить её отдельно.")
+                actionRow("archivebox", "Сохранить отдельно", "возобновить автокопирование без восстановления") {
+                    guard !preparingBackup else { return }
+                    preparingBackup = true
+                    Task {
+                        defer { preparingBackup = false }
+                        await StorageIO.run(on: StorageIO.backups) { BackupManager.acceptExternal() }
+                        await readBackupStatus()
+                        if self.externalDate == nil { BackupManager.scheduleAuto() }
+                        else { backupInfo = "Не удалось сохранить отдельную копию. Исходный файл сохранён." }
+                    }
+                }
+            }
+            if restoreIssue {
                 rowDivider
                 textRow("Не удалось применить отложенную копию. Исходные данные и файл копии сохранены.")
                 actionRow("xmark.circle", "Отменить отложенное восстановление", "не удалять исходный файл") {
                     BackupManager.cancelPendingRestore()
+                    restoreIssue = false
                     backupInfo = "Восстановление отменено. Файл сохранён."
                     restored = false
                 }
@@ -2488,6 +2516,7 @@ struct SettingsView: View {
                 textRow(backupInfo)
             }
         }
+        .task { await readBackupStatus() }
         .sheet(item: $shareItem) { item in ShareSheet(url: item.url) }
     }
 
@@ -2753,9 +2782,6 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var router = AppRouter.shared
     @State private var newBadge = 0
-    @State private var showFound = false
-    @State private var showDone = false
-    @State private var foundText = ""
     @State private var widgetDestination: WidgetDestination?
     @State private var showUniversalSearch = false
     @State private var pendingUniversalTitle: UniversalTitle?
@@ -2771,25 +2797,6 @@ struct RootView: View {
             router.tab = 0
         }
         widgetDestination = WidgetDestination(target: hit.downloaded ? .offline(hit) : .title(hit.anime, resume: false))
-    }
-
-    private func applyFound() {
-        Task { @MainActor in
-            let staged = await StorageIO.run(on: StorageIO.backups) {
-                guard let data = BackupManager.readAppFolderCopy().0 else { return false }
-                return BackupManager.restore(data) != nil
-            }
-            if staged { Haptics.success(); showDone = true }
-        }
-    }
-
-    private func checkExternalBackup() async {
-        let date = await StorageIO.run(on: StorageIO.backups) {
-            BackupManager.hasPendingRestore ? nil : BackupManager.externalCopyDate()
-        }
-        guard !Task.isCancelled, let date else { return }
-        foundText = ruDate(date)
-        showFound = true
     }
 
     private var scheme: ColorScheme? {
@@ -2863,12 +2870,19 @@ struct RootView: View {
         .preferredColorScheme(scheme)
         .onChange(of: router.tab) { _ in Haptics.select() }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { BackupManager.flushProgress(); WidgetBridge.shared.refresh() }
-            if phase == .background { BackupManager.scheduleAuto() }
-            if phase == .active { WidgetBridge.shared.refresh(); Task { await FavUpdater.refreshIfDue() } }
+            if phase == .inactive { BackupManager.flushProgress() }
+            if phase == .background {
+                BackupManager.flushProgress()
+                BackupManager.scheduleAuto()
+                WidgetBridge.shared.refresh()
+            }
         }
         .task(id: scenePhase) {
-            if scenePhase == .active { await checkExternalBackup() }
+            guard scenePhase == .active else { return }
+            // Let the first interactive frame render before maintenance.
+            do { try await Task.sleep(nanoseconds: 650_000_000) } catch { return }
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            await FavUpdater.refreshIfDue()
         }
         .onOpenURL { openWidget($0) }
         .onChange(of: router.universalSearchRequest) { _ in showUniversalSearch = true }
@@ -2881,28 +2895,10 @@ struct RootView: View {
         .sheet(item: $widgetDestination) { WidgetDestinationView(destination: $0) }
         .task {
             WidgetBridge.shared.refresh()
-            BackupManager.scheduleAuto()
             newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
-            await FavUpdater.refreshIfDue()
         }
         .onReceive(FavMetaStore.shared.$items.debounce(for: .seconds(1), scheduler: RunLoop.main)) { _ in
             newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
-        }
-        .alert("Найдена копия в папке приложения", isPresented: $showFound) {
-            Button("Загрузить") { applyFound() }
-            Button("Не нужно", role: .cancel) {
-                Task { await StorageIO.run(on: StorageIO.backups) { BackupManager.acceptExternal() } }
-            }
-        } message: {
-            Text("Файл Yume-backup от \(foundText). Загрузить из него прогресс, избранное и настройки?")
-        }
-        .overlay {
-            Color.clear.allowsHitTesting(false)
-                .alert("Готово", isPresented: $showDone) {
-                    Button("Закрыть приложение") { exit(0) }
-                } message: {
-                    Text("Открой Yume заново, чтобы всё применилось.")
-                }
         }
         .overlay(alignment: .top) {
             if let t = router.toast {
@@ -3506,38 +3502,37 @@ final class CommentsViewModel: ObservableObject {
     /// id комментариев, пришедших по запросу конкретной страницы манги (как делает сайт: `post_page`).
     @Published var pageIDs: [Int: Set<Int>] = [:]
     @Published var loadingPages: Set<Int> = []
-    @Published private var partialPages: Set<Int> = []
+    @Published private(set) var nextBatch: [Int: Int] = [:]
+    @Published private(set) var pageErrors: Set<Int> = []
 
     func pageCountLabel(_ pp: Int) -> String? {
         guard pageIDs[pp] != nil else { return nil }
         let count = items.filter { onPostPage($0, pp) }.count
-        return "\(count)" + (partialPages.contains(pp) ? "+" : "")
+        return "\(count)" + (nextBatch[pp] == nil ? "" : "+")
     }
 
-    /// Загружает комментарии одной страницы главы напрямую с сервера — один быстрый запрос
-    /// вместо перебора всех комментариев главы (раньше к дальним страницам они могли не дойти).
-    func loadPostPage(_ pp: Int) async {
-        guard pageIDs[pp] == nil, !loadingPages.contains(pp) else { return }
+    /// Commit each response before requesting another batch. Never discard an earlier success on retry.
+    func loadPostPage(_ pp: Int, more: Bool = false) async {
+        guard !loadingPages.contains(pp), pageIDs[pp] == nil || (more && nextBatch[pp] != nil) else { return }
         let ticket = generation.ticket
+        let pg = nextBatch[pp] ?? 1
         loadingPages.insert(pp)
+        pageErrors.remove(pp)
         defer { if generation.matches(ticket) { loadingPages.remove(pp) } }
-        var ids = Set<Int>()
-        var pg = 1
-        var complete = false
-        while pg <= 5 {
-            guard !Task.isCancelled, generation.matches(ticket),
-                  let (list, hasNext) = try? await fetch(page: pg, postPage: pp),
-                  !Task.isCancelled, generation.matches(ticket) else { return }
-            let known = Set(items.map { $0.id })
-            items += list.filter { !known.contains($0.id) }
-            ids.formUnion(list.map { $0.id })
-            if hasNext == false || list.isEmpty { complete = true; break }
-            if hasNext == nil { break }
-            pg += 1
+        do {
+            let (list, hasNext) = try await fetch(page: pg, postPage: pp)
+            guard generation.matches(ticket), !Task.isCancelled else { return }
+            var known = Set(items.map(\.id))
+            let fresh = list.filter { known.insert($0.id).inserted }
+            if !fresh.isEmpty { items += fresh }
+            var ids = pageIDs[pp] ?? []
+            let before = ids.count
+            ids.formUnion(list.map(\.id))
+            pageIDs[pp] = ids
+            nextBatch[pp] = ReaderCommentBatch.next(page: pg, added: ids.count - before, hasNext: hasNext)
+        } catch {
+            if generation.matches(ticket), !Task.isCancelled { pageErrors.insert(pp) }
         }
-        guard generation.matches(ticket) else { return }
-        if !complete { partialPages.insert(pp) }
-        pageIDs[pp] = ids
     }
 
     func onPostPage(_ c: CommentItem, _ pp: Int) -> Bool {
@@ -3593,8 +3588,8 @@ final class CommentsViewModel: ObservableObject {
         do {
             let (list, hasNext) = try await fetch(page: page)
             guard generation.matches(ticket), !Task.isCancelled else { return }
-            let known = Set(items.map { $0.id })
-            let fresh = list.filter { !known.contains($0.id) }
+            var known = Set(items.map { $0.id })
+            let fresh = list.filter { known.insert($0.id).inserted }
             items += fresh
             page += 1
             // A chapter page may overlap prefetched post_page data.
@@ -3634,7 +3629,8 @@ final class CommentsViewModel: ObservableObject {
         loadingReplies = []
         pageIDs = [:]
         loadingPages = []
-        partialPages = []
+        nextBatch = [:]
+        pageErrors = []
         page = 1
         finished = false
         isLoading = false
@@ -4492,22 +4488,31 @@ final class FriendsViewModel: ObservableObject {
            let v = try? JSONDecoder().decode([Friend].self, from: d) { friends = v }
     }
 
-    private var syncReplaced = false
+    func beginSync() { revision = UUID() }
 
-    func beginSync() { syncReplaced = false }
+    private func publish(_ incoming: [Friend], complete: Bool) {
+        guard let scope, isCurrent, !incoming.isEmpty else { return }
+        var merged = FriendCachePolicy.base(friends, incomingCount: incoming.count, complete: complete)
+        var indices = Dictionary(merged.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        for friend in incoming {
+            if let i = indices[friend.id] { merged[i].merge(friend) }
+            else { indices[friend.id] = merged.count; merged.append(friend) }
+        }
+        friends = merged
+        if let bytes = try? JSONEncoder().encode(merged) {
+            UserDefaults.standard.set(bytes, forKey: scope.friends)
+        }
+    }
 
     /// Друзья, пойманные из запросов сайта. Адрес запроса запоминаем, чтобы дальше брать список напрямую.
     func absorb(_ list: [Friend], endpoint: String) {
         guard isCurrent, let scope else { return }
         revision = UUID()
-        if !syncReplaced { friends = []; syncReplaced = true }
-        for f in list {
-            if let i = friends.firstIndex(where: { $0.id == f.id }) { friends[i].merge(f) } else { friends.append(f) }
-        }
+        guard !list.isEmpty else { return }
+        publish(list, complete: false)
         UserDefaults.standard.set(endpoint, forKey: scope.endpoint)
         debug = ""
         loaded = true
-        if let d = try? JSONEncoder().encode(friends) { UserDefaults.standard.set(d, forKey: scope.friends) }
     }
 
     /// Превращает пойманный адрес вида https://api…/api/путь?параметры в путь и параметры для нашего клиента.
@@ -4529,6 +4534,12 @@ final class FriendsViewModel: ObservableObject {
             if let x = a.lastSeen, let y = b.lastSeen, x != y { return x > y }
             return a.username.localizedCaseInsensitiveCompare(b.username) == .orderedAscending
         }
+    }
+
+    private static func confirmedEnd(_ data: Data, parsed: Int) -> Bool {
+        guard let root = J.obj(data) as? [String: Any], let meta = root["meta"] as? [String: Any],
+              let raw = root["data"] as? [[String: Any]], raw.count == parsed else { return false }
+        return meta["has_next_page"] as? Bool == false
     }
 
     func parseList(_ data: Data) -> [Friend]? {
@@ -4558,21 +4569,12 @@ final class FriendsViewModel: ObservableObject {
         let u = URLQueryItem(name: "user_id", value: uid)
         let p1 = URLQueryItem(name: "page", value: "1")
         var candidates: [(String, [URLQueryItem])] = [
-            ("/user/friends", [p1]),
-            ("/user/friends", [u]),
-            ("/user/friends", [u, p1]),
-            ("/user/friends", []),
-            ("/user/\(uid)/friends", [p1]),
-            ("/user/\(uid)/friends", []),
-            ("/users/\(uid)/friends", []),
-            ("/friends", [u]),
-            ("/friends", []),
-            ("/social/friends", [u]),
-            ("/user/\(uid)/relations", []),
-            ("/user/relations", [u]),
-            ("/user/\(uid)/subscriptions", [])
+            ("/user/friends", [p1]), ("/user/friends", [u, p1]), ("/user/\(uid)/friends", [p1])
         ]
-        if let saved = Self.savedEndpoint(scope.endpoint) { candidates.insert(saved, at: 0) }
+        if let saved = Self.savedEndpoint(scope.endpoint) {
+            candidates.insert((saved.0, saved.1 + [p1]), at: 0)
+        }
+        var complete = false
         var log: [String] = []
         var result: [Friend]?
         var usedPath: (String, [URLQueryItem])?
@@ -4582,6 +4584,8 @@ final class FriendsViewModel: ObservableObject {
             do {
                 let data = try await AnimelibAPI.shared.rawData(path, query: q, token: token, site: site)
                 if let list = parseList(data) {
+                    if list.isEmpty { break }
+                    complete = Self.confirmedEnd(data, parsed: list.count)
                     result = list
                     usedPath = (path, q)
                     break
@@ -4599,7 +4603,7 @@ final class FriendsViewModel: ObservableObject {
             var all = r
             if let (path, q) = usedPath, !all.isEmpty {
                 var page = 2
-                while page <= 8 {
+                while !complete && page <= 8 {
                     let base = q.filter { $0.name != "page" }
                     let qq = base + [URLQueryItem(name: "page", value: String(page))]
                     guard let data = try? await AnimelibAPI.shared.rawData(path, query: qq, token: token, site: site),
@@ -4609,17 +4613,18 @@ final class FriendsViewModel: ObservableObject {
                     let fresh = more.filter { !known.contains($0.id) }
                     if fresh.isEmpty { break }
                     all += fresh
+                    complete = Self.confirmedEnd(data, parsed: more.count) && fresh.count == more.count
                     page += 1
                 }
             }
             guard isCurrent, ticket == revision else { return }
-            friends = all
+            publish(all, complete: complete)
             debug = ""
             await enrich(token: token)
             guard isCurrent, ticket == revision else { return }
             if let d = try? JSONEncoder().encode(friends) { UserDefaults.standard.set(d, forKey: scope.friends) }
         } else {
-            debug = log.joined(separator: "\n")
+            debug = friends.isEmpty ? log.joined(separator: "\n") : "Сайт не подтвердил список. Показаны сохранённые друзья."
         }
     }
 
@@ -4635,7 +4640,7 @@ final class FriendsViewModel: ObservableObject {
             let chunk = Array(need[i..<min(i + 4, need.count)])
             i += 4
             await withTaskGroup(of: Friend?.self) { group in
-                for id in chunk { group.addTask { await FriendParser.detail(id: id, token: token, site: platform) } }
+                for id in chunk { group.addTask { await RequestGate.inBackground { await FriendParser.detail(id: id, token: token, site: platform) } } }
                 for await d in group {
                     guard isCurrent, ticket == revision else { group.cancelAll(); return }
                     guard let d, let idx = friends.firstIndex(where: { $0.id == d.id }) else { continue }
@@ -6803,7 +6808,7 @@ private struct ProfileContent: View {
             .sheet(isPresented: $showLogin) { LoginSheet() }
             .task(id: auth.user?.id) {
                 guard let scope = auth.profileScope, let t = auth.token else { return }
-                if !friendsVM.loaded { Task { await friendsVM.load(userID: scope.owner, token: t) } }
+                if !friendsVM.loaded { Task { await RequestGate.inBackground { await friendsVM.load(userID: scope.owner, token: t) } } }
                 await vm.loadFolders(for: scope.owner, scope: scope, loadItems: false)
                 guard !Task.isCancelled, auth.profileScope == scope else { return }
                 await SiteListSync.syncIfDue()
@@ -8156,12 +8161,7 @@ final class ChapterCommentsCache {
         return v
     }
 
-    /// Тихо подгружает первую страницу комментариев главы.
-    func prefetch(_ chapter: NovelChapter, novel: Anime) {
-        let v = vm(chapter, novel: novel)
-        guard v.items.isEmpty, !v.isLoading else { return }
-        Task { await RequestGate.inBackground { await v.loadMore() } }
-    }
+
 }
 
 struct MangaCommentButton: View {
@@ -8188,8 +8188,7 @@ struct MangaCommentButton: View {
             guard preload else { return }
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
-            let requestedPage = page
-            Task { await vm.loadPostPage(requestedPage) }
+            await vm.loadPostPage(page)
         }
     }
 }
@@ -8212,29 +8211,16 @@ struct ChapterCommentsView: View {
         Binding(get: { selection.wholeChapter }, set: { value in
             selection.setWholeChapter(value)
             syncPostPage()
-            if value { Task { await vm.loadChapterStartIfNeeded() } }
-            else { loadAround() }
         })
     }
 
     private func syncPostPage() { vm.postPage = selection.postPage }
-
-    /// Keep the cached chapter VM and warm the selected source and its neighbors.
-    private func loadAround() {
-        let sources = selection.prefetchPages
-        guard let current = sources.first else { return }
-        Task { await vm.loadPostPage(current) }
-        Task {
-            for p in sources.dropFirst() { await vm.loadPostPage(p) }
-        }
-    }
 
     private func movePage(by offset: Int) {
         let previous = selection.page
         selection.move(by: offset)
         guard previous != selection.page else { return }
         syncPostPage()
-        loadAround()
     }
 
     private var scopePicker: some View {
@@ -8291,8 +8277,17 @@ struct ChapterCommentsView: View {
                             Color.clear.frame(height: 0).id("comments-top").accessibilityHidden(true)
                             if let p = selection.postPage {
                                 CommentsList(vm: vm, filter: { vm.onPostPage($0, p) }, showsChapterStatus: false)
+                                    .task(id: "\(p)-\(vm.nextBatch[p] ?? 0)") {
+                                        guard let batch = vm.nextBatch[p], batch <= 5, !vm.pageErrors.contains(p) else { return }
+                                        await vm.loadPostPage(p, more: true)
+                                    }
                                 if vm.loadingPages.contains(p) {
                                     ProgressView().padding(.top, 30)
+                                } else if vm.nextBatch[p] != nil {
+                                    Button(vm.pageErrors.contains(p) ? "Повторить загрузку" : "Ещё комментарии") {
+                                        Task { await vm.loadPostPage(p, more: true) }
+                                    }
+                                    .frame(minHeight: 44)
                                 } else if vm.pageIDs[p] == nil {
                                     Button("Не удалось загрузить. Повторить") {
                                         Task { await vm.loadPostPage(p) }
@@ -8335,10 +8330,10 @@ struct ChapterCommentsView: View {
                 }
             }
             .commentSheets(vm, showCompose: $showCompose, refreshPages: { selection.refreshPages })
-            .task {
+            .task(id: selection.postPage) {
                 syncPostPage()
-                loadAround()
-                await vm.loadChapterStartIfNeeded()
+                if let p = selection.postPage { await vm.loadPostPage(p) }
+                else { await vm.loadChapterStartIfNeeded() }
             }
         }
     }
@@ -10133,13 +10128,6 @@ struct MangaReaderView: View {
                     else { pendingVisionJump = nil }
                 }
             }
-        }
-        .task(id: index) {
-            // Пока читаешь начало главы, тихо подгружаем первые комментарии к ней.
-            guard !offlineOnly else { return }
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard !Task.isCancelled, let c = chapter else { return }
-            commentsCache.prefetch(c, novel: novel)
         }
         .onAppear {
             refreshResources()

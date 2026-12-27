@@ -3,6 +3,9 @@ import Foundation
 @main
 struct ProfileScopeTests {
     static func main() {
+        precondition(FriendCachePolicy.base([1, 2], incomingCount: 0, complete: true) == [1, 2])
+        precondition(FriendCachePolicy.base([1, 2], incomingCount: 1, complete: false) == [1, 2])
+        precondition(FriendCachePolicy.base([1, 2], incomingCount: 1, complete: true).isEmpty)
         let session = AccountSessionStamp(generation: UUID(), token: "fixture-private")
         func scope(_ site: String, _ id: Int, _ login: AccountSessionStamp) -> ProfileScope {
             ProfileScope(site: site, owner: id, session: login)!

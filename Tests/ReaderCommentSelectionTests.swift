@@ -1,6 +1,10 @@
 @main
 struct ReaderCommentSelectionTests {
     static func main() {
+        precondition(ReaderCommentBatch.next(page: 1, added: 2, hasNext: true) == 2)
+        precondition(ReaderCommentBatch.next(page: 2, added: 1, hasNext: nil) == 3)
+        precondition(ReaderCommentBatch.next(page: 3, added: 0, hasNext: true) == nil)
+        precondition(ReaderCommentBatch.next(page: 4, added: 5, hasNext: false) == nil)
         precondition(ReaderCommentContext(chapterID: 1, pageNumbers: [], initialPage: 1) == nil)
         precondition(ReaderCommentContext(chapterID: 1, pageNumbers: [2, 8], initialPage: 3) == nil)
         var livePages = [2, 8, 8, 4, 17]
