@@ -1957,15 +1957,6 @@ struct SettingsView: View {
         }
     }
 
-    private var platformHint: String {
-        switch platform {
-        case "ranobe": return "Читалка с темами и шрифтами, главы без сети"
-        case "manga": return "Страницы или лента, комментарии к главам"
-        case "hentai": return "18+, отдельные избранное и история"
-        default: return "Плеер с озвучкой и субтитрами, автопереход"
-        }
-    }
-
     private func choosePlatform(_ id: String) {
         guard platform != id else { return }
         let p = platforms.first { $0.0 == id }
@@ -1993,9 +1984,7 @@ struct SettingsView: View {
     @ViewBuilder
     private func categoryContent(_ category: SettingsCategory) -> some View {
         switch category {
-        case .platform:
-            platformSwitch
-            appearanceBlock
+        case .platform: appearanceBlock
         case .feel: feelBlock
         case .reader:
             if platform == "ranobe" { ranobeBlock } else { mangaBlock }
@@ -2052,22 +2041,53 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
+    private func quickControl(_ option: SettingsShortcut) -> some View {
+        switch option {
+        case .wifi:
+            toggleRow("wifi", option.rawValue, nil, $offWifi)
+                .onChange(of: offWifi) { _ in DownloadManager.shared.refreshScheduling() }
+        case .prefetch: toggleRow("arrow.down.to.line", option.rawValue, "3 следующие главы при чтении", $offPrefetch)
+        case .haptics:
+            toggleRow("hand.tap.fill", option.rawValue, nil, $haptics)
+                .onChange(of: haptics) { if $0 { Haptics.bump() } }
+        case .awake: toggleRow("sun.max.fill", option.rawValue, nil, $keepAwake)
+        case .tap: toggleRow("hand.point.up.left.fill", option.rawValue, nil, $tapZones)
+        case .background: toggleRow("rectangle.inset.filled", option.rawValue, nil, $mangaAutoBG)
+        case .native: toggleRow("play.rectangle.fill", option.rawValue, nil, $autoNative)
+        case .kodik: toggleRow("bolt.fill", option.rawValue, nil, $kodikDirect)
+        case .resume: toggleRow("gobackward", option.rawValue, nil, $resume)
+        case .next: toggleRow("forward.end.fill", option.rawValue, nil, $autoNext)
+        }
+    }
+
     private var categories: some View {
         let matches = SettingsCategory.results(settingQuery, platform: platform)
+        let shortcuts = SettingsShortcut.results(settingQuery, platform: platform)
         let searching = !settingQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return VStack(alignment: .leading, spacing: 20) {
-            SearchBar(text: $settingQuery, placeholder: "Поиск по настройкам") {}
+        return VStack(alignment: .leading, spacing: 16) {
+            if !searching { hero }
+            SettingsSearchField(query: $settingQuery)
             if searching {
-                if matches.isEmpty { Text("На этой платформе ничего не найдено").foregroundStyle(.secondary) }
-                ForEach(matches, id: \.self) { category in
+                if matches.isEmpty && shortcuts.isEmpty { Text("На этой платформе ничего не найдено").foregroundStyle(.secondary) }
+                if !shortcuts.isEmpty {
+                    listCard {
+                        ForEach(shortcuts, id: \.self) { option in
+                            if option != shortcuts.first { rowDivider }
+                            quickControl(option)
+                        }
+                    }.environment(\.sectionTint, Theme.accent)
+                }
+                ForEach(matches.filter { category in !shortcuts.contains { $0.category == category } }, id: \.self) { category in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(category.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+                        if category == .platform { platformSwitch }
                         categoryContent(category)
                     }
                 }
             } else {
+                platformSwitch
                 backupWarning
-                hero
                 ForEach(SettingsGroup.allCases, id: \.self) { group in
                     let rows = group.rows(in: matches)
                     if !rows.isEmpty { settingsGroup(group, rows: rows) }
@@ -2083,54 +2103,34 @@ struct SettingsView: View {
     }
 
     private var hero: some View {
-        VStack(spacing: 14) {
+        Button { AppRouter.shared.tab = 3 } label: {
             HStack(spacing: 14) {
-                // твоя аватарка (своя из галереи или с сайта); без входа — значок приложения
                 Group {
                     if heroLook.useAvatar, let a = heroLook.avatar {
                         ProfileMediaView(media: a, maxPixel: 300)
                     } else if let av = auth.user?.avatar {
                         AnimatedRemoteImage(url: av, maxPixel: 300)
                     } else {
-                        Image(systemName: "sparkles.tv.fill")
-                            .font(.system(size: 28, weight: .semibold))
-                            .foregroundStyle(.white)
+                        Image(systemName: "person.fill").font(.title2)
+                            .foregroundStyle(Theme.onAccent)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .background(Theme.accent)
                     }
                 }
-                .frame(width: 64, height: 64)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(auth.user?.username ?? "Yume").font(.title3.weight(.bold)).lineLimit(1)
-                    Text(heroSubtitle).font(.subheadline).foregroundStyle(.secondary)
+                .frame(width: 50, height: 50).clipShape(Circle()).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(auth.user?.username ?? "Войти в Yume").font(.headline).foregroundStyle(.primary)
+                    Label(heroSubtitle, systemImage: auth.user == nil ? "person" : "checkmark.circle.fill")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary).accessibilityHidden(true)
             }
-            if !offline.entries.isEmpty {
-            HStack(spacing: 8) {
-                heroStat("arrow.down.circle.fill", "\(offline.entries.count)", "скачано")
-                heroStat("internaldrive.fill", offline.totalBytes == 0 ? "0 МБ" : fmtBytes(offline.totalBytes), "занято")
-            }
-            }
+            .padding(14).contentShape(Rectangle()).modifier(SettingsSurface())
         }
-        .padding(16)
-        .frame(maxWidth: .infinity)
-        .modifier(SettingsSurface())
+        .buttonStyle(.plain).accessibilityHint("Открыть профиль")
     }
-
-    private func heroStat(_ icon: String, _ value: String, _ title: String) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent)
-            Text(value).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .background(Theme.chip, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    // MARK: ряды в стиле «Настроек» iOS
 
     private func iconBadge(_ name: String) -> some View { SettingsIcon(name: name) }
 
@@ -2253,36 +2253,15 @@ struct SettingsView: View {
     }
 
     private var platformSwitch: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(platforms, id: \.0) { pl in
-                    let on = platform == pl.0
-                    Button { choosePlatform(pl.0) } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: platformIcon(pl.0)).font(.system(size: 19, weight: .semibold))
-                                .frame(height: 24)
-                            Text(pl.1).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                        }
-                        .foregroundStyle(on ? Theme.onAccent : Color.primary)
-                        .frame(maxWidth: .infinity, minHeight: 58)
-                        .background {
-                            if on { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Theme.accent) }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                }
+        Picker("Платформа", selection: Binding(get: { platform }, set: { choosePlatform($0) })) {
+            ForEach(platforms, id: \.0) { item in
+                Image(systemName: platformIcon(item.0))
+                    .accessibilityLabel(item.1).tag(item.0)
             }
-            .padding(5)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 27, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 27, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
-            Text(platformHint.noHyphens)
-                .font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.85)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
         }
+        .pickerStyle(.segmented)
+        .tint(Theme.accent)
+        .accessibilityValue(platforms.first { $0.0 == platform }?.1 ?? platform)
     }
 
     private var appearanceBlock: some View {
@@ -2646,22 +2625,20 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 24) {
-                    // заголовок как на остальных вкладках: на той же высоте, без пустой полосы сверху
-                    Text("Настройки")
-                        .font(.largeTitle.bold())
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, -10)
+                VStack(spacing: 20) {
                     categories
                     versionFooter
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, YumeDesign.tabTopGap)
-                .padding(.bottom, 38)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
+            .scrollDismissesKeyboard(.interactively)
             .yumeTabEdges()
             .background(SettingsBackdrop())
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar(.visible, for: .navigationBar)
             .navigationDestination(for: OfflineRoute.self) { route in
                 switch route {
                 case .library: OfflineLibraryView(store: offline)

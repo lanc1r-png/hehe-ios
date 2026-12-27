@@ -23,7 +23,7 @@ struct PrivacyRules: Codable, Equatable {
 }
 
 enum SettingsCategory: String, CaseIterable {
-    case platform = "Платформа и оформление", feel = "Отклик и экран"
+    case platform = "Внешний вид", feel = "Отклик и экран"
     case reader = "Чтение", player = "Аниме-плеер", downloads = "Загрузки"
     case data = "Память и сеть", backup = "Резервные копии", widgets = "Виджеты"
     case profile = "Личный профиль", privacy = "Приватность"
@@ -31,7 +31,7 @@ enum SettingsCategory: String, CaseIterable {
 
     private var keywords: String {
         switch self {
-        case .platform: return "тема светлая тёмная системная акцент цвет платформа аниме манга ранобэ"
+        case .platform: return "оформление тема светлая тёмная системная акцент цвет платформа аниме манга ранобэ"
         case .feel: return "вибрация не гасить экран"
         case .reader: return "манги манга ранобэ ридер режим страницы лента прокрутка листание сдвиг плавно как в книге тап по краям фон под страницу"
         case .player: return "видео родной плеер iOS Kodik автопереход с места остановки серия"

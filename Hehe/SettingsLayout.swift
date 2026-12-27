@@ -40,3 +40,40 @@ extension SettingsCategory {
         }
     }
 }
+
+enum SettingsShortcut: String, CaseIterable {
+    case wifi = "Только по Wi‑Fi"
+    case prefetch = "Докачивать вперёд"
+    case haptics = "Вибрация"
+    case awake = "Не гасить экран"
+    case tap = "Тап по краям"
+    case background = "Фон под страницу"
+    case native = "Родной плеер iOS"
+    case kodik = "Kodik без веб-плеера"
+    case resume = "С места остановки"
+    case next = "Автопереход"
+
+    var category: SettingsCategory {
+        switch self {
+        case .wifi, .prefetch: return .downloads
+        case .haptics, .awake: return .feel
+        case .tap, .background: return .reader
+        case .native, .kodik, .resume, .next: return .player
+        }
+    }
+
+    static func results(_ query: String, platform: String) -> [Self] {
+        let terms = query.lowercased().replacingOccurrences(of: "‑", with: "-")
+            .split(whereSeparator: { $0.isWhitespace })
+        guard !terms.isEmpty else { return [] }
+        let visible = SettingsCategory.results("", platform: platform)
+        return allCases.filter { option in
+            guard visible.contains(option.category) else { return false }
+            if option.category == .reader && platform == "ranobe" { return false }
+            var name = option.rawValue.replacingOccurrences(of: "‑", with: "-")
+            if option == .wifi { name += " wifi вайфай" }
+            if option == .prefetch { name += " предзагрузка" }
+            return terms.allSatisfy { name.localizedStandardContains(String($0)) }
+        }
+    }
+}

@@ -3,6 +3,10 @@ import Foundation
 @main struct SettingsLayoutTests {
     static func main() {
         let sections = SettingsGroup.allCases
+        precondition(SettingsShortcut.results("Wi‑Fi", platform: "manga") == [.wifi])
+        precondition(SettingsShortcut.results("вайфай", platform: "anime").isEmpty)
+        precondition(SettingsShortcut.results("тап", platform: "ranobe").isEmpty)
+        precondition(SettingsShortcut.results("KODIK", platform: "anime") == [.kodik])
         let all = sections.flatMap { $0.categories }
         precondition(Set(all) == Set(SettingsCategory.allCases))
         precondition(all.count == Set(all).count)
