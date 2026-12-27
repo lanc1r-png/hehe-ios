@@ -47,6 +47,13 @@ struct AnimePlaybackPolicyTests {
         precondition(AnimePlaybackPolicy.normalizedDuration(.nan, previous: 100) == 100)
         precondition(AnimePlaybackPolicy.normalizedDuration(120, previous: 100) == 120)
         precondition(AnimePlaybackPolicy.normalizedDuration(.infinity, previous: nil) == 0)
+        func reuse(_ id: Int = 7, stopped: Bool = false, matches: Bool = true,
+                   selected: Bool = true, active: Bool = true) -> Bool {
+            AnimePlaybackPolicy.canReuse(loaded: 7, requested: id, stopped: stopped,
+                                         sessionMatches: matches, selected: selected, activeSource: active)
+        }
+        precondition(reuse() && !reuse(8) && !reuse(stopped: true))
+        precondition(!reuse(matches: false) && !reuse(selected: false) && !reuse(active: false))
         print("Anime playback policy tests passed")
     }
 }

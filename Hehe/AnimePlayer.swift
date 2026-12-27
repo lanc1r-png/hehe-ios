@@ -361,8 +361,10 @@ final class PlayerViewModel: ObservableObject {
     private var endObserver: NSObjectProtocol?
     var episodeID = 0
     var lastPosition: Double = 0
-    private var timeObserver: Any?
-    private var observedPlayer: AVPlayer?
+    private var timeObserver: PlaybackTimeObserver?
+    private var fullscreenTimeObserver: PlaybackTimeObserver?
+    private var videoCheck: Task<Void, Never>?
+    private var backgroundCheck: AnyCancellable?
     private var stopped = false
     private var loadGeneration = UUID()
     private var playbackSession: AccountSessionStamp?
@@ -388,9 +390,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func clearFullscreen(save: Bool) {
+        fullscreenTimeObserver = nil
         if let p = fsPlayer, p !== player {
             if save { saveFullscreenProgress(p) }
-            p.pause()
+            releaseItem(p)
         }
         fullscreenGate.invalidate()
         fullscreenSeekPending = false
@@ -416,8 +419,22 @@ final class PlayerViewModel: ObservableObject {
         return !v.kodik || showWeb
     }
 
+    func checkpoint() {
+        guard !stopped, sessionIsCurrent else { return }
+        if let fullscreen = fsPlayer, fullscreen !== player {
+            saveFullscreenProgress(fullscreen)
+        } else {
+            savePosition()
+        }
+        ProgressStore.shared.flush()
+    }
+
     func load(episodeID: Int) async {
         guard !Task.isCancelled else { return }
+        if AnimePlaybackPolicy.canReuse(loaded: self.episodeID, requested: episodeID,
+                                        stopped: stopped, sessionMatches: sessionIsCurrent,
+                                        selected: current != nil,
+                                        activeSource: player != nil || usesWeb || resolveTask != nil) { return }
         let generation = UUID()
         loadGeneration = generation
         let prevTitle = current?.title
@@ -428,16 +445,21 @@ final class PlayerViewModel: ObservableObject {
         playbackSession = session
         isLoading = true; error = nil
         defer { if loadGeneration == generation { isLoading = false } }
-        detachObserver(); player?.pause(); player = nil
-        resumeSeekPending = false
+        releaseNative()
         variants = []; current = nil; qualities = []; currentQuality = nil
         showWeb = false; note = nil; debug = ""; sourceNote = ""
-        playbackError = nil; lastWebStream = nil; statusObs = nil
+        playbackError = nil; lastWebStream = nil
         externalPlayback = false; usesLegacyPlaybackHeaders = false
         airPlayWarning = nil
         stopped = false
         watchedFired = false
         self.episodeID = episodeID
+        backgroundCheck = NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in
+                // UIKit posts this on main even when the presenting SwiftUI
+                // screen is covered by AVPlayerViewController.
+                MainActor.assumeIsolated { self?.checkpoint() }
+            }
         ProgressStore.shared.opened(episodeID)
         ActivityStore.shared.episodeOpened()
         lastPosition = Settings.bool("set.resume", true) ? ProgressStore.shared.position(episodeID) : 0
@@ -467,8 +489,7 @@ final class PlayerViewModel: ObservableObject {
         qualities = []; currentQuality = nil
         current = v
         if v.kodik {
-            savePosition(); detachObserver()
-            player?.pause(); player = nil
+            releaseNative()
             // Сначала веб-плеер Kodik: качество выбирается в нём, а родной плеер открывается по кнопке «на весь экран».
             if Settings.bool("set.kodikDirect", false) {
                 let ticket = selectionTicket
@@ -478,8 +499,7 @@ final class PlayerViewModel: ObservableObject {
                 }
             } else { showWeb = true }
         } else if v.isWeb {
-            savePosition(); detachObserver()
-            player?.pause(); player = nil
+            releaseNative()
             showWeb = true
         } else if !v.options.isEmpty {
             qualities = v.options
@@ -579,6 +599,7 @@ final class PlayerViewModel: ObservableObject {
                 guard !Task.isCancelled, let self, let p, self.player === p,
                       p.isExternalPlaybackActive, !self.stopped, self.sessionIsCurrent else { return }
                 let stalled = watch.sample(position: p.currentTime().seconds, paused: p.timeControlStatus == .paused)
+                guard stalled != (self.airPlayWarning != nil) else { continue }
                 self.airPlayWarning = stalled
                     ? "Внешний экран подключён, но воспроизведение не продвигается. Попробуй повтор экрана."
                     : nil
@@ -629,7 +650,8 @@ final class PlayerViewModel: ObservableObject {
     /// an unsupported format. Warn only after real local progress, never silently change quality.
     private func checkVideo(_ item: AVPlayerItem) {
         let position = player?.currentTime().seconds ?? 0
-        Task { @MainActor [weak self, weak item] in
+        videoCheck?.cancel()
+        videoCheck = Task { @MainActor [weak self, weak item] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled, let self, let item, !self.stopped, self.sessionIsCurrent,
                   item === self.player?.currentItem, item.status == .readyToPlay,
@@ -670,6 +692,8 @@ final class PlayerViewModel: ObservableObject {
                 let replacement = AVPlayerItem(asset: asset)
                 let currentPosition = p.currentTime().seconds
                 let resume = self.fullscreenSeekPending || !currentPosition.isFinite || currentPosition <= 1 ? time : currentPosition
+                self.fullscreenTimeObserver = nil
+                direct.cancelPendingSeeks()
                 p.replaceCurrentItem(with: replacement)
                 self.seekFullscreen(p, item: replacement, position: resume, ticket: coverTicket)
                 p.play()
@@ -681,6 +705,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func seekFullscreen(_ p: AVPlayer, item: AVPlayerItem, position: Double, ticket: UUID) {
+        fullscreenTimeObserver = PlaybackTimeObserver(player: p, item: item) { [weak self] owner, _ in
+            guard let self, self.fullscreenGate.matches(ticket), self.fsPlayer === owner else { return }
+            self.saveFullscreenProgress(owner)
+        }
         fullscreenSeekPending = position.isFinite && position > 1
         guard fullscreenSeekPending else { return }
         p.seek(to: CMTime(seconds: position, preferredTimescale: 600)) { [weak self, weak p, weak item] _ in
@@ -745,11 +773,7 @@ final class PlayerViewModel: ObservableObject {
         savePosition()
         clearFullscreen(save: true)
         invalidateSelection()
-        detachObserver()
-        statusObs = nil
-        player?.pause(); player = nil
-        resumeSeekPending = false
-        externalPlayback = false; usesLegacyPlaybackHeaders = false
+        releaseNative()
         playbackError = nil
         qualities = []; currentQuality = nil
         autoNative = false; showWeb = true; note = nil
@@ -800,8 +824,9 @@ final class PlayerViewModel: ObservableObject {
         if let existing = player, existing.status != .failed { p = existing }
         else { p = AVPlayer() }
         detachObserver()
-        player?.pause()
+        if let old = player, old !== p { releaseItem(old) }
         p.pause()
+        p.currentItem?.cancelPendingSeeks()
         p.allowsExternalPlayback = !mirrorScreen
         p.usesExternalPlaybackWhileExternalScreenIsActive = !mirrorScreen
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
@@ -836,20 +861,10 @@ final class PlayerViewModel: ObservableObject {
             }
         }
         let id = episodeID
-        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self, weak p, weak item] t in
-            let dur = item?.duration.seconds ?? 0
-            let pos = t.seconds
-            Task { @MainActor in
-                guard let self, let p, let item, !self.stopped, self.sessionIsCurrent, !self.resumeSeekPending,
-                      self.player === p, p.currentItem === item, self.episodeID == id,
-                      item.status == .readyToPlay, AnimePlaybackPolicy.validProgress(position: pos, duration: dur) else { return }
-                self.lastPosition = pos
-                ProgressStore.shared.update(id, position: pos, duration: dur.isFinite ? dur : 0)
-                self.markWatched(pos)
-            }
+        timeObserver = PlaybackTimeObserver(player: p, item: item) { [weak self] owner, _ in
+            guard let self, self.player === owner, self.episodeID == id else { return }
+            self.savePosition(watch: true)
         }
-        observedPlayer = p
-        if let o = endObserver { NotificationCenter.default.removeObserver(o) }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak p, weak item] _ in
             Task { @MainActor in
@@ -869,9 +884,30 @@ final class PlayerViewModel: ObservableObject {
         if Settings.bool("set.autoNext", true) { onEnd?() }
     }
 
+    private func releaseItem(_ p: AVPlayer) {
+        p.pause()
+        p.currentItem?.cancelPendingSeeks()
+        p.replaceCurrentItem(with: nil)
+    }
+
+    private func releaseNative() {
+        detachObserver()
+        if let player { releaseItem(player) }
+        player = nil
+        resumeSeekPending = false
+        usesLegacyPlaybackHeaders = false
+        pausedByInterruption = false
+        if let o = interruptObs { NotificationCenter.default.removeObserver(o); interruptObs = nil }
+        if let o = rateObs { NotificationCenter.default.removeObserver(o); rateObs = nil }
+        attempts.removeAll()
+        attemptLog.removeAll()
+    }
+
     private func detachObserver() {
-        if let o = timeObserver, let p = observedPlayer { p.removeTimeObserver(o) }
-        timeObserver = nil; observedPlayer = nil
+        videoCheck?.cancel()
+        videoCheck = nil
+        statusObs = nil
+        timeObserver = nil
         if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
         if let o = failureObserver { NotificationCenter.default.removeObserver(o); failureObserver = nil }
         routeObs = nil
@@ -881,13 +917,14 @@ final class PlayerViewModel: ObservableObject {
         externalPlayback = false
     }
 
-    private func savePosition() {
-        guard sessionIsCurrent, !resumeSeekPending, let p = player, p.currentItem?.status == .readyToPlay else { return }
+    private func savePosition(watch: Bool = false) {
+        guard !stopped, sessionIsCurrent, !resumeSeekPending, let p = player, p.currentItem?.status == .readyToPlay else { return }
         let pos = p.currentTime().seconds
         let dur = p.currentItem?.duration.seconds ?? 0
         if episodeID != 0, AnimePlaybackPolicy.validProgress(position: pos, duration: dur) {
             lastPosition = pos
             ProgressStore.shared.update(episodeID, position: pos, duration: dur.isFinite ? dur : 0)
+            if watch { markWatched(pos) }
         }
     }
 
@@ -899,18 +936,16 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func stop() {
+        guard !stopped else { return }
         loadGeneration = UUID()
         savePosition()
         clearFullscreen(save: true)
         invalidateSelection()
         stopped = true
-        detachObserver(); statusObs = nil; player?.pause(); player = nil
-        resumeSeekPending = false
+        releaseNative()
         playbackSession = nil
-        if let o = interruptObs { NotificationCenter.default.removeObserver(o); interruptObs = nil }
-        if let o = rateObs { NotificationCenter.default.removeObserver(o); rateObs = nil }
-        pausedByInterruption = false
-        usesLegacyPlaybackHeaders = false
+        backgroundCheck = nil
+
         // Замыкания держат экран серии, а экран держит этот объект: разрываем кольцо, иначе он не освобождается.
         onEnd = nil
         onWatched = nil
@@ -924,6 +959,7 @@ struct PlayerScreen: View {
     let episodes: [EpisodeShort]
     @State private var current: EpisodeShort
     @StateObject private var vm = PlayerViewModel()
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
 
     init(episode: EpisodeShort, animeTitle: String, anime: Anime? = nil, episodes: [EpisodeShort] = []) {
@@ -1234,8 +1270,11 @@ struct PlayerScreen: View {
             vm.onWatched = { if let a = anime { HistoryStore.shared.record(anime: a, episode: ep) } }
             vm.onEnd = { go(nextEpisode) }
             await vm.load(episodeID: ep.id)
-            // Веб-плеер не сообщает позицию: считаем просмотром 45 секунд на экране серии.
-            if vm.usesWeb, vm.player == nil, vm.error == nil, vm.current != nil {
+        }
+        .task(id: vm.usesWeb && phase == .active ? vm.selectionTicket : nil) {
+            // Restart the existing web fallback for a newly selected voice.
+            let ep = current
+            if phase == .active, vm.usesWeb, vm.player == nil, vm.error == nil, vm.current != nil {
                 let ticket = vm.selectionTicket
                 try? await Task.sleep(nanoseconds: 45_000_000_000)
                 if !Task.isCancelled, vm.episodeID == ep.id, vm.selectionTicket == ticket,

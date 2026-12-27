@@ -176,7 +176,7 @@ actor AnimelibAPI {
     private let apiURL = "https://api.cdnlibs.org/api"
     private let session: URLSession
     private let decoder = JSONDecoder()
-    private var cachedServers: [VideoServer]?
+    private var cachedServers: (generation: UUID, servers: [VideoServer])?
 
     init() {
         let cfg = URLSessionConfiguration.default
@@ -605,7 +605,7 @@ actor AnimelibAPI {
     }
 
     private func videoServers(session: AccountSessionStamp) async throws -> [VideoServer] {
-        if let c = cachedServers, !c.isEmpty { return c }
+        if let c = cachedServers, c.generation == session.generation { return c.servers }
         let q = [URLQueryItem(name: "fields[]", value: "videoServers")]
         let data = try await rawData("/constants", query: q, site: .anime, authSnapshot: .captured(session.token))
         try Task.checkCancellation()
@@ -617,7 +617,7 @@ actor AnimelibAPI {
             guard let u = J.str(e["url"]) else { return nil }
             return VideoServer(id: J.str(e["id"]), label: J.str(e["label"]), url: u)
         }
-        if !list.isEmpty { cachedServers = list }
+        if !list.isEmpty { cachedServers = (session.generation, list) }
         return list
     }
 

@@ -68,3 +68,11 @@ struct PlaybackCallbackGate {
     mutating func invalidate() { ticket = UUID() }
     func matches(_ candidate: UUID) -> Bool { ticket == candidate }
 }
+
+extension AnimePlaybackPolicy {
+    /// A presenting view may reappear while the same player is still live.
+    static func canReuse(loaded: Int, requested: Int, stopped: Bool, sessionMatches: Bool,
+                         selected: Bool, activeSource: Bool) -> Bool {
+        loaded == requested && !stopped && sessionMatches && selected && activeSource
+    }
+}
