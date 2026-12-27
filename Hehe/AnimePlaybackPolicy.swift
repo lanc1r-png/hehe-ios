@@ -9,6 +9,23 @@ enum AnimePlaybackPolicy {
         let headers: [String: String]
     }
 
+    /// Unready items report zero or invalid time; do not overwrite a saved resume point.
+    static func validProgress(position: Double, duration: Double) -> Bool {
+        guard position.isFinite, position > 1 else { return false }
+        // Streams may not advertise duration until they are playing.
+        return !duration.isFinite || duration >= 0
+    }
+
+    static func normalizedDuration(_ duration: Double, previous: Double?) -> Double {
+        if duration.isFinite && duration > 0 { return duration }
+        if let previous, previous.isFinite && previous > 0 { return previous }
+        return 0
+    }
+
+    static func realAdvancement(from previous: Double, to position: Double) -> Bool {
+        previous.isFinite && position.isFinite && position - previous > 0.3
+    }
+
     static func uniqueURLs(_ urls: [URL]) -> [URL] {
         var seen = Set<URL>()
         return urls.filter { seen.insert($0).inserted }
@@ -43,4 +60,11 @@ struct AirPlayProgressWatch {
         if position.isFinite { previous = position }
         return stalled >= 3
     }
+}
+
+/// New selection and fullscreen identities invalidate callbacks even for A→B→A.
+struct PlaybackCallbackGate {
+    private(set) var ticket = UUID()
+    mutating func invalidate() { ticket = UUID() }
+    func matches(_ candidate: UUID) -> Bool { ticket == candidate }
 }

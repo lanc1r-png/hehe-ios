@@ -9,47 +9,92 @@ final class WidgetBridge: ObservableObject {
     static let lockKey = "widgets.showLockTitles"
     @Published private(set) var warning: String?
     @Published private(set) var snapshotReady = false
+    @Published private(set) var hasWidgetContent = false
     private var lastReload = Date.distantPast
     private var pendingReload: Task<Void, Never>?
 
     func refresh(force: Bool = false) {
         snapshotReady = false
+        hasWidgetContent = false
+        let enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+        let showLockTitles = UserDefaults.standard.bool(forKey: Self.lockKey)
         guard let url = YumeWidgetStorage.fileURL else {
-            warning = "Общий контейнер недоступен. Проверьте подпись App Groups приложения и виджетов."
+            warning = enabled
+                ? "Общий контейнер недоступен. Проверьте настройку и подпись App Groups приложения и виджетов."
+                : "Общий контейнер недоступен; нельзя подтвердить очистку прежних данных. При необходимости уберите старые виджеты."
             return
         }
-        let enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+        let prior = YumeWidgetStorage.readState()
         do {
             if !enabled {
-                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url); reload(force: true) }
-                else if force { reload(force: true) }
+                if prior != .missing {
+                    do { try FileManager.default.removeItem(at: url) }
+                    catch {
+                        // If removal fails but authorized write remains possible,
+                        // replace the snapshot with a verified empty payload.
+                        if YumeWidgetStorage.readState() != .missing {
+                            let empty = YumeWidgetSnapshot()
+                            if YumeWidgetStorage.readState() != .ready(empty) { try write(empty, to: url) }
+                            guard YumeWidgetStorage.readState() == .ready(empty) else { throw error }
+                        }
+                    }
+                    let cleaned = YumeWidgetStorage.readState()
+                    guard cleaned == .missing || cleaned == .ready(YumeWidgetSnapshot()) else {
+                        throw NSError(domain: "YumeWidgets", code: 2, userInfo: [NSLocalizedDescriptionKey: "Очистка снимка не подтверждена"])
+                    }
+                    reload(force: true)
+                } else if force { reload(force: true) }
                 warning = nil
                 return
             }
             let snapshot = makeSnapshot()
-            if YumeWidgetStorage.read() != snapshot {
-                let data = try JSONEncoder().encode(snapshot)
-                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                reload(force: force)
+            if prior != .ready(snapshot) {
+                try write(snapshot, to: url)
+                guard YumeWidgetStorage.readState() == .ready(snapshot) else {
+                    throw NSError(domain: "YumeWidgets", code: 3, userInfo: [NSLocalizedDescriptionKey: "Снимок не удалось прочитать"])
+                }
+                // Privacy withdrawals must not wait behind ordinary debounce.
+                let hidingTitles = prior.snapshot?.showLockTitles == true && !snapshot.showLockTitles
+                reload(force: force || hidingTitles)
             } else if force { reload(force: true) }
-            guard YumeWidgetStorage.read() == snapshot else {
+            guard YumeWidgetStorage.readState() == .ready(snapshot) else {
                 warning = "Снимок не удалось прочитать из общего контейнера."
                 return
             }
             snapshotReady = true
+            let now = Date()
+            hasWidgetContent = !snapshot.titles(.reading).isEmpty || !snapshot.titles(.watching).isEmpty ||
+                !snapshot.upcoming(at: now).isEmpty || !snapshot.recentChapters(at: now).isEmpty
             warning = nil
-        } catch { warning = "Не удалось обновить виджеты: \(error.localizedDescription)" }
+        } catch {
+            if !enabled || (!showLockTitles && prior.snapshot?.showLockTitles == true) {
+                warning = "Не удалось подтвердить очистку или скрытие данных виджета. Уберите старые виджеты до исправления подписи/хранилища."
+            } else {
+                warning = "Не удалось обновить виджеты: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func write(_ snapshot: YumeWidgetSnapshot, to url: URL) throws {
+        let data = try JSONEncoder().encode(snapshot)
+        guard data.count <= YumeWidgetStorage.maxSnapshotBytes else {
+            throw NSError(domain: "YumeWidgets", code: 1, userInfo: [NSLocalizedDescriptionKey: "Снимок виджетов слишком большой"])
+        }
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     private func reload(force: Bool) {
         pendingReload?.cancel()
-        if force || Date().timeIntervalSince(lastReload) >= 30 {
+        let delay = max(0, min(30, 30 - Date().timeIntervalSince(lastReload)))
+        if force || delay == 0 {
+            pendingReload = nil
             lastReload = Date()
             WidgetCenter.shared.reloadAllTimelines()
         } else {
             pendingReload = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard !Task.isCancelled, let self else { return }
+                self.pendingReload = nil
                 self.lastReload = Date()
                 WidgetCenter.shared.reloadAllTimelines()
             }
@@ -57,8 +102,9 @@ final class WidgetBridge: ObservableObject {
     }
 
     private func makeSnapshot() -> YumeWidgetSnapshot {
+        func clipped(_ value: String) -> String { String(value.prefix(200)) }
         func history(_ store: HistoryStore, site: String) -> [YumeWidgetTitle] {
-            store.items.prefix(3).map { item in
+            store.items.filter { $0.anime.id > 0 }.prefix(3).map { item in
                 var progress: Int?
                 var subtitle = item.episodeTitle
                 if site == "anime", let p = ProgressStore.shared.get(item.episodeID), p.duration > 0,
@@ -72,17 +118,17 @@ final class WidgetBridge: ObservableObject {
                         subtitle += " · \(p.p + 1)/\(count)"
                     }
                 }
-                return YumeWidgetTitle(site: site, titleID: item.anime.id, title: item.anime.displayTitle,
-                                       subtitle: subtitle, updated: item.updated, percent: progress)
+                return YumeWidgetTitle(site: site, titleID: item.anime.id, title: clipped(item.anime.displayTitle),
+                                       subtitle: clipped(subtitle), updated: item.updated, percent: progress)
             }
         }
         let now = Date()
         let calendar = ReleaseCalendarStore.shared
         let events = calendar.events.compactMap { event -> YumeWidgetRelease? in
-            guard YumeWidgetRoute.sites.contains(event.site),
+            guard YumeWidgetRoute.sites.contains(event.site), event.titleID > 0,
                   let cached = calendar.snapshots[event.titleKey] else { return nil }
-            let row = YumeWidgetRelease(site: event.site, titleID: event.titleID, title: cached.title.anime.displayTitle,
-                                       label: event.label, date: event.displayDate(), exactTime: event.exactTime,
+            let row = YumeWidgetRelease(site: event.site, titleID: event.titleID, title: clipped(cached.title.anime.displayTitle),
+                                       label: clipped(event.label), date: event.displayDate(), exactTime: event.exactTime,
                                        chapter: event.kind == .chapter, checked: cached.checked)
             return row.relevant(at: now) ? row : nil
         }
@@ -118,8 +164,13 @@ struct WidgetSettingsPanel: View {
                     .font(.footnote).foregroundStyle(.secondary)
                 Text(YumeWidgetStorage.group).font(.caption.monospaced()).foregroundStyle(.secondary)
                     .textSelection(.enabled)
+                Text("App Group должен совпадать у приложения и расширения и быть разрешён их профилями подписи.")
+                    .font(.caption).foregroundStyle(.secondary)
             } else if enabled && bridge.snapshotReady {
-                Label("Данные записаны. iOS обновит виджет.", systemImage: "checkmark.circle")
+                Label(bridge.hasWidgetContent
+                      ? "Данные записаны. iOS обновит виджет."
+                      : "Контейнер доступен. Пока нет истории или актуальных релизов.",
+                      systemImage: "checkmark.circle")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
