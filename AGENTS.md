@@ -429,3 +429,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Design 09
 - design2/09-settings after #92. Settings categories, privacy filters and widget pause. PrivacyRules and PrivacyTests added to regression runner. Local Python/runner checks, CI and device cases per DESIGN_2.md. No stage 10.
+
+## 2026-12-27 · Design 10
+- design2/10-reader-player after #93. App.swift, ReaderChromePolicy, AnimePlayer, PlayerEpisodePicker, AnimePlaybackPolicy and policy tests. Local Python/runner checks, CI and manual checks in DESIGN_2.md. No changes to image decoding, export, storage formats or full-screen AVKit ownership.

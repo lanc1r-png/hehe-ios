@@ -435,6 +435,7 @@ final class PlayerViewModel: ObservableObject {
                                         stopped: stopped, sessionMatches: sessionIsCurrent,
                                         selected: current != nil,
                                         activeSource: player != nil || usesWeb || resolveTask != nil) { return }
+        let retrying = !stopped && self.episodeID == episodeID && sessionIsCurrent && error != nil
         let generation = UUID()
         loadGeneration = generation
         let prevTitle = current?.title
@@ -460,8 +461,10 @@ final class PlayerViewModel: ObservableObject {
                 // screen is covered by AVPlayerViewController.
                 MainActor.assumeIsolated { self?.checkpoint() }
             }
-        ProgressStore.shared.opened(episodeID)
-        ActivityStore.shared.episodeOpened()
+        if !retrying {
+            ProgressStore.shared.opened(episodeID)
+            ActivityStore.shared.episodeOpened()
+        }
         lastPosition = Settings.bool("set.resume", true) ? ProgressStore.shared.position(episodeID) : 0
         do {
             let result = try await AnimelibAPI.shared.variants(episodeID: episodeID, session: session)
@@ -469,6 +472,7 @@ final class PlayerViewModel: ObservableObject {
             variants = result.variants
             sourceNote = result.note
             if let first = variants.first { select(variants.first(where: { $0.title == prevTitle }) ?? first) }
+            else { error = "Нет доступных источников видео" }
         } catch {
             guard !Task.isCancelled, !stopped, loadGeneration == generation, sessionIsCurrent else { return }
             self.error = error.localizedDescription
@@ -987,7 +991,9 @@ struct PlayerScreen: View {
     }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var showEpisodes = false
+    @State private var queuedEpisode: EpisodeShort?
+    @State private var retryNumber = 0
 
     private func selectorLabel(_ title: String, value: String, icon: String, selectable: Bool = true) -> some View {
         HStack(spacing: 10) {
@@ -1037,14 +1043,7 @@ struct PlayerScreen: View {
         HStack(spacing: 10) {
             episodeArrow("chevron.left", prevEpisode, label: "Предыдущая серия")
             if !episodes.isEmpty {
-                Menu {
-                    ForEach(episodes) { ep in
-                        Button { if ep.id != current.id { go(ep) } } label: {
-                            if ep.id == current.id { Label(ep.title, systemImage: "checkmark") }
-                            else { Text(ep.title) }
-                        }
-                    }
-                } label: {
+                Button { showEpisodes = true } label: {
                     VStack(spacing: 3) {
                         HStack(spacing: 5) {
                             Text(current.number.map { "Серия \($0)" } ?? current.title)
@@ -1057,6 +1056,7 @@ struct PlayerScreen: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Выбрать серию")
                 .accessibilityValue(current.title)
             } else {
@@ -1206,17 +1206,20 @@ struct PlayerScreen: View {
                                 Button { vm.openFullscreen() } label: {
                                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                                         .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 44, height: 44)
-                                        .background(reduceTransparency ? AnyShapeStyle(Color.black.opacity(0.85)) : AnyShapeStyle(Material.ultraThinMaterial), in: Circle())
+                                        .yumeCircleControl()
                                 }
+                                .buttonStyle(.plain)
                                 .accessibilityLabel("Полноэкранный режим")
                                 .padding(8)
                             }
                     } else if vm.isLoading || vm.isResolving {
                         ProgressView().tint(.white)
                     } else if let e = vm.error {
-                        Text(e).foregroundStyle(.white).padding()
+                        VStack(spacing: 8) {
+                            Text(e).foregroundStyle(.white).multilineTextAlignment(.center).lineLimit(3)
+                            Button("Повторить загрузку") { retryNumber += 1 }
+                                .buttonStyle(.borderedProminent).frame(minHeight: 44)
+                        }.padding()
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -1237,9 +1240,9 @@ struct PlayerScreen: View {
                     VStack(alignment: .leading, spacing: 18) {
                         controls
                         if !vm.debug.isEmpty {
-                            Text(vm.debug)
-                                .font(.system(size: 9, design: .monospaced))
-                                .textSelection(.enabled)
+                            DisclosureGroup("Диагностика") {
+                                Text(vm.debug).font(.caption.monospaced()).textSelection(.enabled)
+                            }
                         }
                         CommentsSection(postID: current.id, postType: "episode")
                             .id(current.id)
@@ -1264,7 +1267,13 @@ struct PlayerScreen: View {
                 }
             }
         }
-        .task(id: current.id) {
+        .sheet(isPresented: $showEpisodes, onDismiss: {
+            defer { queuedEpisode = nil }
+            if let ep = queuedEpisode, ep.id != current.id { go(ep) }
+        }) {
+            PlayerEpisodePicker(episodes: episodes, currentID: current.id) { queuedEpisode = $0 }
+        }
+        .task(id: "\(current.id)/\(retryNumber)") {
             guard !Task.isCancelled else { return }
             let ep = current
             vm.onWatched = { if let a = anime { HistoryStore.shared.record(anime: a, episode: ep) } }
@@ -1296,9 +1305,10 @@ struct PlayerScreen: View {
                         Image(systemName: "xmark")
                             .font(.headline)
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .background(.ultraThinMaterial, in: Circle())
                     }
+                    .accessibilityLabel("Закрыть полноэкранный режим")
                     .padding(14)
                 }
             }
@@ -1306,7 +1316,7 @@ struct PlayerScreen: View {
         .onDisappear {
             // UIKit may hide the presenting screen while fullscreen/PiP is active.
             // Explicit close/episode actions still stop the entire playback session.
-            if !vm.showNative && !vm.pipActive { vm.stop() }
+            if !vm.showNative && !vm.pipActive && !showEpisodes { vm.stop() }
         }
     }
 }

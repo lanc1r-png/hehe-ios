@@ -20,6 +20,13 @@ struct ReaderChromePolicy {
         return min(max(index, 0), count - 1) + 1
     }
 
+    static func pageIndex(_ input: String, count: Int) -> Int? {
+        let term = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard count > 0, term.allSatisfy({ $0.isNumber }),
+              let value = Int(term), value > 0, value <= count else { return nil }
+        return value - 1
+    }
+
     // Only the legacy material receives a light, neutral backing.
     var legacyNeutralOpacity: Double { surface == .material ? 0.20 : 0 }
     var edgeOpacity: Double {
