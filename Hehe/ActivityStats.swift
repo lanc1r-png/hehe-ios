@@ -65,10 +65,10 @@ final class ActivityStore: ObservableObject {
     }
 
     func flush() {
-        guard dirty else { return }
+        guard dirty, let data = try? JSONEncoder().encode(days) else { return }
+        UserDefaults.standard.set(data, forKey: key)
         dirty = false
         lastSave = Date()
-        if let d = try? JSONEncoder().encode(days) { UserDefaults.standard.set(d, forKey: key) }
     }
 }
 

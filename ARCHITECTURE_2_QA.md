@@ -42,3 +42,11 @@ Run Tests/run-reader-tests.sh including the cover retry policy and controlled ne
 - Verify that HTTP 404, invalid bytes and offline errors do not trigger immediate cover retries. Simulate 429 with Retry-After. Only speculative cover jobs may be discarded, never an explicit user read, download or write. Reopen after cooldown.
 - Cancel newest markers before page 2 and refresh. Check empty comments, unavailable episode, empty novel and normal playback. No extra GET for diagnostics. No change to source-page resolution, zoom or offline data.
 - Prefetch starts after 250 ms, up to 8 distinct covers per lane. These are tuning choices. Profile device traces before claiming speedups or changing them.
+
+## 04 · Storage and launch
+
+- Run StorageIOTests with Tests/run-reader-tests.sh. Check missing versus corrupt queue, round trip, concurrent manifest edits, superseded pending writes, failure propagation and retry. Existing DataSafetyPolicy tests still exercise the previous manifest and failed atomic replacements.
+- On a disposable signed installation, upgrade with a nonempty queue including paused, repair and running entries. Enqueue immediately on launch, pause, reopen and check IDs/order. Test locked storage, malformed queue and insufficient space. An unreadable queue must remain untouched. Fix access or restore a known-good queue before retry. Check bulk deletion during a running download.
+- With airplane mode enabled, open manga and novels from Downloads. Include orphan metadata, missing page, long chapter, seamless neighbors, removal and resume. Verify no remote fallback for offlineOnly. Compare page hashes and anchor positions.
+- Test opening, backgrounding and reopening with no backup, own backup, external backup and pending restore. Validate export, decline, staged restore on restart and rollback. Validate old and new widget privacy settings including disabled and unavailable App Group.
+- Measure first frame, local opening and main-thread file activity against stage 03 using the stage 00 protocol. A first direct lookup before preparation may load its manifest synchronously. Pending restore must finish before consumers initialize. No device performance claim from CI.

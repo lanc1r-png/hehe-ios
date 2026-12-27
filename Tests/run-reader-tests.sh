@@ -93,3 +93,6 @@ swiftc Hehe/SessionContextPolicy.swift Hehe/ProfileScope.swift Tests/ProfileScop
 
 swiftc Hehe/CoverRequestPolicy.swift Tests/CoverRequestTests.swift -o "$temp/cover-request-tests"
 "$temp/cover-request-tests"
+
+swiftc Hehe/StorageIO.swift Tests/StorageIOTests.swift -o "$temp/storage-io-tests"
+"$temp/storage-io-tests"

@@ -194,11 +194,25 @@ enum BackupManager {
         }
         // Fresh installs can restore automatically. Existing data requires
         // the confirmation dialog, regardless of the incoming file date.
-        guard BackupSafetyPolicy.allowsAutomaticRestore(hasLocalData: !snapshot().isEmpty),
-              let m = fileMTime(), !isOwnCopy(m), let bytes = try? Data(contentsOf: autoURL),
+        guard let m = fileMTime(), !isOwnCopy(m),
+              BackupSafetyPolicy.allowsAutomaticRestore(hasLocalData: !snapshot().isEmpty),
+              let bytes = try? Data(contentsOf: autoURL),
               let doc = BackupSafetyPolicy.decode(bytes), apply(doc) else { return false }
         if fileMTime() == m { markOwnCopy(doc.date) }
         return true
+    }
+
+    @MainActor private static let autosaves = SnapshotWriter<Bool>()
+    @MainActor private static var autoLease: StorageBackgroundTask?
+
+    @MainActor static func scheduleAuto() {
+        if autoLease == nil { autoLease = StorageBackgroundTask("yume.backup.auto") }
+        autosaves.submit(true, save: { _ in
+            await StorageIO.run(on: StorageIO.backups) { _ = writeAuto() }
+        }, completion: { _ in
+            autoLease?.finish()
+            autoLease = nil
+        })
     }
 
     @discardableResult
