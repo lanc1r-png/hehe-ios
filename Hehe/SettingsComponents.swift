@@ -86,3 +86,25 @@ struct SettingsCategoryRow: View {
         .accessibilityHint(expanded ? "Свернуть настройки" : "Показать настройки")
     }
 }
+
+struct SettingsSearchField: View {
+    @Binding var query: String
+    @FocusState private var focused: Bool
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("Поиск по настройкам", text: $query)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .focused($focused).submitLabel(.search).onSubmit { focused = false }
+            if !query.isEmpty {
+                Button { query = ""; focused = true } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                }.buttonStyle(.plain).accessibilityLabel("Очистить поиск")
+            }
+        }
+        .padding(.leading, 16).padding(.trailing, 4)
+        .frame(minHeight: 46)
+        .glassCapsule()
+    }
+}

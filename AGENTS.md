@@ -438,3 +438,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-28 · Settings 2.0 · 01
 - settings2/01-foundation, draft PR on design2/11-stabilization (#95, 33d45dd, verified run 52155914374). App.swift, SettingsLayout.swift and SettingsComponents.swift define grouped compact rows, platform accents, inline values, light/dark surfaces and scalable labels. SettingsLayoutTests in the regression runner check unique section membership and platform coverage. Local IPA Python checks, icon and runner syntax before push. Verify Release via Actions and check large text, light/dark and contrast on iPhone 17. Existing disclosure behavior remains until navigation work. Next 02 account, search and platform switcher.
+
+## 2026-12-28 · Settings 2.0 · 02
+- settings2/02-home on settings2/01-foundation (4c64285a). After #96. App, SettingsComponents, SettingsLayout, PrivacyRules and layout tests. Next 03 navigation and storage. Local Python IPA checks, icon and runner syntax before push. Swift tests and Release via Actions, visual and device validation pending.
