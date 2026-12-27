@@ -68,6 +68,13 @@ enum BackupManager {
         return abs(m - mine) < 0.001
     }
 
+    // A lightweight indicator for Settings. Never decode the entire archive on the root screen.
+    static var requiresReview: Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !hasPendingRestore, let stamp = fileMTime() else { return false }
+        return !isOwnCopy(stamp)
+    }
+
     static func externalCopyDate() -> Date? {
         lock.lock(); defer { lock.unlock() }
         guard let m = fileMTime(), !isOwnCopy(m),

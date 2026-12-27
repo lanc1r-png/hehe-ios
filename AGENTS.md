@@ -441,3 +441,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-28 · Settings 2.0 · 02
 - settings2/02-home on settings2/01-foundation (4c64285a). After #96. App, SettingsComponents, SettingsLayout, PrivacyRules and layout tests. Next 03 navigation and storage. Local Python IPA checks, icon and runner syntax before push. Swift tests and Release via Actions, visual and device validation pending.
+
+## 2026-12-28 · Settings 2.0 · 03
+- settings2/03-pages on settings2/02-home (f4d3b01b). After #97. App, SettingsComponents, SettingsStorage, BackupManager, SettingsLayout, PrivacyRules, layout tests. Next 04 QA and accessibility. Local Python IPA checks, icon and runner syntax before push. Swift tests and Release via Actions, visual and device validation pending.

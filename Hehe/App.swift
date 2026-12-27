@@ -1845,9 +1845,12 @@ enum SettingsTint {
 }
 
 struct SettingsView: View {
-    @State private var imageCacheBytes = 0
     @State private var settingQuery = ""
-    @State private var expanded: Set<SettingsCategory> = []
+    @State private var backupBytes: Int?
+    @State private var backupPending = false
+    @State private var backupBlocked = false
+    @AppStorage("widgets.enabled") private var widgetsEnabled = false
+    @ObservedObject private var privacySettings = PrivacyStore.shared
     @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
     @AppStorage("set.autoNative") private var autoNative = true
     @AppStorage("set.resume") private var resume = true
@@ -1893,11 +1896,25 @@ struct SettingsView: View {
 
     private func readBackupStatus() async {
         let status = await StorageIO.run(on: StorageIO.backups) {
-            (BackupManager.lastAuto, BackupManager.hasPendingRestore ? nil : BackupManager.externalCopyDate(),
-             BackupManager.restoreNeedsAttention)
+            let pending = BackupManager.hasPendingRestore
+            let bytes = try? BackupManager.autoURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            return (BackupManager.lastAuto, pending ? nil : BackupManager.externalCopyDate(),
+                    BackupManager.restoreNeedsAttention, pending, bytes, BackupManager.requiresReview)
         }
         guard !Task.isCancelled else { return }
-        (backupDate, externalDate, restoreIssue) = status
+        (backupDate, externalDate, restoreIssue, backupPending, backupBytes, backupBlocked) = status
+    }
+
+    private func saveBackupNow() {
+        guard !preparingBackup else { return }
+        preparingBackup = true
+        BackupManager.flushProgress()
+        Task {
+            defer { preparingBackup = false }
+            let saved = await StorageIO.run(on: StorageIO.backups) { BackupManager.writeAuto() != nil }
+            backupInfo = saved ? "Копия сохранена в папке Yume." : "Не удалось записать копию. Проверьте файл и свободное место."
+            await readBackupStatus()
+        }
     }
 
     private func exportBackup() {
@@ -1909,7 +1926,6 @@ struct SettingsView: View {
             if let url = await StorageIO.run(on: StorageIO.backups, { BackupManager.shareURL() }) {
                 shareItem = ShareItem(url: url)
             } else {
-                expanded.insert(.backup)
                 backupInfo = "Не удалось подготовить файл."
             }
         }
@@ -1990,15 +2006,19 @@ struct SettingsView: View {
             if platform == "ranobe" { ranobeBlock } else { mangaBlock }
         case .player: playbackBlock
         case .downloads: downloadsBlock
-        case .data: dataBlock
-        case .backup: backupBlock
+        case .data: SettingsStorageView()
+        case .about: versionFooter
+        case .network, .activity, .profile: EmptyView()
+        case .backup:
+            backupWarning
+            backupBlock
         case .widgets: WidgetSettingsPanel()
-        case .profile: profileLookBlock
         case .privacy: PrivacyPanel()
         case .developer: devBlock
         case .account:
             accountBlock
             resetBlock
+            if let info { Text(info).font(.footnote).foregroundStyle(.secondary) }
         }
     }
 
@@ -2009,6 +2029,13 @@ struct SettingsView: View {
         case .reader:
             let mode = platform == "ranobe" ? novelMode : mangaMode
             return mode == "pages" ? "Страницы" : mode == "scroll" ? "Лента" : "Авто"
+        case .backup:
+            if restoreIssue || backupBlocked { return "Проверить" }
+            if restored || backupPending { return "Подготовлена" }
+            return backupDate.map { $0.formatted(.dateTime.day().month()) }
+        case .about: return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        case .privacy: return privacySettings.rules.enabled ? "Вкл." : "Выкл."
+        case .widgets: return privacySettings.rules.enabled ? "На паузе" : (widgetsEnabled ? "Вкл." : "Выкл.")
         case .downloads:
             let count = offline.entries.values.reduce(0) { $0 + $1.files.count }
             return count > 0 ? "Глав · \(count)" : nil
@@ -2026,15 +2053,7 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 ForEach(rows, id: \.self) { category in
                     if category != rows.first { Divider().padding(.leading, 56) }
-                    SettingsCategoryRow(category: category, value: settingValue(category),
-                                        expanded: expanded.contains(category)) {
-                        if expanded.contains(category) { expanded.remove(category) }
-                        else { expanded.insert(category) }
-                    }
-                    if expanded.contains(category) {
-                        VStack(spacing: 14) { categoryContent(category) }
-                            .padding(.bottom, 14)
-                    }
+                    SettingsCategoryRow(category: category, value: settingValue(category))
                 }
             }
             .modifier(SettingsSurface())
@@ -2078,16 +2097,14 @@ struct SettingsView: View {
                         }
                     }.environment(\.sectionTint, Theme.accent)
                 }
-                ForEach(matches.filter { category in !shortcuts.contains { $0.category == category } }, id: \.self) { category in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(category.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
-                        if category == .platform { platformSwitch }
-                        categoryContent(category)
-                    }
+                if matches.contains(.platform) { platformSwitch }
+                let other = matches.filter { category in !shortcuts.contains { $0.category == category } }
+                ForEach(SettingsGroup.allCases, id: \.self) { group in
+                    let rows = group.rows(in: other)
+                    if !rows.isEmpty { settingsGroup(group, rows: rows) }
                 }
             } else {
                 platformSwitch
-                backupWarning
                 ForEach(SettingsGroup.allCases, id: \.self) { group in
                     let rows = group.rows(in: matches)
                     if !rows.isEmpty { settingsGroup(group, rows: rows) }
@@ -2384,7 +2401,7 @@ struct SettingsView: View {
                     iconBadge("arrow.down.circle.fill")
                     rowText("Скачанное", nil)
                     Spacer(minLength: 8)
-                    Text(offline.allEntries.isEmpty ? "пусто" : "\(offline.allEntries.count) · \(fmtBytes(offline.totalBytes))")
+                    Text(offline.entries.isEmpty ? "пусто" : "\(offline.entries.count) · \(fmtBytes(offline.totalBytes))")
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                 }
@@ -2429,40 +2446,6 @@ struct SettingsView: View {
                     if !errors.isEmpty { DownloadManager.shared.notice = errors.joined(separator: "\n") }
                 }
             }
-        }
-    }
-
-    private var dataBlock: some View {
-        section("Данные", tint: SettingsTint.data, footer: info) {
-            HStack(spacing: 12) {
-                iconBadge("photo.stack.fill")
-                rowText("Кэш картинок", fmtBytes(imageCacheBytes) + " · обложки и страницы")
-                Spacer(minLength: 8)
-                Button("Очистить") {
-                    Haptics.tap()
-                    ImageLoader.clearAllCaches()
-                    imageCacheBytes = ImageLoader.cachesBytes
-                    info = "Кэш картинок очищен. Скачанные главы на месте."
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.accent)
-                .buttonStyle(.pressable)
-                .disabled(imageCacheBytes == 0)
-                .accessibilityLabel("Очистить кэш картинок")
-            }
-            .padding(.vertical, 9)
-            .onAppear { imageCacheBytes = ImageLoader.cachesBytes }
-            rowDivider
-            linkRow("network", "Сеть и запросы", "Очередь, ограничения, кэш") { NetworkStatusView() }
-        }
-    }
-
-    /// Шапка, аватарка и статистика — одним разделом
-    private var profileLookBlock: some View {
-        section("Профиль", tint: SettingsTint.profile) {
-            linkRow("paintbrush.fill", "Шапка и аватарка", "фото, GIF или видео — видны только тебе") { ProfileAppearanceView() }
-            rowDivider
-            linkRow("chart.bar.xaxis", "Моя активность", "серия дней, сколько прочитано и просмотрено") { StatsView() }
         }
     }
 
@@ -2534,7 +2517,21 @@ struct SettingsView: View {
             }
             .padding(.vertical, 9)
             rowDivider
-            actionRow("arrow.down.doc.fill", "Загрузить копию", "из папки приложения") {
+            if let backupBytes {
+                textRow("Размер файла — " + fmtBytes(backupBytes))
+                rowDivider
+            }
+            if restoreIssue || backupPending || restored {
+                textRow(restoreIssue ? "Проверь отложенное восстановление." : "Восстановление подготовлено. Автозапись приостановлена.")
+            } else if backupBlocked {
+                textRow("Автозапись приостановлена. Файл в папке приложения защищён от перезаписи.")
+            } else {
+                textRow("Автосохранение при переходе в фон")
+                rowDivider
+                actionRow("icloud.and.arrow.up", "Создать копию сейчас", "в папке приложения") { saveBackupNow() }
+            }
+            rowDivider
+            actionRow("arrow.down.doc.fill", "Восстановить из копии", "из папки приложения") {
                 confirmBackupRestore = true
             }
             rowDivider
@@ -2575,6 +2572,7 @@ struct SettingsView: View {
                 textRow(backupInfo)
             }
         }
+        .disabled(preparingBackup)
         .task { await readBackupStatus() }
     }
 
@@ -2622,30 +2620,23 @@ struct SettingsView: View {
         .padding(.top, 4)
     }
 
-    var body: some View {
-        NavigationStack {
+    @ViewBuilder
+    private func destination(_ category: SettingsCategory) -> some View {
+        switch category {
+        case .profile: ProfileAppearanceView()
+        case .activity: StatsView()
+        case .network: NetworkStatusView()
+        default:
             ScrollView {
-                VStack(spacing: 20) {
-                    categories
-                    versionFooter
+                VStack(alignment: .leading, spacing: 18) {
+                    categoryContent(category)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
             }
-            .scrollDismissesKeyboard(.interactively)
-            .yumeTabEdges()
             .background(SettingsBackdrop())
-            .navigationTitle("Настройки")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar(.visible, for: .navigationBar)
-            .navigationDestination(for: OfflineRoute.self) { route in
-                switch route {
-                case .library: OfflineLibraryView(store: offline)
-                case .downloads: DownloadCenterView()
-                case .title(let id): OfflineTitleView(store: offline, novelID: id)
-                }
-            }
+            .navigationTitle(category.rawValue)
+            .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Выйти", role: .destructive) { auth.signOut() }
                 Button("Отмена", role: .cancel) {}
@@ -2666,6 +2657,41 @@ struct SettingsView: View {
             } message: {
                 Text("Чтобы всё подхватилось, приложение закроется. Открой Yume снова.")
             }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 20) {
+                    categories
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .yumeTabEdges()
+            .background(SettingsBackdrop())
+            .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar(.visible, for: .navigationBar)
+            .navigationDestination(for: SettingsCategory.self) { category in destination(category) }
+            .task {
+                let snapshot = await StorageIO.run(on: StorageIO.backups) {
+                    (BackupManager.lastAuto, BackupManager.requiresReview, BackupManager.hasPendingRestore)
+                }
+                guard !Task.isCancelled else { return }
+                (backupDate, backupBlocked, backupPending) = snapshot
+            }
+            .navigationDestination(for: OfflineRoute.self) { route in
+                switch route {
+                case .library: OfflineLibraryView(store: offline)
+                case .downloads: DownloadCenterView()
+                case .title(let id): OfflineTitleView(store: offline, novelID: id)
+                }
+            }
+
         }
     }
 }

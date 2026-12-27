@@ -3,6 +3,10 @@ import Foundation
 @main struct SettingsLayoutTests {
     static func main() {
         let sections = SettingsGroup.allCases
+        let usage = SettingsUsage(downloads: 50, covers: 20, pages: 25, backup: 5)
+        precondition(usage.total == 100 && usage.cache == 45 && usage.fraction(0) == 0.5)
+        precondition(SettingsUsage(downloads: 0, covers: 0, pages: 0, backup: 0).fraction(0) == 0)
+        precondition(SettingsCategory.results("сеть", platform: "anime") == [.network])
         precondition(SettingsShortcut.results("Wi‑Fi", platform: "manga") == [.wifi])
         precondition(SettingsShortcut.results("вайфай", platform: "anime").isEmpty)
         precondition(SettingsShortcut.results("тап", platform: "ranobe").isEmpty)

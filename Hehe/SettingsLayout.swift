@@ -10,10 +10,10 @@ enum SettingsGroup: String, CaseIterable {
     var categories: [SettingsCategory] {
         switch self {
         case .interface: return [.platform, .feel, .reader, .player]
-        case .storage: return [.downloads, .data, .backup]
-        case .personal: return [.profile, .privacy, .widgets]
+        case .storage: return [.downloads, .data, .network, .backup]
+        case .personal: return [.profile, .activity, .privacy, .widgets]
         case .account: return [.account]
-        case .tools: return [.developer]
+        case .tools: return [.about, .developer]
         }
     }
 
@@ -36,6 +36,9 @@ extension SettingsCategory {
         case .privacy: return "lock.fill"
         case .widgets: return "square.grid.2x2.fill"
         case .account: return "gearshape.fill"
+        case .network: return "network"
+        case .activity: return "chart.bar.fill"
+        case .about: return "info.circle.fill"
         case .developer: return "hammer.fill"
         }
     }
@@ -75,5 +78,17 @@ enum SettingsShortcut: String, CaseIterable {
             if option == .prefetch { name += " предзагрузка" }
             return terms.allSatisfy { name.localizedStandardContains(String($0)) }
         }
+    }
+}
+
+struct SettingsUsage: Sendable {
+    let bytes: [Int]
+    init(downloads: Int, covers: Int, pages: Int, backup: Int) {
+        bytes = [downloads, covers, pages, backup].map { max(0, $0) }
+    }
+    var cache: Int { bytes[1] + bytes[2] }
+    var total: Int { bytes.reduce(0, +) }
+    func fraction(_ index: Int) -> Double {
+        total > 0 && bytes.indices.contains(index) ? Double(bytes[index]) / Double(total) : 0
     }
 }
