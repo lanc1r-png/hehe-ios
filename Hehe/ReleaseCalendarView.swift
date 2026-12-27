@@ -24,6 +24,7 @@ struct ReleaseCalendarPanel: View {
     @ObservedObject private var novelFav = FavoritesStore.novels
     @State private var date = Date()
     @State private var showAll = false
+    @State private var expanded = false
     @State private var filter: CalendarSourceFilter = .all
     @AppStorage("set.calendar.favoritesOnly") private var favoritesOnly = false
 
@@ -46,12 +47,12 @@ struct ReleaseCalendarPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "Календарь релизов") { showAll = true }
+            SectionHeader(title: "Календарь релизов", action: { showAll = true }, actionTitle: "Все")
             VStack(alignment: .leading, spacing: 12) {
                 CalendarDayStrip(start: Date(), selected: $date, events: store.events.filter {
                     filter.includes($0) && (!favoritesOnly || favoriteKeys.contains($0.titleKey))
                 })
-                CalendarFilters(filter: $filter, favoritesOnly: $favoritesOnly)
+                if expanded { CalendarFilters(filter: $filter, favoritesOnly: $favoritesOnly) }
                 if selectedEvents.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(store.loading ? "Проверяем расписание…" : "Нет подтверждённых релизов на этот день")
@@ -61,9 +62,9 @@ struct ReleaseCalendarPanel: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    ForEach(Array(selectedEvents.prefix(3))) { event in
+                    ForEach(Array(selectedEvents.prefix(expanded ? 3 : 1))) { event in
                         CalendarEventRow(event: event, site: site, store: store)
-                        if event.id != selectedEvents.prefix(3).last?.id { Divider() }
+                        if event.id != selectedEvents.prefix(expanded ? 3 : 1).last?.id { Divider() }
                     }
                 }
                 if store.loading { ProgressView().frame(maxWidth: .infinity) }
@@ -71,15 +72,14 @@ struct ReleaseCalendarPanel: View {
                     Label("Часть источников недоступна · показан кэш", systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Button {
-                    showAll = true
-                } label: {
-                    HStack { Spacer(); Text("Весь календарь").font(.subheadline.weight(.medium)); Image(systemName: "chevron.right"); Spacer() }
-                        .frame(minHeight: 44)
-                }.buttonStyle(.plain).foregroundStyle(Theme.accent)
+                Button { expanded.toggle() } label: {
+                    Label(expanded ? "Свернуть" : "Фильтры и события · \(selectedEvents.count)",
+                          systemImage: expanded ? "chevron.up" : "chevron.down")
+                        .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.plain)
             }
-            .padding(14)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+            .padding(.horizontal, YumeDesign.gutter)
+            .yumePanel()
             .padding(.horizontal, 14)
         }
         .task(id: candidates.map(\.id)) { store.requestRefresh(candidates) }

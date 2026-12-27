@@ -108,3 +108,5 @@ swiftc Hehe/ReadingPosition.swift Hehe/ReadPosStore.swift Hehe/SessionContextPol
 
 swiftc Hehe/DesignPolicy.swift Tests/DesignPolicyTests.swift -o "$temp/design-policy"
 "$temp/design-policy"
+swiftc Hehe/HomeFeedPolicy.swift Tests/HomeFeedTests.swift -o "$temp/home-tests"
+"$temp/home-tests"
