@@ -389,3 +389,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - Current branch architecture/08-release, draft PR targeting architecture/07-player (#80, 64bd87d, run 52110690716 passed). Stable 5f2c167 untouched. App.swift, ReadPosStore, BackupManager, SessionContextPolicy fix continuous checkpoints, manual export and session-specific chapter receipts.
 - Tests/ReleaseContinuityTests.swift via Tests/run-reader-tests.sh. scripts/verify-ipa.py, scripts/release-size.py and Python fixtures check device targets and report baseline deltas. Local baseline pair remeasured, Python suites, icon and shell checks run. Check Actions on this commit. Signed device validation remains in ARCHITECTURE_2_QA.md. No merge or promotion until review.
 - Mac with XcodeGen, from repository root: `git fetch origin && git switch architecture/08-release && git pull --ff-only && xcodegen generate && xcodebuild -project Hehe.xcodeproj -scheme Hehe -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`
+
+## 2026-12-27 · Design 2.0 / 00
+- design2/00-audit → architecture/08-release e9cf347 (#81, cancelled build retried). DESIGN_2.md records source audit, user feedback, device scenarios and stage boundaries. No app changes. Next 01 and 02 authorized together. Native tabs and reader quality are mandatory.
