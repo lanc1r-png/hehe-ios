@@ -58,63 +58,6 @@ enum Settings {
     }
 }
 
-struct TitleHero: View {
-    let cover: URL?
-    let title: String
-    let subtitle: String?
-    let pills: [(String, String)]
-    var alternateCovers: [URL] = []
-    @State private var showCover = false
-
-    private func openCover() {
-        guard cover != nil || !alternateCovers.isEmpty else { return }
-        Haptics.tap()
-        showCover = true
-    }
-
-    var body: some View {
-        VStack(spacing: 14) {
-            RemoteImage(url: cover, maxPixel: 700)
-                .frame(width: 156, height: 234)
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.7))
-                .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
-                .onTapGesture(count: 2) { openCover() }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Обложка: \(title)")
-                .accessibilityHint("Открыть в полном размере")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { openCover() }
-                .accessibilityHidden(cover == nil && alternateCovers.isEmpty)
-            VStack(spacing: 5) {
-                Text(title)
-                    .font(.title2.weight(.bold))
-                    .accessibilityAddTraits(.isHeader)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
-            }
-            .padding(.horizontal, 8)
-            if !pills.isEmpty {
-                FlowLayout(spacing: 6) {
-                    ForEach(Array(pills.enumerated()), id: \.offset) { _, p in
-                        TitleMetadataLabel(icon: p.0, text: p.1, tint: p.0 == "star.fill" ? .yellow : nil)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .center)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 4)
-        .fullScreenCover(isPresented: $showCover) {
-            TitleCoverViewer(title: title, urls: alternateCovers + [cover].compactMap { $0 },
-                             referer: LibSite.current.referer)
-        }
-    }
-}
-
 struct GenreStrip: View {
     let genres: [NamedItem]
     var tags: [NamedItem] = []
@@ -183,12 +126,19 @@ struct SummaryCard: View {
 /// Раскладка «теги в несколько строк».
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
+    var wrapLongItems = false
+
+    private func measure(_ child: LayoutSubview, width: CGFloat) -> CGSize {
+        let natural = child.sizeThatFits(.unspecified)
+        guard wrapLongItems, width.isFinite, width > 0, natural.width > width else { return natural }
+        return child.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxW = proposal.width ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, width: CGFloat = 0
         for s in subviews {
-            let sz = s.sizeThatFits(.unspecified)
+            let sz = measure(s, width: maxW)
             if x + sz.width > maxW && x > 0 { y += rowH + spacing; x = 0; rowH = 0 }
             x += sz.width + spacing
             rowH = max(rowH, sz.height)
@@ -200,7 +150,7 @@ struct FlowLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
         for s in subviews {
-            let sz = s.sizeThatFits(.unspecified)
+            let sz = measure(s, width: bounds.width)
             if x + sz.width > bounds.maxX && x > bounds.minX { y += rowH + spacing; x = bounds.minX; rowH = 0 }
             s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
             x += sz.width + spacing
@@ -3134,16 +3084,30 @@ struct DetailView: View {
         self.autoContinue = autoContinue
     }
 
-    /// Открывает серию, на которой остановились (или следующую, если она досмотрена).
+    @ObservedObject private var history = HistoryStore.shared
+
+    private var lastEpisodeIndex: Int? {
+        guard let last = history.items.first(where: { $0.anime.id == vm.anime.id }) else { return nil }
+        return vm.episodes.firstIndex { $0.id == last.episodeID }
+    }
+
+    private var episodePosition: LibraryPosition? {
+        guard let index = lastEpisodeIndex else { return nil }
+        let episode = vm.episodes[index]
+        let saved = progress.get(episode.id)
+        return .watching(title: episode.title, position: saved?.position, duration: saved?.duration)
+    }
+
+    private var nextEpisode: EpisodeShort? {
+        let last = lastEpisodeIndex
+        let finished = last.map { progress.get(vm.episodes[$0].id)?.finished == true } ?? false
+        guard let index = TitleResumePolicy.target(previous: last, finished: finished, count: vm.episodes.count)
+        else { return nil }
+        return vm.episodes[index]
+    }
+
     private func openContinue() {
-        guard !vm.episodes.isEmpty else { return }
-        var idx = 0
-        if let h = HistoryStore.shared.items.first(where: { $0.anime.id == vm.anime.id }),
-           let i = vm.episodes.firstIndex(where: { $0.id == h.episodeID }) {
-            idx = i
-            if progress.get(h.episodeID)?.finished == true, i + 1 < vm.episodes.count { idx = i + 1 }
-        }
-        selected = vm.episodes[idx]
+        if let nextEpisode { selected = nextEpisode }
     }
 
     private var animePills: [(String, String)] {
@@ -3165,32 +3129,18 @@ struct DetailView: View {
     }
 
     private var continueTitle: String {
-        if let h = HistoryStore.shared.items.first(where: { $0.anime.id == vm.anime.id }),
-           let i = vm.episodes.firstIndex(where: { $0.id == h.episodeID }) {
-            let next = progress.get(h.episodeID)?.finished == true && i + 1 < vm.episodes.count ? i + 1 : i
-            return "Продолжить: серия \(vm.episodes[next].number ?? "")"
-        }
-        return "Смотреть"
-    }
-
-    private var backdrop: some View {
-        ZStack {
-            Theme.base
-            BlurredCover(url: vm.anime.imageURL, radius: 16)
-                .opacity(0.55)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.4)
-            LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
+        guard lastEpisodeIndex != nil, let nextEpisode else { return "Смотреть" }
+        if let number = nextEpisode.number, !number.isEmpty { return "Смотреть · серия \(number)" }
+        return "Продолжить просмотр"
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
-                          subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
-                          pills: animePills,
-                          alternateCovers: vm.anime.fullSizeCoverURLs)
+                TitleHero(anime: vm.anime, pills: animePills, position: episodePosition,
+                          favorite: favorites.contains(vm.anime),
+                          toggleFavorite: { favorites.toggle(vm.anime) },
+                          editStatus: { showBookmark = true }, comments: { showComments = true })
 
                 if !vm.episodes.isEmpty {
                     PrimaryActionButton(icon: "play.fill", title: continueTitle) { openContinue() }
@@ -3263,7 +3213,7 @@ struct DetailView: View {
             }
             .padding(16)
         }
-        .background(backdrop)
+        .background(Theme.base.ignoresSafeArea())
         .navigationTitle(vm.anime.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -7445,14 +7395,11 @@ struct NovelDetailView: View {
         self.autoContinue = autoContinue
     }
 
-    private var backdrop: some View {
-        ZStack {
-            Theme.base
-            BlurredCover(url: vm.anime.imageURL, radius: 16).opacity(0.55)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.4)
-            LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
+    private var chapterPosition: LibraryPosition? {
+        guard let last = read.lastChapter(vm.anime.readKey),
+              vm.chapters.indices.contains(resumeIndex), vm.chapters[resumeIndex].id == last else { return nil }
+        return .reading(ReadPosStore.shared.get(vm.anime.readKey), chapter: last,
+                        title: vm.chapters[resumeIndex].title)
     }
 
     private var resumePctText: String {
@@ -7638,16 +7585,16 @@ struct NovelDetailView: View {
         ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
-                          subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
-                          pills: novelPills,
-                          alternateCovers: vm.anime.fullSizeCoverURLs)
+                TitleHero(anime: vm.anime, pills: novelPills, position: chapterPosition,
+                          favorite: favorites.contains(vm.anime),
+                          toggleFavorite: { favorites.toggle(vm.anime) },
+                          editStatus: { showBookmark = true }, comments: { showComments = true })
 
                 if !vm.chapters.isEmpty {
                     PrimaryActionButton(icon: "book.fill",
-                                        title: read.lastChapter(vm.anime.readKey) == nil
+                                        title: chapterPosition == nil
                                             ? "Начать читать"
-                                            : "Продолжить: Глава \(vm.chapters[resumeIndex].number)" + resumePctText) {
+                                            : "Читать · глава \(vm.chapters[resumeIndex].number)") {
                         reader = ReaderStart(id: resumeIndex)
                     }
                 }
@@ -7735,7 +7682,7 @@ struct NovelDetailView: View {
             .padding(16)
         }
         }
-        .background(backdrop)
+        .background(Theme.base.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
             if dl.total > 0 { DownloadBannerView(dl: dl, progress: dl.progress) }
         }
