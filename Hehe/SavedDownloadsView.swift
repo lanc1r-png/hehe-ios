@@ -42,8 +42,16 @@ struct SavedDownloadsView: View {
 
     var body: some View {
         List {
+            if scope != .ranobe, let issue = manga.storageIssue {
+                Label(issue, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            if scope != .manga, let issue = ranobe.storageIssue {
+                Label(issue, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
             if rows.isEmpty {
-                Text("Пока ничего не скачано. Откройте тайтл и нажмите «Скачать» над списком глав.")
+                Text((scope != .ranobe && manga.writeBlocked) || (scope != .manga && ranobe.writeBlocked)
+                     ? "Часть индекса недоступна. Не удаляйте приложение или файлы для исправления."
+                     : "Пока ничего не скачано. Откройте тайтл и нажмите «Скачать» над списком глав.")
                     .foregroundStyle(.secondary)
             } else {
                 Section {
