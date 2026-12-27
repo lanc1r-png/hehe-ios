@@ -412,3 +412,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Design 05
 - design2/05-library on #87. FavoritesView, App, CatalogView, LibraryPosition and LibraryChapters. Separate status, saved position and release notices. Load one chapter list on demand with session checks. Added LibraryPositionTests to the runner. Local Python and shell checks, Swift/Release via Actions, device scenarios in DESIGN_2.md pending. Next 06.
+
+## 2026-12-27 · Design 06
+- design2/06-title on #88. TitleHero.swift, App.swift, TitleResumePolicy and TitleResumeTests. Adaptive cover header with native quick actions, library state and last position. One target calculation for episode label and player. Removed full-screen blurred covers on both detail screens. Local Python and shell checks, Swift/Release via Actions, visual and device validation pending per DESIGN_2.md. Stop before 07.
