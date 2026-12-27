@@ -158,6 +158,10 @@ actor SmartNetworkEngine {
     func clearMetadataCache() {
         cache.removeAll()
         cacheGeneration &+= 1
+        // Reads already in flight still resolve their original waiters. New
+        // callers must not join reads from before an auth change or write.
+        // Old jobs remain scheduled under the same host gates until completion.
+        keys.removeAll()
     }
 
     private func pruneCache(now: Date) {
@@ -198,7 +202,7 @@ actor SmartNetworkEngine {
         // Existing image sessions explicitly allow cached bytes even when offline.
         // Never extend this exception to API sessions or a reload policy.
         let configuration = session.configuration
-        if SmartNetworkPolicy.safeRead(request),
+        if !refresh, SmartNetworkPolicy.safeRead(request),
            (request.cachePolicy == .returnCacheDataElseLoad ||
             (request.cachePolicy == .useProtocolCachePolicy && configuration.requestCachePolicy == .returnCacheDataElseLoad)),
            let cached = configuration.urlCache?.cachedResponse(for: request),
@@ -210,7 +214,8 @@ actor SmartNetworkEngine {
         let maxRetries = SmartNetworkPolicy.safeRead(request) ? max(0, min(1, retries)) : 0
         // Never join writes, different accounts, headers, sessions or Wi-Fi-only requests.
         // Cookie-bearing requests are deliberately not coalesced (session state can change).
-        let hasCookies = request.url.flatMap { session.configuration.httpCookieStorage?.cookies(for: $0) }?.isEmpty == false
+        let hasCookies = request.value(forHTTPHeaderField: "Cookie") != nil ||
+            request.url.flatMap { session.configuration.httpCookieStorage?.cookies(for: $0) }?.isEmpty == false
         let key: Key? = coalesce && SmartNetworkPolicy.safeRead(request) && !hasCookies
             ? Key(session: ObjectIdentifier(session), request: request, headers: (request.allHTTPHeaderFields ?? [:]).sorted { $0.key < $1.key }.flatMap { [$0.key, $0.value] },
                   cellular: request.allowsCellularAccess, cachePolicy: request.cachePolicy.rawValue, timeout: request.timeoutInterval, retries: maxRetries, metadata: cacheMetadata) : nil
@@ -232,11 +237,16 @@ actor SmartNetworkEngine {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Response, Error>) in
                 guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
                 let waiter = Waiter(background: background, continuation: continuation)
-                if let key, let id = keys[key], var job = jobs[id] {
+                if !refresh, let key, let id = keys[key], var job = jobs[id],
+                   job.cacheGeneration == cacheGeneration {
                     joined += 1
                     job.waiters[waiterID] = waiter
                     jobs[id] = job
                 } else {
+                    // Explicit refresh starts a new read rather than joining a
+                    // possibly stale one. Later ordinary callers may join it.
+                    // Replacing only this key leaves other metadata cached.
+                    if refresh, let key { cache.removeValue(forKey: key) }
                     sequence &+= 1
                     let id = UUID()
                     jobs[id] = Job(id: id, host: host, sequence: sequence, key: key, request: request,
@@ -345,7 +355,11 @@ actor SmartNetworkEngine {
                 job.attempts += 1
                 jobs[id] = job
             } else {
+                // A superseded or invalidated read may finish last. It can
+                // answer its own callers but must neither overwrite nor erase
+                // the fresh snapshot registered by the authoritative job.
                 if let key = job.key, key.metadata, job.cacheGeneration == cacheGeneration,
+                   keys[key] == job.id,
                    let ttl = SmartNetworkPolicy.metadataTTL(job.request),
                    case .success(let response) = result, let http = response.1 as? HTTPURLResponse,
                    let freshness = SmartNetworkPolicy.freshness(http, limit: ttl, now: Date()),
@@ -354,7 +368,8 @@ actor SmartNetworkEngine {
                     cache[key] = Cached(response: response, expires: now.addingTimeInterval(freshness),
                                         session: job.session, accessed: now)
                     pruneCache(now: now)
-                } else if let key = job.key, key.metadata, job.cacheGeneration == cacheGeneration { cache.removeValue(forKey: key) }
+                } else if let key = job.key, key.metadata, job.cacheGeneration == cacheGeneration,
+                          keys[key] == job.id { cache.removeValue(forKey: key) }
                 remove(job)
                 for waiter in job.waiters.values { waiter.continuation.resume(with: result) }
             }
