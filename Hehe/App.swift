@@ -1845,6 +1845,8 @@ enum SettingsTint {
 }
 
 struct SettingsView: View {
+    @Environment(\.dynamicTypeSize) private var settingsType
+    @Environment(\.accessibilityReduceMotion) private var reduceSettingsMotion
     @State private var settingQuery = ""
     @State private var backupBytes: Int?
     @State private var backupPending = false
@@ -1874,15 +1876,11 @@ struct SettingsView: View {
     @State private var confirmOffline = false
     @ObservedObject private var auth = AuthStore.shared
     @ObservedObject private var heroLook = ProfileLook.shared
-    @State private var custom: Color = Theme.accent
     @State private var info: String?
     @State private var shareItem: ShareItem?
-    @State private var showImporter = false
-    @State private var showExporter = false
     @State private var restored = false
     @State private var showRestartAlert = false
     @State private var confirmBackupRestore = false
-    @State private var showFolderImporter = false
     @State private var backupInfo = ""
     @State private var confirmSignOut = false
     @State private var confirmHistory = false
@@ -2010,14 +2008,18 @@ struct SettingsView: View {
         case .about: versionFooter
         case .network, .activity, .profile: EmptyView()
         case .backup:
-            backupWarning
+            backupWarning.disabled(preparingBackup)
             backupBlock
         case .widgets: WidgetSettingsPanel()
         case .privacy: PrivacyPanel()
         case .developer: devBlock
         case .account:
-            accountBlock
+            Button { AppRouter.shared.tab = 3 } label: {
+                Label("Открыть профиль", systemImage: "person.crop.circle")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }.buttonStyle(.bordered)
             resetBlock
+            accountBlock
             if let info { Text(info).font(.footnote).foregroundStyle(.secondary) }
         }
     }
@@ -2030,7 +2032,7 @@ struct SettingsView: View {
             let mode = platform == "ranobe" ? novelMode : mangaMode
             return mode == "pages" ? "Страницы" : mode == "scroll" ? "Лента" : "Авто"
         case .backup:
-            if restoreIssue || backupBlocked { return "Проверить" }
+            if restoreIssue || backupBlocked && !restored && !backupPending { return "Проверить" }
             if restored || backupPending { return "Подготовлена" }
             return backupDate.map { $0.formatted(.dateTime.day().month()) }
         case .about: return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -2038,7 +2040,7 @@ struct SettingsView: View {
         case .widgets: return privacySettings.rules.enabled ? "На паузе" : (widgetsEnabled ? "Вкл." : "Выкл.")
         case .downloads:
             let count = offline.entries.values.reduce(0) { $0 + $1.files.count }
-            return count > 0 ? "Глав · \(count)" : nil
+            return count > 0 ? SettingsUsage.chapters(count) : nil
         default: return nil
         }
     }
@@ -2085,7 +2087,7 @@ struct SettingsView: View {
         let shortcuts = SettingsShortcut.results(settingQuery, platform: platform)
         let searching = !settingQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 16) {
-            if !searching { hero }
+            if !searching { hero.transition(.opacity) }
             SettingsSearchField(query: $settingQuery)
             if searching {
                 if matches.isEmpty && shortcuts.isEmpty { Text("На этой платформе ничего не найдено").foregroundStyle(.secondary) }
@@ -2111,6 +2113,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .animation(reduceSettingsMotion ? nil : .easeInOut(duration: 0.16), value: searching)
     }
 
     /// Версия — внизу экрана, здесь только сайт
@@ -2119,34 +2122,41 @@ struct SettingsView: View {
         return auth.user == nil ? pl + " · вход не выполнен" : pl
     }
 
-    private var hero: some View {
-        Button { AppRouter.shared.tab = 3 } label: {
-            HStack(spacing: 14) {
-                Group {
-                    if heroLook.useAvatar, let a = heroLook.avatar {
-                        ProfileMediaView(media: a, maxPixel: 300)
-                    } else if let av = auth.user?.avatar {
-                        AnimatedRemoteImage(url: av, maxPixel: 300)
-                    } else {
-                        Image(systemName: "person.fill").font(.title2)
-                            .foregroundStyle(Theme.onAccent)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Theme.accent)
-                    }
-                }
-                .frame(width: 50, height: 50).clipShape(Circle()).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(auth.user?.username ?? "Войти в Yume").font(.headline).foregroundStyle(.primary)
-                    Label(heroSubtitle, systemImage: auth.user == nil ? "person" : "checkmark.circle.fill")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary).accessibilityHidden(true)
-            }
-            .padding(14).contentShape(Rectangle()).modifier(SettingsSurface())
+    @ViewBuilder private var hero: some View {
+        if auth.user == nil {
+            Button { AppRouter.shared.tab = 3 } label: { accountHeader }
+                .buttonStyle(.plain).accessibilityHint("Открыть профиль для входа")
+        } else {
+            NavigationLink(value: SettingsCategory.account) { accountHeader }
+                .buttonStyle(.plain).accessibilityHint("Управление аккаунтом")
         }
-        .buttonStyle(.plain).accessibilityHint("Открыть профиль")
+    }
+
+    private var accountHeader: some View {
+        HStack(spacing: 14) {
+            Group {
+                if heroLook.useAvatar, let a = heroLook.avatar {
+                    ProfileMediaView(media: a, maxPixel: 300)
+                } else if let av = auth.user?.avatar {
+                    AnimatedRemoteImage(url: av, maxPixel: 300)
+                } else {
+                    Image(systemName: "person.fill").font(.title2)
+                        .foregroundStyle(Theme.onAccent)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.accent)
+                }
+            }
+            .frame(width: 50, height: 50).clipShape(Circle()).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(auth.user?.username ?? "Войти в Yume").font(.headline).foregroundStyle(.primary)
+                Label(heroSubtitle, systemImage: auth.user == nil ? "person" : "checkmark.circle.fill")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary).accessibilityHidden(true)
+        }
+        .padding(14).contentShape(Rectangle()).modifier(SettingsSurface())
     }
 
     private func iconBadge(_ name: String) -> some View { SettingsIcon(name: name) }
@@ -2185,13 +2195,15 @@ struct SettingsView: View {
     }
 
     private func toggleRow(_ icon: String, _ title: String, _ subtitle: String? = nil, _ on: Binding<Bool>) -> some View {
-        HStack(spacing: 12) {
-            iconBadge(icon)
-            rowText(title, subtitle)
-            Spacer(minLength: 8)
-            Toggle(title, isOn: on).labelsHidden().tint(Theme.accent)
+        Toggle(isOn: on) {
+            HStack(spacing: 12) {
+                iconBadge(icon).accessibilityHidden(true)
+                rowText(title, subtitle)
+            }
         }
-        .padding(.vertical, subtitle == nil ? 9 : 8)
+        .tint(Theme.accent)
+        .padding(.vertical, 9)
+        .frame(minHeight: 52)
     }
 
     private func actionRow(_ icon: String, _ title: String, _ subtitle: String? = nil, tint: Color = .primary,
@@ -2236,10 +2248,14 @@ struct SettingsView: View {
     private func segRow(_ title: String, _ sel: Binding<String>, _ options: [(String, String)]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
-            Picker(title, selection: sel) {
+            let picker = Picker(title, selection: sel) {
                 ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
             }
-            .pickerStyle(.segmented)
+            if settingsType.isAccessibilitySize || options.contains(where: { $0.1.count > 16 }) {
+                picker.pickerStyle(.menu).frame(minHeight: 44)
+            } else {
+                picker.pickerStyle(.segmented)
+            }
         }
         .padding(.vertical, 12)
     }
@@ -2270,20 +2286,30 @@ struct SettingsView: View {
     }
 
     private var platformSwitch: some View {
-        Picker("Платформа", selection: Binding(get: { platform }, set: { choosePlatform($0) })) {
-            ForEach(platforms, id: \.0) { item in
-                Image(systemName: platformIcon(item.0))
-                    .accessibilityLabel(item.1).tag(item.0)
+        let selection = Binding(get: { platform }, set: { choosePlatform($0) })
+        return Group {
+            if settingsType.isAccessibilitySize {
+                Picker("Платформа", selection: selection) {
+                    ForEach(platforms, id: \.0) { item in
+                        Label(item.1, systemImage: platformIcon(item.0)).tag(item.0)
+                    }
+                }.pickerStyle(.menu).frame(minHeight: 44)
+            } else {
+                Picker("Платформа", selection: selection) {
+                    ForEach(platforms, id: \.0) { item in
+                        Image(systemName: platformIcon(item.0)).accessibilityLabel(item.1).tag(item.0)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityValue(platforms.first { $0.0 == platform }?.1 ?? platform)
             }
-        }
-        .pickerStyle(.segmented)
-        .tint(Theme.accent)
-        .accessibilityValue(platforms.first { $0.0 == platform }?.1 ?? platform)
+        }.tint(Theme.accent)
     }
 
     private var appearanceBlock: some View {
         section("Внешний вид") {
-            HStack(spacing: 10) {
+            let layout = settingsType.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 10))
+            layout {
                 ForEach([("system", "Системная"), ("dark", "Тёмная"), ("light", "Светлая")], id: \.0) { t in
                     let on = appTheme == t.0
                     Button { Haptics.select(); appTheme = t.0 } label: {
@@ -2292,12 +2318,13 @@ struct SettingsView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .stroke(Theme.accent, lineWidth: on ? 2.5 : 0))
                             Text(t.1).font(.footnote.weight(on ? .semibold : .regular))
-                                .foregroundStyle(on ? Theme.accent : Color.primary)
+                                .foregroundStyle(.primary)
                         }
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             .padding(.vertical, 14)
@@ -2313,30 +2340,35 @@ struct SettingsView: View {
             Text("Цвет сохраняется отдельно для каждой платформы.")
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 0) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
                 ForEach(presets, id: \.1) { p in
                     let on = accentHex.uppercased() == p.1
-                    Circle()
-                        .fill(Color(hex: p.1))
-                        .frame(width: 30, height: 30)
-                        .overlay { if on { Image(systemName: "checkmark").font(.caption2.bold()).foregroundStyle(.white) } }
-                        .padding(3)
-                        .overlay(Circle().stroke(Color(hex: p.1), lineWidth: on ? 2 : 0))
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            Haptics.select()
-                            PlatformSwitcher.applyAccent(p.1, platform: platform)
-                        }
-                }
-                ColorPicker("Свой цвет", selection: $custom, supportsOpacity: false)
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity)
-                    .onChange(of: custom) { c in
-                        PlatformSwitcher.applyAccent(c.hexString, platform: platform)
+                    Button {
+                        Haptics.select()
+                        PlatformSwitcher.applyAccent(p.1, platform: platform)
+                    } label: {
+                        Circle().fill(Color(hex: p.1))
+                            .frame(width: 30, height: 30)
+                            .overlay {
+                                if on { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(Theme.onAccent) }
+                            }
+                            .padding(3)
+                            .overlay(Circle().stroke(Color.primary, lineWidth: on ? 1.5 : 0))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(p.0)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+                ColorPicker("Свой цвет", selection: Binding(
+                    get: { Color(hex: accentHex) },
+                    set: { PlatformSwitcher.applyAccent($0.hexString, platform: platform) }
+                ), supportsOpacity: false)
+                .labelsHidden().frame(minWidth: 44, minHeight: 44)
+                .accessibilityLabel("Свой цвет платформы")
             }
-            .padding(.vertical, 14)
+            .padding(.vertical, 8)
         }
     }
 
@@ -2482,7 +2514,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var backupWarning: some View {
         let days = backupSent == 0 ? nil : Int((Date().timeIntervalSince1970 - backupSent) / 86400)
-        if hasDataToLose, days == nil || days! >= 7 {
+        if hasDataToLose, (days ?? 7) >= 7 {
             Button {
                 exportBackup()
             } label: {
@@ -2491,7 +2523,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(days.map { "Копия не отправлялась \($0) дн." } ?? "Копия ещё не отправлялась")
                             .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                        Text("Отправь файл в Telegram или Файлы: при переустановке данные не пропадут.".noHyphens)
+                        Text("Сохрани копию вне папки Yume перед переустановкой.")
                             .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                     }
                     Spacer(minLength: 0)
@@ -2533,7 +2565,7 @@ struct SettingsView: View {
             rowDivider
             actionRow("arrow.down.doc.fill", "Восстановить из копии", "из папки приложения") {
                 confirmBackupRestore = true
-            }
+            }.disabled(backupPending || restored)
             rowDivider
             actionRow("square.and.arrow.up.fill", "Отправить копию", "в Telegram, Файлы и т. п.") {
                 exportBackup()
@@ -2561,10 +2593,15 @@ struct SettingsView: View {
                 rowDivider
                 textRow("Не удалось применить отложенную копию. Исходные данные и файл копии сохранены.")
                 actionRow("xmark.circle", "Отменить отложенное восстановление", "не удалять исходный файл") {
-                    BackupManager.cancelPendingRestore()
-                    restoreIssue = false
-                    backupInfo = "Восстановление отменено. Файл сохранён."
-                    restored = false
+                    guard !preparingBackup else { return }
+                    preparingBackup = true
+                    Task {
+                        defer { preparingBackup = false }
+                        await StorageIO.run(on: StorageIO.backups) { BackupManager.cancelPendingRestore() }
+                        restored = false
+                        await readBackupStatus()
+                        backupInfo = "Восстановление отменено. Файл сохранён."
+                    }
                 }
             }
             if !backupInfo.isEmpty {
