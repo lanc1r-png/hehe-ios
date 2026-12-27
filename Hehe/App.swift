@@ -2013,29 +2013,64 @@ struct SettingsView: View {
         }
     }
 
+    private func settingValue(_ category: SettingsCategory) -> String? {
+        switch category {
+        case .platform:
+            return appTheme == "dark" ? "Тёмная" : appTheme == "light" ? "Светлая" : "Системная"
+        case .reader:
+            let mode = platform == "ranobe" ? novelMode : mangaMode
+            return mode == "pages" ? "Страницы" : mode == "scroll" ? "Лента" : "Авто"
+        case .downloads:
+            let count = offline.entries.values.reduce(0) { $0 + $1.files.count }
+            return count > 0 ? "Глав · \(count)" : nil
+        default: return nil
+        }
+    }
+
+    private func settingsGroup(_ group: SettingsGroup, rows: [SettingsCategory]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(group.rawValue)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(rows, id: \.self) { category in
+                    if category != rows.first { Divider().padding(.leading, 56) }
+                    SettingsCategoryRow(category: category, value: settingValue(category),
+                                        expanded: expanded.contains(category)) {
+                        if expanded.contains(category) { expanded.remove(category) }
+                        else { expanded.insert(category) }
+                    }
+                    if expanded.contains(category) {
+                        VStack(spacing: 14) { categoryContent(category) }
+                            .padding(.bottom, 14)
+                    }
+                }
+            }
+            .modifier(SettingsSurface())
+        }
+    }
+
     private var categories: some View {
         let matches = SettingsCategory.results(settingQuery, platform: platform)
         let searching = !settingQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 20) {
             SearchBar(text: $settingQuery, placeholder: "Поиск по настройкам") {}
-            if !searching {
+            if searching {
+                if matches.isEmpty { Text("На этой платформе ничего не найдено").foregroundStyle(.secondary) }
+                ForEach(matches, id: \.self) { category in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(category.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+                        categoryContent(category)
+                    }
+                }
+            } else {
                 backupWarning
                 hero
-            }
-            if matches.isEmpty { Text("На этой платформе ничего не найдено").foregroundStyle(.secondary) }
-            ForEach(matches, id: \.self) { category in
-                if searching {
-                    Text(category.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
-                    categoryContent(category)
-                } else {
-                    DisclosureGroup(isExpanded: Binding(get: { expanded.contains(category) }, set: { value in
-                        if value { expanded.insert(category) } else { expanded.remove(category) }
-                    })) {
-                        if expanded.contains(category) { categoryContent(category) }
-                    } label: {
-                        Text(category.rawValue).font(.headline).frame(minHeight: 44)
-                    }
-                    Divider()
+                ForEach(SettingsGroup.allCases, id: \.self) { group in
+                    let rows = group.rows(in: matches)
+                    if !rows.isEmpty { settingsGroup(group, rows: rows) }
                 }
             }
         }
@@ -2072,17 +2107,16 @@ struct SettingsView: View {
                 }
                 Spacer(minLength: 0)
             }
-            if !offline.allEntries.isEmpty {
+            if !offline.entries.isEmpty {
             HStack(spacing: 8) {
-                heroStat("arrow.down.circle.fill", "\(offline.allEntries.count)", "скачано")
+                heroStat("arrow.down.circle.fill", "\(offline.entries.count)", "скачано")
                 heroStat("internaldrive.fill", offline.totalBytes == 0 ? "0 МБ" : fmtBytes(offline.totalBytes), "занято")
             }
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
+        .modifier(SettingsSurface())
     }
 
     private func heroStat(_ icon: String, _ value: String, _ title: String) -> some View {
@@ -2106,8 +2140,7 @@ struct SettingsView: View {
         VStack(spacing: 0) { content() }
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
+            .modifier(SettingsSurface())
     }
 
     private func section<C: View>(_ title: String, tint: Color = SettingsTint.dev, footer: String? = nil,
@@ -2622,12 +2655,12 @@ struct SettingsView: View {
                     categories
                     versionFooter
                 }
-                .padding(.horizontal, YumeDesign.gutter)
+                .padding(.horizontal, 16)
                 .padding(.top, YumeDesign.tabTopGap)
                 .padding(.bottom, 38)
             }
             .yumeTabEdges()
-            .background(AppBackground())
+            .background(SettingsBackdrop())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: OfflineRoute.self) { route in
                 switch route {

@@ -435,3 +435,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-27 · Design 11
 - design2/11-stabilization on #94 (d6f73cc, successful CI 52152663052), separate draft PR. App, BackupManager/DataSafetyPolicy, DownloadManager/DownloadQueuePolicy, FavoritesView/PrivacyRules/WidgetBridge, ReaderCommentSelection, ReadPosStore/ReadingPosition, PlayerEpisodePicker/WatchProgressStore. Six regression suites extended. Local Python, icon and runner checks before push. Check the push workflow for the Release IPA. Device comparison and acceptance scenarios in DESIGN_2.md. No merge or changes to stable.
+
+## 2026-12-28 · Settings 2.0 · 01
+- settings2/01-foundation, draft PR on design2/11-stabilization (#95, 33d45dd, verified run 52155914374). App.swift, SettingsLayout.swift and SettingsComponents.swift define grouped compact rows, platform accents, inline values, light/dark surfaces and scalable labels. SettingsLayoutTests in the regression runner check unique section membership and platform coverage. Local IPA Python checks, icon and runner syntax before push. Verify Release via Actions and check large text, light/dark and contrast on iPhone 17. Existing disclosure behavior remains until navigation work. Next 02 account, search and platform switcher.
