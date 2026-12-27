@@ -96,3 +96,6 @@ swiftc Hehe/CoverRequestPolicy.swift Tests/CoverRequestTests.swift -o "$temp/cov
 
 swiftc Hehe/StorageIO.swift Tests/StorageIOTests.swift -o "$temp/storage-io-tests"
 "$temp/storage-io-tests"
+
+swiftc Hehe/ScreenProjections.swift Tests/ScreenProjectionTests.swift -o "$temp/screen-projection-tests"
+"$temp/screen-projection-tests"

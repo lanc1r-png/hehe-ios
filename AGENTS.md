@@ -369,3 +369,8 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 ## 2026-12-27 · Architecture 2.0 / 04
 - architecture/04-storage-launch stacked on #76 ebce25a, CI 52085301255 successful. Draft review only. OfflineStore and DownloadManager extracted from App.swift. StorageIO, StorageBackgroundTask, BackupManager, OfflineTitleView, DownloadCenterView, WidgetBridge, ActivityStats and WatchProgressStore handle serialized file work and lifecycle writes.
 - Tests/StorageIOTests.swift added to Tests/run-reader-tests.sh. Python IPA tests, icon validation and bash syntax checked locally. Swift and Release need CI, physical stress, signed update and interrupted writes remain in ARCHITECTURE_2_QA.md. Keep stable branch untouched. Next stage 05 after review.
+
+## 2026-12-27 · Architecture 2.0 / 05
+- Current branch architecture/05-swiftui, draft PR targeting architecture/04-storage-launch (#77, 22c2b1d, run 52087798752 passed). No merge. App.swift split into HomeView, CatalogView, FavoritesView. ScreenProjections and FavoriteStatusContent scope updates by platform/title and index library lookups.
+- Tests/ScreenProjectionTests.swift in Tests/run-reader-tests.sh and ARCHITECTURE_2_QA.md. Local Python IPA tests, icon and shell checks. Verify Swift, Release and IPA via Actions on this commit. No device performance claims. Next stage 06 reader after review.
+- Mac with XcodeGen installed, from repo root: `git fetch origin && git switch architecture/05-swiftui && git pull --ff-only && xcodegen generate && xcodebuild -project Hehe.xcodeproj -scheme Hehe -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`
