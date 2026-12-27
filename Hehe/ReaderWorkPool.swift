@@ -16,7 +16,7 @@ actor ReaderWorkPool<Key: Hashable, Value> {
     private struct Job {
         let id: UUID
         let sequence: UInt64
-        let operation: @Sendable () async throws -> Value
+        let operation: @Sendable (ReaderWorkPriority) async throws -> Value
         var waiters: [UUID: Waiter]
         var priority: ReaderWorkPriority { waiters.values.map(\.priority).max() ?? .warm }
     }
@@ -41,6 +41,14 @@ actor ReaderWorkPool<Key: Hashable, Value> {
 
     func value(for key: Key, priority: ReaderWorkPriority,
                operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        try await valueWithPriority(for: key, priority: priority) { _ in try await operation() }
+    }
+
+    /// The queued job can be promoted by a visible subscriber. Pass the
+    /// effective priority at admission down to the next work pool/transport.
+    /// A transport already running is not restarted or duplicated.
+    func valueWithPriority(for key: Key, priority: ReaderWorkPriority,
+                           operation: @escaping @Sendable (ReaderWorkPriority) async throws -> Value) async throws -> Value {
         let waiterID = UUID()
         let result = try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, Error>) in
@@ -97,7 +105,7 @@ actor ReaderWorkPool<Key: Hashable, Value> {
                 let result: Result<Value, Error>
                 do {
                     try Task.checkCancellation()
-                    result = .success(try await job.operation())
+                    result = .success(try await job.operation(priority))
                 } catch { result = .failure(error) }
                 await self.finish(key: key, id: job.id, result: result)
             }
@@ -120,18 +128,46 @@ actor ReaderWorkPool<Key: Hashable, Value> {
     }
 }
 
-/// Pure ImageIO sizing policy. The baseline resolution is a floor, not a
-/// quality reduction; larger displays may request a higher width.
+/// Pure ImageIO sizing policy. Preserve the existing short-edge target for
+/// normal pages, and limit decoded area of very tall strip previews.
 enum ReaderDecodePolicy {
     static func targetWidth(screenPixels: CGFloat) -> CGFloat {
         guard screenPixels.isFinite else { return 1300 }
         return max(1300, min(1600, screenPixels.rounded(.up)))
     }
 
+    /// Approx. 46 MiB for a four-byte/pixel decoded strip, rather than
+    /// nearly 100 MiB for a 1600 x 16000 preview. The original bytes, export
+    /// path and high-resolution magnifier use their existing policies.
+    static let stripPixelBudget: CGFloat = 12_000_000
+
     static func maxPixel(width: CGFloat, height: CGFloat, targetWidth: CGFloat) -> CGFloat {
         guard width.isFinite, height.isFinite, width > 0, height > 0 else { return 4096 }
-        let target = height / width <= 2.2 ? targetWidth * 1.7 : targetWidth
+        let aspect = height / width
+        let safeTarget = targetWidth.isFinite && targetWidth > 0 ? targetWidth : 1300
+        let target = aspect <= 2.2 ? safeTarget * 1.7 : safeTarget
         let scale = min(1, target / width)
-        return min(max(max(width, height) * scale, 64), 16000)
+        let legacy = min(max(max(width, height) * scale, 64), 16000)
+        // Apply only to long strips that would exceed the area budget.
+        // height / width is the aspect, and output area is longEdge² / aspect.
+        guard aspect > 2.2 else { return legacy }
+        let budgetLongEdge = sqrt(stripPixelBudget * aspect)
+        return min(legacy, max(1, budgetLongEdge.rounded(.down)))
+    }
+}
+
+/// Separate thumbnail resource policy; thumbnail images are memory-only,
+/// never a substitute for the full reading/export image.
+enum ReaderThumbnailPolicy {
+    static let maxPixel = 240
+    static let cacheBytes = 12 * 1024 * 1024
+    static let cacheCount = 128
+    static let concurrency = 1
+
+    static func dimensions(width: Int, height: Int) -> (width: Int, height: Int)? {
+        guard width > 0, height > 0 else { return nil }
+        let scale = min(1, Double(maxPixel) / Double(max(width, height)))
+        return (max(1, Int((Double(width) * scale).rounded(.down))),
+                max(1, Int((Double(height) * scale).rounded(.down))))
     }
 }

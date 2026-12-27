@@ -24,6 +24,29 @@ struct ReaderImageResult {
     let note: String
 }
 
+/// This cache never participates in page or export lookups. Memory-only,
+/// bounded independently from the decoded reading cache. NSCache's limits
+/// are eviction hints, not a guarantee of total process memory.
+private enum ReaderThumbnailCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = ReaderThumbnailPolicy.cacheBytes
+        c.countLimit = ReaderThumbnailPolicy.cacheCount
+        return c
+    }()
+
+    static func image(_ key: ReaderPageKey) -> UIImage? {
+        cache.object(forKey: key.memoryKey)
+    }
+
+    static func store(_ image: UIImage, key: ReaderPageKey) {
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? ReaderThumbnailPolicy.maxPixel * ReaderThumbnailPolicy.maxPixel * 4
+        cache.setObject(image, forKey: key.memoryKey, cost: cost)
+    }
+
+    static func clear() { cache.removeAllObjects() }
+}
+
 /// Decoded pages no longer evict cover art from the shared image cache.
 /// NSCache cost/count limits are eviction hints, not caps on all live UIImage references.
 enum ReaderPageCache {
@@ -40,10 +63,10 @@ enum ReaderPageCache {
         ReaderDiagnostics.event("ReaderMemoryWarning")
     }
 
-    @MainActor fileprivate static func key(for page: MangaPage) -> ReaderPageKey {
+    @MainActor fileprivate static func key(for page: MangaPage, referer explicit: String? = nil) -> ReaderPageKey {
         let bounds = UIScreen.main.nativeBounds
         let width = ReaderDecodePolicy.targetWidth(screenPixels: min(bounds.width, bounds.height))
-        let referer = page.urls.allSatisfy(\.isFileURL) ? "" : (LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer)
+        let referer = page.urls.allSatisfy(\.isFileURL) ? "" : (explicit ?? (LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer))
         return ReaderPageKey(urls: page.urls, referer: referer, width: width)
     }
 
@@ -69,7 +92,10 @@ enum ReaderPageCache {
         cache.countLimit = budget.cacheCount
     }
 
-    static func clear() { cache.removeAllObjects() }
+    static func clear() {
+        cache.removeAllObjects()
+        ReaderThumbnailCache.clear()
+    }
 }
 
 private struct ReaderImageError: LocalizedError {
@@ -87,6 +113,9 @@ actor MangaImageStore {
     private static let pages = ReaderWorkPool<ReaderPageKey, ReaderImageResult>(limit: 3, backgroundLimit: 1, onJoin: { ReaderDiagnostics.event("JoinedRequest") })
     private static let bytes = ReaderWorkPool<ReaderRawKey, Data>(limit: 4, backgroundLimit: 1, onJoin: { ReaderDiagnostics.event("JoinedRawRequest") })
     private static let decodes = ReaderWorkPool<ReaderPageKey, UIImage?>(limit: 2, backgroundLimit: 1)
+    // Only one navigator thumbnail may fetch/decode at a time; it remains
+    // background work in the shared byte and decode registries.
+    private static let thumbnails = ReaderWorkPool<ReaderPageKey, UIImage?>(limit: ReaderThumbnailPolicy.concurrency, backgroundLimit: ReaderThumbnailPolicy.concurrency)
 
     /// Retains the existing HTTP cache policy and downloaded chapter layout.
     nonisolated static let diskCache = URLCache(memoryCapacity: 30_000_000, diskCapacity: 400_000_000)
@@ -115,7 +144,7 @@ actor MangaImageStore {
                                          priority: ReaderWorkPriority) async throws -> Data {
         // Local file requests do not depend on site headers.
         let key = ReaderRawKey(url: url, referer: url.isFileURL ? "" : referer)
-        return try await bytes.value(for: key, priority: priority) {
+        return try await bytes.valueWithPriority(for: key, priority: priority) { admittedPriority in
             try Task.checkCancellation()
             if url.isFileURL {
                 ReaderDiagnostics.event("LocalFileAttempt")
@@ -128,7 +157,7 @@ actor MangaImageStore {
             ReaderDiagnostics.event("URLSessionAttempt")
             let span = ReaderDiagnostics.begin("ReaderHTTPAttempt")
             defer { ReaderDiagnostics.end("ReaderHTTPAttempt", span) }
-            let (data, response) = try await RequestGate.engine.data(for: req, session: session, background: priority != .visible, retries: 0)
+            let (data, response) = try await RequestGate.engine.data(for: req, session: session, background: admittedPriority != .visible, retries: 0)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if code == 429 { throw ReaderImageError(message: "Сайт ограничил загрузку страниц. Повторите позже.", retryable: false, rateLimited: true) }
             guard (200..<300).contains(code) else {
@@ -193,7 +222,7 @@ actor MangaImageStore {
             return ReaderImageResult(image: cached, note: "")
         }
         do {
-            return try await Self.pages.value(for: key, priority: priority) {
+            return try await Self.pages.valueWithPriority(for: key, priority: priority) { admittedPriority in
                 if let cached = ReaderPageCache.image(key) {
                     return ReaderImageResult(image: cached, note: "")
                 }
@@ -208,14 +237,13 @@ actor MangaImageStore {
                         if !url.isFileURL && ReaderImageFetchPolicy.remaining(start: start, now: ProcessInfo.processInfo.systemUptime) <= 0 { break }
                         try Task.checkCancellation()
                         do {
-                            // Even near page jobs need bytes for a decode. Page
-                            // admission already reserves capacity for visible work;
-                            // disk-only warmers cannot consume all transport slots.
+                            // Keep real visible work ahead of speculative pages
+                            // and navigator thumbnails in each shared registry.
                             let remaining = ReaderImageFetchPolicy.remaining(start: start, now: ProcessInfo.processInfo.systemUptime)
-                            let data = try await Self.boundedData(for: url, referer: key.referer, priority: .visible,
+                            let data = try await Self.boundedData(for: url, referer: key.referer, priority: admittedPriority,
                                                                   seconds: min(remaining, ReaderImageFetchPolicy.attemptTimeout))
                             let candidate = ReaderPageKey(urls: [url], referer: key.referer, width: key.width)
-                            let decoded = try await Self.decodes.value(for: candidate, priority: .visible) {
+                            let decoded = try await Self.decodes.value(for: candidate, priority: admittedPriority) {
                                 try Task.checkCancellation()
                                 return Self.decodePage(data, width: key.width)
                             }
@@ -250,6 +278,93 @@ actor MangaImageStore {
             }
             return ReaderImageResult(image: nil, note: error.localizedDescription)
         }
+    }
+
+    /// Downsample a decoded reader image rather than fetching it again.
+    private nonisolated static func thumbnail(from image: UIImage) -> UIImage? {
+        guard let cg = image.cgImage,
+              let size = ReaderThumbnailPolicy.dimensions(width: cg.width, height: cg.height),
+              let ctx = CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(size.width), height: CGFloat(size.height)))
+        guard let result = ctx.makeImage() else { return nil }
+        return UIImage(cgImage: result)
+    }
+
+    private nonisolated static func thumbnail(from data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: ReaderThumbnailPolicy.maxPixel
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    /// The provider currently supplies source-image URLs, not a distinct
+    /// thumbnail endpoint. A cold cache may require source bytes once; reuse
+    /// decoded reading images, existing URLCache and shared in-flight bytes.
+    /// No original-image export validation or visible-priority request here.
+    func thumbnail(for page: MangaPage, referer: String) async -> UIImage? {
+        let pageKey = await ReaderPageCache.key(for: page, referer: referer)
+        let key = ReaderPageKey(urls: pageKey.urls, referer: pageKey.referer,
+                                width: CGFloat(ReaderThumbnailPolicy.maxPixel))
+        guard !Task.isCancelled else { return nil }
+        if let cached = ReaderThumbnailCache.image(key) {
+            ReaderDiagnostics.event("ThumbnailCacheHit")
+            return cached
+        }
+        do {
+            return try await Self.thumbnails.value(for: key, priority: .warm) {
+                try Task.checkCancellation()
+                if let cached = ReaderThumbnailCache.image(key) { return cached }
+                if let image = ReaderPageCache.image(pageKey) {
+                    let mini = try await Self.decodes.value(for: key, priority: .warm) {
+                        try Task.checkCancellation()
+                        return Self.thumbnail(from: image)
+                    }
+                    try Task.checkCancellation()
+                    if let mini {
+                        ReaderThumbnailCache.store(mini, key: key)
+                        ReaderDiagnostics.event("ThumbnailFromPageCache")
+                        return mini
+                    }
+                }
+                let span = ReaderDiagnostics.begin("ThumbnailWork")
+                defer { ReaderDiagnostics.end("ThumbnailWork", span) }
+                let urls = await self.orderedURLs(key)
+                let start = ProcessInfo.processInfo.systemUptime
+                // One ordered mirror pass, with existing timeouts, never a
+                // speculative retry loop or another mirror after HTTP 429.
+                for url in urls {
+                    try Task.checkCancellation()
+                    let remaining = ReaderImageFetchPolicy.remaining(start: start, now: ProcessInfo.processInfo.systemUptime)
+                    if !url.isFileURL && remaining <= 0 { break }
+                    do {
+                        let data = try await Self.boundedData(for: url, referer: key.referer, priority: .warm,
+                                                              seconds: min(remaining, ReaderImageFetchPolicy.attemptTimeout))
+                        let mini = try await Self.decodes.value(for: key, priority: .warm) {
+                            try Task.checkCancellation()
+                            return Self.thumbnail(from: data)
+                        }
+                        try Task.checkCancellation()
+                        if let mini {
+                            ReaderThumbnailCache.store(mini, key: key)
+                            return mini
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        try Task.checkCancellation()
+                        if (error as? ReaderImageError)?.rateLimited == true { return nil }
+                    }
+                }
+                return nil
+            }
+        } catch { return nil }
     }
 
     /// Export the encoded source bytes (not the cached/downsized UIImage).

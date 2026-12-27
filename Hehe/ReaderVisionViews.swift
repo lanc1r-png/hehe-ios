@@ -98,19 +98,7 @@ private enum ReaderVisionImages {
     }
 
     static func thumbnail(_ page: MangaPage, referer: String) async -> UIImage? {
-        guard let original = try? await MangaImageStore.shared.originalImage(for: page, referer: referer), !Task.isCancelled else { return nil }
-        let data = original.data
-        let task = Task.detached(priority: .utility) { () -> UIImage? in
-            guard !Task.isCancelled,
-                  let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),
-                  let cg = CGImageSourceCreateThumbnailAtIndex(source,0,[
-                    kCGImageSourceCreateThumbnailFromImageAlways:true,
-                    kCGImageSourceCreateThumbnailWithTransform:true,
-                    kCGImageSourceThumbnailMaxPixelSize:240
-                  ] as CFDictionary) else { return nil }
-            return UIImage(cgImage: cg)
-        }
-        return await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+        await MangaImageStore.shared.thumbnail(for: page, referer: referer)
     }
 }
 
@@ -121,6 +109,7 @@ struct ReaderVisionNavigator: View {
     let choose: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var thumbnailsEnabled = true
     private var columns: [GridItem] { [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 145 : 86),spacing:10)] }
     var body: some View {
         NavigationStack {
@@ -132,7 +121,7 @@ struct ReaderVisionNavigator: View {
                                 choose(i); dismiss()
                             } label: {
                                 VStack(spacing: 5) {
-                                    ReaderVisionThumbnail(page:session.pages[i],referer:session.referer)
+                                    ReaderVisionThumbnail(page: session.pages[i], referer: session.referer, enabled: thumbnailsEnabled)
                                         .frame(height:126)
                                         .clipShape(RoundedRectangle(cornerRadius:10))
                                         .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(i == session.start ? Theme.accent : .clear,lineWidth:3))
@@ -152,6 +141,11 @@ struct ReaderVisionNavigator: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Готово") { dismiss() } } }
             .background(AppBackground())
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                // Keep numbered navigation usable while releasing visible
+                // image references and cancelling speculative work.
+                thumbnailsEnabled = false
+            }
         }
     }
 }
@@ -159,19 +153,39 @@ struct ReaderVisionNavigator: View {
 private struct ReaderVisionThumbnail: View {
     let page: MangaPage
     let referer: String
+    let enabled: Bool
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var visible = false
+
+    private struct RequestIdentity: Equatable {
+        let page: MangaPage
+        let referer: String
+        let active: Bool
+    }
+
     var body: some View {
         Color.secondary.opacity(0.12).overlay {
-            if let image { Image(uiImage:image).resizable().scaledToFit() }
-            else if failed { Image(systemName:"photo").foregroundStyle(.secondary) }
+            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            else if failed || !enabled { Image(systemName: "photo").foregroundStyle(.secondary) }
             else { ProgressView() }
         }
-        .task(id:page) {
-            guard image == nil else { return }
-            let result = await ReaderVisionImages.thumbnail(page, referer:referer)
-            guard !Task.isCancelled else { return }
-            image = result; failed = result == nil
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            // Lazy grids may retain view state outside the viewport. Keep
+            // thumbnails in the bounded cache, not in every visited cell.
+            image = nil
+            failed = false
+        }
+        .task(id: RequestIdentity(page: page, referer: referer, active: enabled && visible)) {
+            guard enabled, visible else { image = nil; failed = false; return }
+            image = nil
+            failed = false
+            let result = await ReaderVisionImages.thumbnail(page, referer: referer)
+            guard !Task.isCancelled, enabled, visible else { return }
+            image = result
+            failed = result == nil
         }
     }
 }

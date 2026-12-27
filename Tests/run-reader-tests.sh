@@ -84,3 +84,6 @@ swiftc Hehe/SessionContextPolicy.swift Tests/SessionContextPolicyTests.swift -o 
 
 swiftc Hehe/ReadingPosition.swift Hehe/NovelAnchorPolicy.swift Tests/NovelAnchorPolicyTests.swift -o "$temp/novel-anchor-tests"
 "$temp/novel-anchor-tests"
+
+swiftc Hehe/ReaderWorkPool.swift Tests/ReaderThumbnailPolicyTests.swift -o "$temp/reader-thumbnail-tests"
+"$temp/reader-thumbnail-tests"
