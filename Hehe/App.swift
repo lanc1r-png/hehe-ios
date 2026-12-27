@@ -15379,7 +15379,7 @@ struct NovelReaderView: View {
             }
         } catch {
             guard accepts(token) else { return }
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         guard accepts(token) else { return }
         loading = false
