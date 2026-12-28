@@ -56,3 +56,22 @@ enum OfflineTitleSelection {
         selected.intersection(available)
     }
 }
+
+/// Select a finite reading reserve, not simply the next N missing files.
+enum SmartDownloadPolicy {
+    static func trip(ids: [Int], start: Int, count: Int, completed: Set<Int>,
+                     saved: Set<Int>, queued: Set<Int>) -> (coverage: [Int], targets: [Int]) {
+        guard count > 0 else { return ([], []) }
+        var seen = Set<Int>()
+        let coverage = Array(ids.dropFirst(max(0, min(start, ids.count))).filter {
+            !completed.contains($0) && seen.insert($0).inserted
+        }.prefix(count))
+        return (coverage, coverage.filter { !saved.contains($0) && !queued.contains($0) })
+    }
+
+    static func estimate(average: Int?, count: Int) -> Int? {
+        guard let average, average > 0, count >= 0 else { return nil }
+        let (bytes, overflow) = average.multipliedReportingOverflow(by: count)
+        return overflow ? nil : bytes
+    }
+}

@@ -5,6 +5,7 @@ struct DownloadCenterView: View {
     @ObservedObject private var manga = OfflineStore.manga
     @ObservedObject private var ranobe = OfflineStore.shared
     @State private var cancelAll = false
+    @State private var cacheBytes: Int?
     @AppStorage("off.wifi") private var wifiOnly = false
     @AppStorage("off.liveActivity") private var liveActivity = true
     @AppStorage("off.pageConcurrency") private var pageConcurrency = 6
@@ -15,7 +16,7 @@ struct DownloadCenterView: View {
                 HStack(alignment: .top) {
                     metric("Активно", manager.current == nil ? "0" : "1")
                     metric("В очереди", String(manager.queuedCount))
-                    metric("На диске", fmtBytes(manga.totalBytes + ranobe.totalBytes))
+                    metric("Скачано", fmtBytes(manga.totalBytes + ranobe.totalBytes))
                 }
                 if manager.restoringQueue { ProgressView("Восстановление очереди…") }
                 if let notice = manager.notice {
@@ -40,6 +41,12 @@ struct DownloadCenterView: View {
                         }
                     }
                 }
+            }
+            Section("Хранилище") {
+                LabeledContent("Постоянные загрузки", value: fmtBytes(manga.totalBytes + ranobe.totalBytes))
+                LabeledContent("Временный кэш", value: cacheBytes.map { fmtBytes($0) } ?? "—")
+                Text("Очистка временного кэша в настройках памяти не удаляет скачанные главы.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Скачанное") {
                 NavigationLink {
@@ -96,6 +103,7 @@ struct DownloadCenterView: View {
             Button("Отменить загрузки", role: .destructive) { manager.cancelAll() }
         } message: { Text("Уже скачанные главы останутся на устройстве.") }
         .onAppear { manager.refreshScheduling() }
+        .task { cacheBytes = await StorageIO.run { ImageLoader.cachesBytes } }
     }
 
     private func metric(_ label: String, _ value: String) -> some View {

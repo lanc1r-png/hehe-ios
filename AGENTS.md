@@ -468,3 +468,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-28 · Library & Discovery 2.0 · 06
 - library2/06-offline-reliability on #105 (0dae143d; CI 52204040012 reader/IPA tests success but Release failed on DiscoveryCache.swift:191; split typed sorting here). OfflineIntegrity, OfflineChapterPolicy/Store/TitleView, MangaService, App, DownloadManager, StorageIO and regression tests. Read-only integrity scan, deliberate repair, preserve source ordinal/partial reading, block automatic chapter gaps, conservative completion-based eviction. No file migration or image conversion. Local Python/runner checks; CI asynchronous; real iPhone acceptance in LIBRARY_DISCOVERY_2.md. Final IPA after 08; no merge; next 07 with authorization.
+
+## 2026-12-28 · Library & Discovery 2.0 · 07
+- library2/07-smart-downloads on library2/06-offline-reliability (#106, e750eccd; job 161437303442 cancelled before compilation). DownloadManager/QueuePolicy, FavUpdater, App, DownloadCenterView, OfflineTitleView, tests and LIBRARY_DISCOVERY_2.md. Trip reserve, real size preview, explicit title keep, safe completed cleanup, active-source opt-in subscriptions in existing scanner, cache separation. Local Python/runner static checks passed; Swift and release build pending. No merge or final IPA; 08 only on authorization.

@@ -18,6 +18,7 @@ final class FavUpdater: ObservableObject {
     private var tasks: [String: Task<Void, Never>] = [:]
     private var scanIDs: [String: UUID] = [:]
     private var stateSessions: [String: UUID] = [:]
+    private var subscriptionChecks: [String: [Int: Date]] = [:]
     private var attempts: [String: [Int: Date]] = [:]
 
     func status(_ site: LibSite) -> Status {
@@ -43,6 +44,7 @@ final class FavUpdater: ObservableObject {
         tasks.removeAll()
         scanIDs.removeAll()
         attempts.removeAll()
+        subscriptionChecks.removeAll()
         for key in Array(states.keys) where states[key]?.running == true {
             states[key]?.running = false
             states[key]?.interrupted = true
@@ -56,6 +58,7 @@ final class FavUpdater: ObservableObject {
         let id = UUID()
         scanIDs[key] = id
         attempts = attempts.filter { $0.key.hasSuffix(session.generation.uuidString) }
+        subscriptionChecks = subscriptionChecks.filter { $0.key.hasSuffix(session.generation.uuidString) }
         let task = Task { @MainActor in
             await self.scan(list, force: force, site: site, session: session, key: key, id: id)
         }
@@ -67,12 +70,19 @@ final class FavUpdater: ObservableObject {
     private func scan(_ list: [Anime], force: Bool, site: LibSite, session: AccountSessionStamp, key: String, id: UUID) async {
         let meta = FavMetaStore.shared
         let now = Date()
+        let manager = site.isBook ? DownloadManager.shared : nil
+        let followed = list.filter { a in
+            LibraryUpdatePolicy.follows(status: meta.items[FavMetaStore.key(a, site: site)]?.status)
+        }
+        let libraryIDs = Set(followed.map(\.id))
+        let subscriptions = manager?.subscribedTitles(site: site) ?? []
         var seen = Set<Int>()
-        let todo = list.filter { a in
+        let todo = (followed + subscriptions).filter { a in
             guard seen.insert(a.id).inserted else { return false }
             let m = meta.items[FavMetaStore.key(a, site: site)]
-            return LibraryUpdatePolicy.follows(status: m?.status) &&
-                LibraryUpdatePolicy.due(checked: m?.releases == nil ? nil : m?.checked,
+            guard !PrivacyStore.shared.rules.hidden(a.id, site: site.key) else { return false }
+            let checked = libraryIDs.contains(a.id) ? (m?.releases == nil ? nil : m?.checked) : subscriptionChecks[key]?[a.id]
+            return LibraryUpdatePolicy.due(checked: checked,
                                         attempted: attempts[key]?[a.id], now: now, force: force)
         }.sorted {
             let a = meta.items[FavMetaStore.key($0, site: site)]?.checked ?? .distantPast
@@ -95,7 +105,7 @@ final class FavUpdater: ObservableObject {
         for start in stride(from: 0, to: todo.count, by: 2) {
             guard !Task.isCancelled, AuthStore.shared.matches(session) else { return }
             let chunk = Array(todo[start..<min(start + 2, todo.count)])
-            let values = await withTaskGroup(of: (Anime, [LibraryRelease]?).self) { group in
+            let values = await withTaskGroup(of: (Anime, Fetched?).self) { group in
                 for a in chunk {
                     group.addTask {
                         let releases = try? await RequestGate.inBackground {
@@ -106,7 +116,7 @@ final class FavUpdater: ObservableObject {
                         return (a, releases)
                     }
                 }
-                var results: [(Anime, [LibraryRelease]?)] = []
+                var results: [(Anime, Fetched?)] = []
                 for await result in group { results.append(result) }
                 return results
             }
@@ -117,8 +127,12 @@ final class FavUpdater: ObservableObject {
                 // An empty list after having known parts may be a temporary
                 // source error; do not reset the last successful check.
                 let known = meta.items[FavMetaStore.key(a, site: site)]
-                if let parts, !parts.isEmpty || (known?.releases?.order.count ?? known?.count ?? 0) == 0 {
-                    successful.append((a, parts))
+                if let parts, !parts.releases.isEmpty || (known?.releases?.order.count ?? known?.count ?? 0) == 0 {
+                    if libraryIDs.contains(a.id) { successful.append((a, parts.releases)) }
+                    if let chapters = parts.chapters, !chapters.isEmpty {
+                        manager?.observedChapters(novel: a, chapters: chapters, site: site, session: session)
+                        subscriptionChecks[key, default: [:]][a.id] = Date()
+                    }
                 } else { state.failed += 1 }
             }
             meta.applyReleases(successful, site: site)
@@ -127,15 +141,20 @@ final class FavUpdater: ObservableObject {
         }
     }
 
+    private struct Fetched {
+        let releases: [LibraryRelease]
+        var chapters: [NovelChapter]? = nil
+    }
+
     private nonisolated static func fetch(_ anime: Anime, site: LibSite,
-                                          session: AccountSessionStamp) async throws -> [LibraryRelease] {
+                                          session: AccountSessionStamp) async throws -> Fetched {
         try Task.checkCancellation()
         if site.isBook {
             guard let slug = anime.slugUrl, !slug.isEmpty else { throw APIError.badURL }
             let list = try await NovelService.chapters(slug: slug, site: site, authSnapshot: .captured(session.token))
-            return list.map { LibraryRelease(id: $0.id, label: $0.title, date: $0.date) }
+            return Fetched(releases: list.map { LibraryRelease(id: $0.id, label: $0.title, date: $0.date) }, chapters: list)
         }
         let list = try await AnimelibAPI.shared.episodes(animeID: anime.id, authSnapshot: .captured(session.token))
-        return list.map { LibraryRelease(id: $0.id, label: $0.title, date: FriendParser.date($0.date)) }
+        return Fetched(releases: list.map { LibraryRelease(id: $0.id, label: $0.title, date: FriendParser.date($0.date)) })
     }
 }
