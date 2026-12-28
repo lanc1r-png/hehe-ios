@@ -429,6 +429,7 @@ struct BackupDocument: FileDocument {
 struct ShareItem: Identifiable {
     let id = UUID()
     let url: URL
+    var countsAsCurrentBackup = true
 }
 
 struct ShareSheet: UIViewControllerRepresentable {

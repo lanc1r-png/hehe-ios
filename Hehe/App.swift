@@ -1773,7 +1773,7 @@ struct SettingsView: View {
         Task { @MainActor in
             defer { preparingBackup = false }
             if let url = await StorageIO.run(on: StorageIO.backups, { BackupManager.shareArchived(id) }) {
-                shareItem = ShareItem(url: url)
+                shareItem = ShareItem(url: url, countsAsCurrentBackup: false)
             } else {
                 backupInfo = "Не удалось открыть страховочную копию."
             }
@@ -2524,7 +2524,9 @@ struct SettingsView: View {
                 Button("Отмена", role: .cancel) {}
             }
             .sheet(item: $shareItem, onDismiss: { Task { await readBackupStatus() } }) { item in
-                ShareSheet(url: item.url) { backupSent = Date().timeIntervalSince1970 }
+                ShareSheet(url: item.url) {
+                    if item.countsAsCurrentBackup { backupSent = Date().timeIntervalSince1970 }
+                }
             }
             .confirmationDialog("Применить резервную копию?", isPresented: $confirmBackupRestore, titleVisibility: .visible) {
                 Button("Подготовить восстановление", role: .destructive) {
