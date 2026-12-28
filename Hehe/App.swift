@@ -7239,6 +7239,7 @@ final class NovelDetailViewModel: ObservableObject {
         error = nil
         let site = LibSite.current
         let store = OfflineStore.current
+        let session = AuthStore.shared.sessionStamp
         guard let slug = anime.slugUrl else {
             let saved = store.accepts(anime, site: site) ? await store.savedChapters(anime.id) : []
             guard !Task.isCancelled, site == LibSite.current else { isLoading = false; return }
@@ -7258,7 +7259,7 @@ final class NovelDetailViewModel: ObservableObject {
             guard !Task.isCancelled, site == LibSite.current else { isLoading = false; return }
             await store.refresh(novel: anime, chapters: list, site: site)
             guard !Task.isCancelled, site == LibSite.current else { isLoading = false; return }
-            DownloadManager.shared.observedChapters(novel: anime, chapters: list, site: site)
+            DownloadManager.shared.observedChapters(novel: anime, chapters: list, site: site, session: session)
         } catch {
             let saved = store.accepts(anime, site: site) ? await store.savedChapters(anime.id) : []
             guard !Task.isCancelled, site == LibSite.current else { isLoading = false; return }
@@ -7329,7 +7330,10 @@ struct NovelDetailView: View {
     @State private var confirmRemove = false
     @State private var showEstimate = false
     @State private var estimateMsg = ""
-    @State private var estimateIdx: [Int] = []
+    @State private var estimateTargets: [NovelChapter] = []
+    @State private var estimateAll: [NovelChapter] = []
+    @State private var estimateNovel: Anime?
+    @State private var estimateSite: LibSite?
     private var isManga: Bool { LibSite.current.isManga }
     private let autoContinue: Bool
     @State private var didAutoContinue = false
@@ -7368,25 +7372,51 @@ struct NovelDetailView: View {
         dl.enqueue(novel: vm.anime, all: vm.chapters, targets: idx.map { vm.chapters[$0] })
     }
 
-    private func queue(_ idx: [Int]) {
-        let todo = idx.filter { !store.isDownloaded(vm.anime.id, vm.chapters[$0].id) }
-        guard !todo.isEmpty else { return }
-        let avg = store.avgChapterBytes ?? (isManga ? 20_000_000 : 800_000)
-        let est = avg * todo.count
+    private func queue(_ idx: [Int], preview: Bool = false, coverage: Int? = nil) {
+        let site = LibSite.current
+        let waiting = Set(dl.jobs.filter {
+            $0.site == site && $0.novel.id == vm.anime.id && $0.state != .failed
+        }.map { $0.chapter.id })
+        let todo = idx.filter { i in
+            guard vm.chapters.indices.contains(i) else { return false }
+            let id = vm.chapters[i].id
+            return !store.isDownloaded(vm.anime.id, id) && !waiting.contains(id)
+        }
+        if todo.isEmpty {
+            if preview { dl.notice = coverage == 0 ? "Нет следующих непрочитанных глав." : "Все главы этого запаса уже скачаны или стоят в очереди." }
+            return
+        }
+        let average: Int?
+        if let files = store.entries[vm.anime.id]?.files.values, !files.isEmpty {
+            average = files.reduce(0, +) / files.count
+        } else { average = store.avgChapterBytes }
+        let est = SmartDownloadPolicy.estimate(average: average, count: todo.count)
         let used = OfflineStore.usedBytes
         let limit = OfflineStore.limitBytes
-        let over = limit > 0 && used + est > limit
-        if over || todo.count >= 10 {
-            var m = "Примерно \(fmtBytes(est))"
-            m += store.avgChapterBytes == nil ? " (грубая оценка, пока нет скачанных глав). " : " (по среднему размеру ваших глав). "
-            m += "Сейчас занято \(fmtBytes(used))" + (limit > 0 ? " из \(fmtBytes(limit))." : ".")
-            if over { m += OfflineStore.purgeMode ? " Лимит превышен: удалю самые старые прочитанные главы." : " Лимит будет превышен, скачивание остановится на нём." }
+        let over = limit > 0 && (est.map { $0 > max(0, limit - used) } ?? (used >= limit))
+        if preview || over || todo.count > 1 {
+            var m = coverage.map { "Запас: \($0) гл., новых загрузок: \(todo.count). " } ?? ""
+            m += est.map { "Около \(fmtBytes($0)) по ранее скачанным главам. " } ?? "Размер заранее неизвестен. "
+            m += "Занято \(fmtBytes(used))" + (limit > 0 ? " из \(fmtBytes(limit))." : ".")
+            if over { m += OfflineStore.purgeMode ? " Возможна очистка подтверждённо прочитанных незащищённых глав." : " Очередь остановится при достижении лимита." }
             estimateMsg = m
-            estimateIdx = todo
+            estimateTargets = todo.map { vm.chapters[$0] }
+            estimateAll = vm.chapters
+            estimateNovel = vm.anime
+            estimateSite = site
             showEstimate = true
-        } else {
-            doQueue(todo)
-        }
+        } else { doQueue(todo) }
+    }
+
+    private func prepareTrip(_ count: Int) {
+        let site = LibSite.current
+        let ids = vm.chapters.map(\.id)
+        let completed = Set(ids.filter { OfflineReadCompletion.contains(title: vm.anime.id, chapter: $0, site: site) })
+        let saved = Set(ids.filter { store.isDownloaded(vm.anime.id, $0) })
+        let queued = Set(dl.jobs.filter { $0.site == site && $0.novel.id == vm.anime.id && $0.state != .failed }.map { $0.chapter.id })
+        let plan = SmartDownloadPolicy.trip(ids: ids, start: resumeIndex, count: count, completed: completed, saved: saved, queued: queued)
+        let targets = Set(plan.targets)
+        queue(vm.chapters.indices.filter { targets.contains(vm.chapters[$0].id) }, preview: true, coverage: plan.coverage.count)
     }
 
     private func nextIndices(_ n: Int) -> [Int] {
@@ -7415,6 +7445,11 @@ struct NovelDetailView: View {
                 dl.toggleNew(novel: vm.anime, chapters: vm.chapters, site: .current)
             } label: {
                 Label(dl.followsNew(novel: vm.anime.id, site: .current) ? "Новые главы: автозагрузка включена" : "Автозагрузка новых глав", systemImage: dl.followsNew(novel: vm.anime.id, site: .current) ? "checkmark.circle" : "arrow.clockwise")
+            }.disabled(vm.offline || vm.chapters.isEmpty)
+            Button {
+                dl.toggleKeepTitle(novel: vm.anime.id, site: .current)
+            } label: {
+                Label("Всегда хранить на устройстве", systemImage: dl.keepsTitle(novel: vm.anime.id, site: .current) ? "lock.fill" : "lock.open")
             }
             Menu {
                 ForEach([0, 3, 5, 10, 20], id: \.self) { count in
@@ -7429,10 +7464,8 @@ struct NovelDetailView: View {
                 }
             } label: { Label("Запас глав при чтении", systemImage: "arrow.down.to.line") }
             Menu {
-                ForEach([10, 25, 50], id: \.self) { count in
-                    Button("\(count) непрочитанных глав") {
-                        queue(Array(vm.chapters.indices.filter { !read.isRead(vm.anime.readKey, vm.chapters[$0].id) && !store.isDownloaded(vm.anime.id, vm.chapters[$0].id) }.prefix(count)))
-                    }
+                ForEach([5, 10, 20], id: \.self) { count in
+                    Button("\(count) непрочитанных глав") { prepareTrip(count) }
                 }
             } label: { Label("Подготовить к поездке", systemImage: "airplane") }
             if store.downloadedCount(vm.anime.id) > 0 {
@@ -7702,15 +7735,27 @@ struct NovelDetailView: View {
         }
         .sheet(isPresented: $showComments) { CommentsView(anime: vm.anime) }
         .sheet(isPresented: $showBookmark) { BookmarkSheet(anime: vm.anime) }
-        .confirmationDialog("Скачать \(estimateIdx.count) гл.?", isPresented: $showEstimate, titleVisibility: .visible) {
-            Button("Скачать") { doQueue(estimateIdx) }
+        .confirmationDialog("Скачать \(estimateTargets.count) гл.?", isPresented: $showEstimate, titleVisibility: .visible) {
+            Button("Скачать") {
+                if let novel = estimateNovel, let site = estimateSite, site == LibSite.current {
+                    dl.enqueue(novel: novel, all: estimateAll, targets: estimateTargets, site: site)
+                }
+            }
             Button("Отмена", role: .cancel) {}
         } message: {
             Text(estimateMsg)
         }
         .confirmationDialog("Удалить загруженные главы этого тайтла?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) {
-                Task { if await store.remove(novel: vm.anime.id), vm.offline { vm.chapters = [] } }
+                let id = vm.anime.id
+                let site = LibSite.current
+                guard store.accepts(vm.anime, site: site) else { return }
+                let key = OfflineTitleKey(storage: site.isManga ? .manga : .ranobe, title: id)
+                Task {
+                    let errors = await dl.deleteSavedTitles([key])
+                    if !errors.isEmpty { dl.notice = errors.joined(separator: "\n") }
+                    else if vm.offline { vm.chapters = [] }
+                }
             }
         }
         .fullScreenCover(item: $reader) { r in

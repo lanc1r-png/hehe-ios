@@ -20,6 +20,10 @@ struct OfflineTitleView: View {
     @State private var saved: [NovelChapter] = []
     @State private var loadedRevision: UInt64?
     @State private var chapterToRemove: NovelChapter?
+    @State private var cleanup: Set<Int> = []
+    @State private var confirmCleanup = false
+    @State private var cleanupMessage: String?
+    @State private var cleaning = false
     @State private var chosenSite: LibSite?
     @State private var showSource = false
     @State private var sourceError: String?
@@ -197,6 +201,27 @@ struct OfflineTitleView: View {
                         }
                     }
                 }
+                if let site = store.source(for: novelID) {
+                    Section("Хранение") {
+                        Toggle(isOn: Binding(get: { downloads.keepsTitle(novel: novelID, site: site) },
+                                             set: { value in
+                            if downloads.keepsTitle(novel: novelID, site: site) != value {
+                                downloads.toggleKeepTitle(novel: novelID, site: site)
+                            }
+                        })) {
+                            Label("Всегда хранить на устройстве", systemImage: "lock")
+                        }
+                        Text("Защита от автоматической и выборочной очистки. Удаление вручную остаётся доступным.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button(role: .destructive) {
+                            cleanup = Set(downloads.completedCandidates(store: store, novel: novelID))
+                            if cleanup.isEmpty { cleanupMessage = "Нет подтверждённо прочитанных глав, доступных для очистки." }
+                            else { confirmCleanup = true }
+                        } label: { Label("Освободить место: прочитанные главы", systemImage: "trash") }
+                        .disabled(cleaning || transferActive)
+                        if let cleanupMessage { Text(cleanupMessage).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
                 integritySection(entry: entry, chapters: chapters)
                 Section("Скачанные главы") {
                     ForEach(chapters) { chapter in
@@ -227,7 +252,7 @@ struct OfflineTitleView: View {
                                     downloads.toggleProtection(store: store, novel: novelID, chapter: chapter.id)
                                 } label: {
                                     Label(downloads.isProtected(store: store, novel: novelID, chapter: chapter.id) ? "Снять защиту от автоочистки" : "Защитить от автоочистки", systemImage: "lock")
-                                }
+                                }.disabled(source.map { downloads.keepsTitle(novel: novelID, site: $0) } ?? false)
                                 Button { verify([chapter]) } label: { Label("Проверить файлы", systemImage: "checkmark.shield") }
                                     .disabled(verifying || transferActive)
                                 if let site = source, store.source(for: novelID) != nil {
@@ -253,6 +278,7 @@ struct OfflineTitleView: View {
                 Text("Этот тайтл больше не хранится на устройстве.").foregroundStyle(.secondary)
             }
         }
+        .disabled(cleaning)
         .onChange(of: store.revision) { _ in cancelVerification(clear: true) }
         .onDisappear { cancelVerification() }
         .task(id: store.revision) {
@@ -264,6 +290,22 @@ struct OfflineTitleView: View {
         }
         .scrollContentBackground(.hidden)
         .background(AppBackground())
+        .confirmationDialog("Удалить полностью прочитанные главы?", isPresented: $confirmCleanup, titleVisibility: .visible) {
+            Button("Удалить \(cleanup.count) гл.", role: .destructive) {
+                let requested = cleanup
+                cleaning = true
+                Task {
+                    let removed = await downloads.deleteCompleted(store: store, novel: novelID, requested: requested)
+                    cleanupMessage = "Удалено \(removed) из \(requested.count) выбранных глав."
+                    cleaning = false
+                    cleanup = []
+                }
+            }
+            Button("Отмена", role: .cancel) { cleanup = [] }
+        } message: {
+            let bytes = cleanup.reduce(0) { $0 + (store.entries[novelID]?.files[$1] ?? 0) }
+            Text("Освободится до \(fmtBytes(bytes)). Текущая глава, защищённые главы, история и закладки сохранятся.")
+        }
         .navigationTitle("Офлайн-чтение")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)

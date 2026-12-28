@@ -65,6 +65,7 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var wifi = false
     @Published private(set) var titleRules: [String: Int] = [:]
     @Published private(set) var protectedChapters: Set<String> = []
+    @Published private(set) var keptTitles: Set<String> = []
     @Published private(set) var deletingTitles: Set<OfflineTitleKey> = []
     let progress = DownloadProgress()
     var status: String {
@@ -85,6 +86,7 @@ final class DownloadManager: ObservableObject {
         paused = d.bool(forKey: "off.queuePaused")
         titleRules = (d.dictionary(forKey: "off.titleRules") as? [String: Int]) ?? [:]
         protectedChapters = Set(d.stringArray(forKey: "off.protected") ?? [])
+        keptTitles = Set(d.stringArray(forKey: "off.keepTitles") ?? [])
         restoreQueue()
         monitor.pathUpdateHandler = { [weak self] path in
             let ready = path.status == .satisfied
@@ -248,13 +250,49 @@ final class DownloadManager: ObservableObject {
                 for site in key.sites {
                     titleRules["\(site):\(key.title)"] = 0
                     defaults.removeObject(forKey: "off.new.\(site).\(key.title)")
+                    defaults.removeObject(forKey: "off.newTitle.\(site).\(key.title)")
+                    keptTitles.remove("\(site):\(key.title)")
+                    let registry = "off.newRegistry.\(site)"
+                    let titles = defaults.array(forKey: registry) as? [Int] ?? []
+                    defaults.set(titles.filter { $0 != key.title }, forKey: registry)
                 }
                 protectedChapters = protectedChapters.filter { !$0.hasPrefix(key.protectionPrefix) }
             } catch { errors.append("\(name): \(error.localizedDescription)") }
         }
         defaults.set(titleRules, forKey: "off.titleRules")
+        defaults.set(Array(keptTitles), forKey: "off.keepTitles")
         defaults.set(Array(protectedChapters), forKey: "off.protected")
         return errors
+    }
+
+    func completedCandidates(store: OfflineStore, novel: Int) -> [Int] {
+        guard let site = store.source(for: novel), let entry = store.entries[novel],
+              !store.writeBlocked else { return [] }
+        let readKey = DownloadQueuePolicy.readKey(title: novel, site: site.key)
+        let active = Set(jobs.filter { $0.site == site && $0.novel.id == novel }.map { $0.chapter.id })
+        return entry.files.keys.filter { chapter in
+            OfflineChapterPolicy.canPurge(
+                confirmedEnd: OfflineReadCompletion.contains(title: novel, chapter: chapter, site: site),
+                protected: isProtected(store: store, novel: novel, chapter: chapter),
+                current: ReadStore.shared.lastChapter(readKey) == chapter,
+                knownSource: true)
+            && !active.contains(chapter)
+        }.sorted()
+    }
+
+    func deleteCompleted(store: OfflineStore, novel: Int, requested: Set<Int>) async -> Int {
+        await restoration?.value
+        guard !queueBlocked, deletingTitles.isEmpty, let site = store.source(for: novel) else { return 0 }
+        let key = OfflineTitleKey(storage: site.isManga ? .manga : .ranobe, title: novel)
+        deletingTitles = [key]
+        defer { deletingTitles = []; startIfNeeded() }
+        var removed = 0
+        for chapter in requested.sorted() {
+            guard !Task.isCancelled, store.source(for: novel) == site,
+                  completedCandidates(store: store, novel: novel).contains(chapter) else { continue }
+            if await store.remove(novel: novel, chapter: chapter) { removed += 1 }
+        }
+        return removed
     }
 
     func retryFailed() {
@@ -281,9 +319,19 @@ final class DownloadManager: ObservableObject {
         "\(store === OfflineStore.manga ? "manga" : "ranobe"):\(novel):\(chapter)"
     }
     func isProtected(store: OfflineStore, novel: Int, chapter: Int) -> Bool {
-        protectedChapters.contains(protectionKey(store: store, novel: novel, chapter: chapter))
+        let kept = store.source(for: novel).map { keepsTitle(novel: novel, site: $0) } ?? false
+        return kept || protectedChapters.contains(protectionKey(store: store, novel: novel, chapter: chapter))
+    }
+    func keepsTitle(novel: Int, site: LibSite) -> Bool {
+        keptTitles.contains("\(site.key):\(novel)")
+    }
+    func toggleKeepTitle(novel: Int, site: LibSite) {
+        let key = "\(site.key):\(novel)"
+        if !keptTitles.insert(key).inserted { keptTitles.remove(key) }
+        defaults.set(Array(keptTitles), forKey: "off.keepTitles")
     }
     func toggleProtection(store: OfflineStore, novel: Int, chapter: Int) {
+        guard store.source(for: novel).map({ !keepsTitle(novel: novel, site: $0) }) ?? true else { return }
         let key = protectionKey(store: store, novel: novel, chapter: chapter)
         if !protectedChapters.insert(key).inserted { protectedChapters.remove(key) }
         defaults.set(Array(protectedChapters), forKey: "off.protected")
@@ -294,25 +342,69 @@ final class DownloadManager: ObservableObject {
     }
     func toggleNew(novel: Anime, chapters: [NovelChapter], site: LibSite) {
         let key = automaticKey(novel: novel.id, site: site)
-        if followsNew(novel: novel.id, site: site) { defaults.removeObject(forKey: key) }
-        else { defaults.set(chapters.map(\.id), forKey: key) }
+        let metadata = "off.newTitle.\(site.key).\(novel.id)"
+        let registry = "off.newRegistry.\(site.key)"
+        var ids = Set(defaults.array(forKey: registry) as? [Int] ?? [])
+        if followsNew(novel: novel.id, site: site) {
+            ids.remove(novel.id)
+            defaults.removeObject(forKey: key)
+            defaults.removeObject(forKey: metadata)
+        } else {
+            guard !chapters.isEmpty, let data = try? JSONEncoder().encode(novel) else { return }
+            defaults.set(chapters.map(\.id), forKey: key)
+            defaults.set(data, forKey: metadata)
+            ids.insert(novel.id)
+        }
+        defaults.set(Array(ids), forKey: registry)
         objectWillChange.send()
     }
-    func observedChapters(novel: Anime, chapters: [NovelChapter], site: LibSite) {
+
+    func subscribedTitles(site: LibSite) -> [Anime] {
+        guard site.isBook else { return [] }
+        let prefix = "off.newTitle.\(site.key)."
+        let ids = defaults.array(forKey: "off.newRegistry.\(site.key)") as? [Int] ?? []
+        let stored = ids.compactMap { id -> Anime? in
+            guard let data = defaults.data(forKey: prefix + String(id)),
+                  let novel = try? JSONDecoder().decode(Anime.self, from: data),
+                  followsNew(novel: novel.id, site: site) else { return nil }
+            return novel
+        }
+        let store = site.isManga ? OfflineStore.manga : OfflineStore.shared
+        let legacy = store.entries.values.filter {
+            store.source(for: $0.novel.id) == site && followsNew(novel: $0.novel.id, site: site)
+        }.map(\.novel)
+        return stored + legacy
+    }
+
+    func observedChapters(novel: Anime, chapters: [NovelChapter], site: LibSite,
+                          session supplied: AccountSessionStamp? = nil) {
+        let session = supplied ?? AuthStore.shared.sessionStamp
+        guard AuthStore.shared.matches(session), !PrivacyStore.shared.rules.hidden(novel.id, site: site.key) else { return }
         if restoringQueue {
-            deferred.append { [weak self] in self?.observedChapters(novel: novel, chapters: chapters, site: site) }
+            deferred.append { [weak self] in self?.observedChapters(novel: novel, chapters: chapters, site: site, session: session) }
             return
         }
         guard !queueBlocked else { notice = queueWarning; return }
-        guard !(site.isManga ? OfflineStore.manga : OfflineStore.shared).writeBlocked else { return }
         let key = automaticKey(novel: novel.id, site: site)
         guard let old = defaults.array(forKey: key) as? [Int], !chapters.isEmpty else { return }
+        let registry = "off.newRegistry.\(site.key)"
+        var ids = Set(defaults.array(forKey: registry) as? [Int] ?? [])
+        if ids.insert(novel.id).inserted, let data = try? JSONEncoder().encode(novel) {
+            defaults.set(data, forKey: "off.newTitle.\(site.key).\(novel.id)")
+            defaults.set(Array(ids), forKey: registry)
+        }
         let known = Set(old)
         let fresh = chapters.filter { !known.contains($0.id) }
-        guard !fresh.isEmpty else { return }
-        enqueue(novel: novel, all: chapters, targets: fresh, site: site)
-        defaults.set(Array(known.union(chapters.map(\.id))), forKey: key)
+        guard !fresh.isEmpty, enqueue(novel: novel, all: chapters, targets: fresh, site: site) else { return }
+        // Do not acknowledge new IDs until the queue snapshot is durable.
+        Task { @MainActor in
+            do { try await queueWriter.drain() } catch { return }
+            guard AuthStore.shared.matches(session), let current = defaults.array(forKey: key) as? [Int],
+                  Set(current).isSuperset(of: known) else { return }
+            defaults.set(Array(Set(current).union(chapters.map(\.id))), forKey: key)
+        }
     }
+
     func prefetch(novel: Anime, chapters: [NovelChapter], index: Int, site: LibSite = .current) {
         let count = rule(novel: novel.id, site: site)
         let indices = DownloadQueuePolicy.nextIndices(after: index, count: count, total: chapters.count)
@@ -325,14 +417,16 @@ final class DownloadManager: ObservableObject {
         var list: [(OfflineStore, Int, Int, Date)] = []
         for st in [OfflineStore.shared, OfflineStore.manga] {
             for e in st.entries.values {
-                guard let site = st.source(for: e.novel.id) else { continue }
+                guard let site = st.source(for: e.novel.id),
+                      !deletingTitles.contains(.init(storage: site.isManga ? .manga : .ranobe, title: e.novel.id)) else { continue }
                 let key = DownloadQueuePolicy.readKey(title: e.novel.id, site: site.key)
                 for cid in e.files.keys {
                     guard OfflineChapterPolicy.canPurge(
                         confirmedEnd: OfflineReadCompletion.contains(title: e.novel.id, chapter: cid, site: site),
                         protected: isProtected(store: st, novel: e.novel.id, chapter: cid),
                         current: ReadStore.shared.lastChapter(key) == cid,
-                        knownSource: true) else { continue }
+                        knownSource: true),
+                        !jobs.contains(where: { $0.id == DownloadKey(site: site.key, title: e.novel.id, chapter: cid) }) else { continue }
                     list.append((st, e.novel.id, cid, e.updated))
                 }
             }
@@ -341,28 +435,32 @@ final class DownloadManager: ObservableObject {
         for (st, nid, cid, _) in list {
             if OfflineStore.usedBytes <= target { break }
             guard !Task.isCancelled else { return false }
-            guard let site = st.source(for: nid), OfflineReadCompletion.contains(title: nid, chapter: cid, site: site),
+            guard let site = st.source(for: nid),
+                  !deletingTitles.contains(.init(storage: site.isManga ? .manga : .ranobe, title: nid)),
+                  OfflineReadCompletion.contains(title: nid, chapter: cid, site: site),
                   ReadStore.shared.lastChapter(DownloadQueuePolicy.readKey(title: nid, site: site.key)) != cid,
-                  !isProtected(store: st, novel: nid, chapter: cid) else { continue }
+                  !isProtected(store: st, novel: nid, chapter: cid),
+                  !jobs.contains(where: { $0.id == DownloadKey(site: site.key, title: nid, chapter: cid) }) else { continue }
             if !(await st.remove(novel: nid, chapter: cid)) { return false }
         }
         return OfflineStore.usedBytes <= target
     }
 
-    func enqueue(novel: Anime, all: [NovelChapter], targets: [NovelChapter], site: LibSite = .current, repair: Bool = false) {
+    @discardableResult
+    func enqueue(novel: Anime, all: [NovelChapter], targets: [NovelChapter], site: LibSite = .current, repair: Bool = false) -> Bool {
         if restoringQueue {
-            deferred.append { [weak self] in self?.enqueue(novel: novel, all: all, targets: targets, site: site, repair: repair) }
-            return
+            deferred.append { [weak self] in _ = self?.enqueue(novel: novel, all: all, targets: targets, site: site, repair: repair) }
+            return false
         }
-        guard !queueBlocked else { notice = queueWarning; return }
-        guard site.isBook, !deletingTitles.contains(where: { $0.matches(DownloadKey(site: site.key, title: novel.id, chapter: 0)) }) else { return }
+        guard !queueBlocked else { notice = queueWarning; return false }
+        guard site.isBook, !deletingTitles.contains(where: { $0.matches(DownloadKey(site: site.key, title: novel.id, chapter: 0)) }) else { return false }
         notice = nil
         let store = site.isManga ? OfflineStore.manga : OfflineStore.shared
-        guard !store.writeBlocked else { notice = store.storageIssue; return }
+        guard !store.writeBlocked else { notice = store.storageIssue; return false }
         guard store.accepts(novel, site: site),
               !jobs.contains(where: { $0.novel.id == novel.id && $0.site.isManga == site.isManga && $0.site != site }) else {
             notice = "На устройстве уже есть тайтл с этим ID другого источника. Файлы не изменены."
-            return
+            return false
         }
         var lookup = Dictionary(jobs.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         var requeued = false
@@ -391,6 +489,7 @@ final class DownloadManager: ObservableObject {
         if paused { notice = "Очередь на паузе. Нажмите «Возобновить очередь» в загрузках." }
         if requeued || !additions.isEmpty { persistQueue() }
         startIfNeeded()
+        return true
     }
 
     func cancelAll() {

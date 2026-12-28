@@ -36,6 +36,16 @@ struct DownloadQueuePolicyTests {
         precondition(!"manga:10:2".hasPrefix(manga.protectionPrefix))
         precondition(OfflineTitleSelection.existing([manga, ranobe], available: [manga]) == [manga])
         precondition(OfflineTitleSelection.existing([manga], available: []).isEmpty)
+        let trip = SmartDownloadPolicy.trip(ids: [1,2,3,4,5,6,7,8], start: 2, count: 4,
+                                            completed: [3], saved: [4], queued: [6])
+        precondition(trip.coverage == [4,5,6,7] && trip.targets == [5,7])
+        let nearEnd = SmartDownloadPolicy.trip(ids: [1,2,2,3], start: 1, count: 20,
+                                               completed: [], saved: [2], queued: [])
+        precondition(nearEnd.coverage == [2,3] && nearEnd.targets == [3])
+        precondition(SmartDownloadPolicy.trip(ids: [1], start: 2, count: 5, completed: [], saved: [], queued: []).coverage.isEmpty)
+        precondition(SmartDownloadPolicy.estimate(average: 100, count: 5) == 500)
+        precondition(SmartDownloadPolicy.estimate(average: nil, count: 5) == nil)
+        precondition(SmartDownloadPolicy.estimate(average: Int.max, count: 2) == nil)
         print("Download queue policy tests passed")
     }
 }
