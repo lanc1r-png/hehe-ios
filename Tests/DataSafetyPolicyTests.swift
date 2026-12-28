@@ -35,6 +35,51 @@ struct DataSafetyPolicyTests {
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
+        let docs = root.appendingPathComponent("Documents", isDirectory: true)
+        let archive = root.appendingPathComponent("Archive", isDirectory: true)
+        try fm.createDirectory(at: docs, withIntermediateDirectories: true)
+        let active = docs.appendingPathComponent("Yume-backup.plist")
+        try valid.write(to: active)
+        let unrelated = docs.appendingPathComponent("Yume-external-user.plist")
+        try valid.write(to: unrelated)
+        let corruptCopy = docs.appendingPathComponent("Yume-external-\(UUID().uuidString).plist")
+        try Data([0]).write(to: corruptCopy)
+        func state(_ number: Int, date: Date) throws -> Data {
+            var value = good
+            value["date"] = date
+            value["defaults"] = ["read.v1": Data([UInt8(number)])]
+            return try encoded(value)
+        }
+        let baseDate = Date(timeIntervalSince1970: 1000)
+        let duplicateA = try state(4, date: baseDate)
+        let duplicateB = try state(4, date: baseDate.addingTimeInterval(10))
+        precondition(BackupArchivePolicy.equivalent(duplicateA, duplicateB))
+        var media = good
+        media["files"] = ["avatar.jpg": Data([1])]
+        let mediaBytes = try encoded(media)
+        precondition(!BackupArchivePolicy.equivalent(valid, mediaBytes))
+        for index in 0..<6 {
+            let url = docs.appendingPathComponent("Yume-before-restore-\(UUID().uuidString).plist")
+            let bytes = try state(min(index, 4), date: baseDate.addingTimeInterval(Double(index)))
+            try bytes.write(to: url)
+            try fm.setAttributes([.modificationDate: baseDate.addingTimeInterval(Double(index))], ofItemAtPath: url.path)
+        }
+        try BackupArchivePolicy.reconcile(documents: docs, archive: archive)
+        let migrated = BackupArchivePolicy.entries(in: archive)
+        precondition(migrated.count == 3)
+        precondition(try! Data(contentsOf: active) == valid)
+        precondition(fm.fileExists(atPath: unrelated.path))
+        precondition(fm.fileExists(atPath: corruptCopy.path))
+        precondition((try! fm.contentsOfDirectory(atPath: docs.path)).count == 3)
+        let newest = try state(9, date: Date())
+        try BackupArchivePolicy.preserve(newest, prefix: "Yume-external-", documents: docs, archive: archive)
+        try BackupArchivePolicy.preserve(newest, prefix: "Yume-external-", documents: docs, archive: archive)
+        let retained = BackupArchivePolicy.entries(in: archive)
+        precondition(retained.count == 3)
+        precondition(retained.filter { BackupArchivePolicy.equivalent((try? Data(contentsOf: $0)) ?? Data(), newest) }.count == 1)
+        try BackupArchivePolicy.reconcile(documents: docs, archive: archive)
+        precondition(BackupArchivePolicy.entries(in: archive).count == 3)
+
         let empty = Fixture(chapters: [])
         let first = Fixture(chapters: [1, 2])
         let second = Fixture(chapters: [3])

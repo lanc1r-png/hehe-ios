@@ -38,6 +38,99 @@ enum BackupSafetyPolicy {
     static func allowsAutomaticRestore(hasLocalData: Bool) -> Bool { !hasLocalData }
 }
 
+
+/// Only app-generated UUID-named, validated snapshots participate in retention.
+enum BackupArchivePolicy {
+    static let limit = 3
+    static let prefixes = ["Yume-external-", "Yume-before-restore-", "Yume-export-"]
+
+    static func managed(_ url: URL) -> Bool {
+        guard url.pathExtension == "plist" else { return false }
+        let name = url.deletingPathExtension().lastPathComponent
+        return prefixes.contains { prefix in
+            name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
+        }
+    }
+
+    static func equivalent(_ a: BackupSafetyPolicy.Document, _ b: BackupSafetyPolicy.Document) -> Bool {
+        NSDictionary(dictionary: a.defaults).isEqual(NSDictionary(dictionary: b.defaults)) && a.files == b.files
+    }
+
+    static func equivalent(_ a: Data, _ b: Data) -> Bool {
+        guard let lhs = BackupSafetyPolicy.decode(a), let rhs = BackupSafetyPolicy.decode(b) else { return false }
+        return equivalent(lhs, rhs)
+    }
+
+    private static func candidates(_ dir: URL) throws -> [(url: URL, modified: Date)] {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: Array(keys))
+            .compactMap { url in
+                guard managed(url), let values = try? url.resourceValues(forKeys: keys),
+                      values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
+                return (url, values.contentModificationDate ?? .distantPast)
+            }
+    }
+
+    /// Keep the newest three distinct valid recovery states. Unknown, invalid,
+    /// or unreadable files are never deleted; migration failures leave originals.
+    static func reconcile(documents: URL, archive: URL, protect: URL? = nil) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: archive, withIntermediateDirectories: true)
+        let all = try (candidates(documents) + candidates(archive)).sorted {
+            if $0.url.path == protect?.path { return $1.url.path != protect?.path }
+            if $1.url.path == protect?.path { return false }
+            if $0.modified != $1.modified { return $0.modified > $1.modified }
+            return $0.url.path < $1.url.path
+        }
+        var retained: [BackupSafetyPolicy.Document] = []
+        for candidate in all {
+            let url = candidate.url
+            guard let bytes = try? Data(contentsOf: url), let doc = BackupSafetyPolicy.decode(bytes) else { continue }
+            // Recheck identity before modifying a visible file.
+            guard (try? Data(contentsOf: url)) == bytes else { continue }
+            if retained.contains(where: { equivalent($0, doc) }) || retained.count >= limit {
+                try fm.removeItem(at: url)
+                continue
+            }
+            if url.deletingLastPathComponent().standardizedFileURL.path != archive.standardizedFileURL.path {
+                let destination = archive.appendingPathComponent(url.lastPathComponent)
+                let target = fm.fileExists(atPath: destination.path)
+                    ? archive.appendingPathComponent("Yume-external-\(UUID().uuidString).plist") : destination
+                try fm.moveItem(at: url, to: target)
+            }
+            retained.append(doc)
+        }
+    }
+
+    static func entries(in archive: URL) -> [URL] {
+        ((try? candidates(archive)) ?? []).sorted { $0.modified > $1.modified }
+            .map(\.url).filter { url in
+                guard let bytes = try? Data(contentsOf: url) else { return false }
+                return BackupSafetyPolicy.decode(bytes) != nil
+            }
+    }
+
+    /// Store the exact bytes before any live data can be replaced.
+    static func preserve(_ bytes: Data, prefix: String, documents: URL, archive: URL) throws {
+        guard let doc = BackupSafetyPolicy.decode(bytes), prefixes.contains(prefix) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: archive, withIntermediateDirectories: true)
+        for url in entries(in: archive) {
+            if let existing = try? Data(contentsOf: url), let old = BackupSafetyPolicy.decode(existing),
+               equivalent(old, doc) {
+                try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+                try reconcile(documents: documents, archive: archive, protect: url)
+                return
+            }
+        }
+        let target = archive.appendingPathComponent(prefix + UUID().uuidString + ".plist")
+        try bytes.write(to: target, options: .atomic)
+        try reconcile(documents: documents, archive: archive, protect: target)
+    }
+}
+
 /// A valid historical manifest is read-only recovery, never a license to
 /// overwrite a broken current index. Existing chapter files remain untouched.
 enum OfflineManifestPolicy {
