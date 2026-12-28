@@ -4,6 +4,7 @@ import Foundation
 /// cooperative executor. Do not abandon a write once it has been dispatched.
 enum StorageIO {
     static let offline = DispatchQueue(label: "yume.offline.files", qos: .userInitiated)
+    static let verification = DispatchQueue(label: "yume.offline.verification", qos: .utility)
     static let downloads = DispatchQueue(label: "yume.download.queue", qos: .utility)
     static let backups = DispatchQueue(label: "yume.backup.files", qos: .utility)
 
