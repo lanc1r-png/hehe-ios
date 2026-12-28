@@ -7,6 +7,7 @@ struct MangaPage: Identifiable, Hashable {
     let width: CGFloat
     let height: CGFloat
     var sourcePage: Int? = nil
+    var missingLocal = false
 
     var commentPage: Int { sourcePage ?? id + 1 }
     var url: URL { urls[0] }
@@ -68,22 +69,42 @@ enum MangaService {
 
     /// Скачанная глава: страницы лежат файлами на телефоне, сеть не нужна.
     @MainActor
-    static func localPages(novel: Int, chapter: Int, site: LibSite = .current) async -> [MangaPage]? {
+    static func localPages(novel: Int, chapter: Int, site: LibSite = .current, allowPartial: Bool = false) async -> [MangaPage]? {
         let store = OfflineStore.manga
         guard store.accepts(novel, site: site) else { return nil }
         return await store.readChapter(novel: novel, chapter: chapter) { data -> [MangaPage]? in
             guard let root = J.obj(data) as? [String: Any],
                   let d = root["data"] as? [String: Any] else { return nil }
             let parsed = parse(d, bases: ["https://img3.cdnlibs.org"])
-            guard !parsed.isEmpty else { return nil }
+            let expected = pagePaths(d).count
+            guard !parsed.isEmpty, expected > 0, allowPartial || parsed.count == expected else { return nil }
+            let bySource = Dictionary(parsed.map { ($0.commentPage, $0) }, uniquingKeysWith: { first, _ in first })
             var out: [MangaPage] = []
-            for page in parsed {
-                let f = store.mangaPageFile(novel, chapter, page.id)
-                guard OfflineChapterPolicy.hasLocalFile(f) else { return nil }
-                out.append(MangaPage(id: page.id, urls: [f], width: page.width, height: page.height, sourcePage: page.sourcePage))
+            var available = 0
+            for ordinal in 1...expected {
+                if let page = bySource[ordinal] {
+                    let f = store.mangaPageFile(novel, chapter, page.id)
+                    let present = OfflineChapterPolicy.hasLocalFile(f)
+                    if present { available += 1 }
+                    else if !allowPartial { return nil }
+                    // Old manifests used compact filenames, but reader positions
+                    // must continue to represent the original source ordinal.
+                    out.append(MangaPage(id: ordinal - 1, urls: [f], width: page.width, height: page.height,
+                                         sourcePage: ordinal, missingLocal: !present))
+                } else {
+                    let absent = store.folder(novel).appendingPathComponent("\(chapter)_missing_\(ordinal).img")
+                    out.append(MangaPage(id: ordinal - 1, urls: [absent], width: 0, height: 0,
+                                         sourcePage: ordinal, missingLocal: true))
+                }
             }
-            return out
+            return available > 0 ? out : nil
         }
+    }
+
+    /// Source page order; used when deciding whether existing positional files
+    /// are compatible with a refreshed chapter manifest.
+    static func pagePaths(_ data: [String: Any]) -> [String] {
+        (data["pages"] as? [[String: Any]] ?? []).map { J.str($0["url"]) ?? J.str($0["image"]) ?? "" }
     }
 
     static func pages(slug: String, chapter c: NovelChapter) async throws -> [MangaPage] {

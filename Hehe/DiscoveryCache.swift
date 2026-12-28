@@ -188,9 +188,16 @@ final class DiscoveryCache: ObservableObject {
         let favorites = FavoritesStore.store(for: site).membership.value
         let history = Set(HistoryStore.store(for: site).items.map { $0.anime.id })
         let collected = LibraryCollectionsStore.shared.collections(site: site).reduce(into: Set<Int>()) { $0.formUnion($1.members) }
-        let seeds = known().map { anime in
-            (anime: anime, weight: seed(anime, historyIDs: history, favoriteIDs: favorites, collected: collected).weight)
-        }.sorted { $0.weight == $1.weight ? $0.anime.id < $1.anime.id : $0.weight > $1.weight }.map(\.anime)
+        var weighted: [(anime: Anime, weight: Int)] = []
+        for anime in known() {
+            let value = seed(anime, historyIDs: history, favoriteIDs: favorites, collected: collected)
+            weighted.append((anime: anime, weight: value.weight))
+        }
+        weighted.sort { lhs, rhs in
+            if lhs.weight == rhs.weight { return lhs.anime.id < rhs.anime.id }
+            return lhs.weight > rhs.weight
+        }
+        let seeds: [Anime] = weighted.map { $0.anime }
         _ = await enrichBatch(Array(seeds.prefix(18)), limit: 6, session: session, force: force)
         guard valid(session) else { await persistRecords(); return }
         var genres: [(id: Int, weight: Int)] = []

@@ -44,6 +44,40 @@ enum OfflineChapterPolicy {
         return resumeIndex(ids: ids, position: position, last: last)
     }
 
+    /// Unknown or non-adjacent links never trigger automatic chapter changes.
+    static func adjacent(from: Int, to: Int, order: [Int]) -> Bool {
+        guard from != to, let lhs = order.firstIndex(of: from), let rhs = order.firstIndex(of: to),
+              order.filter({ $0 == from }).count == 1, order.filter({ $0 == to }).count == 1 else { return false }
+        return abs(lhs - rhs) == 1
+    }
+
+    /// Keep a full cached index during a repair using only saved chapters.
+    static func mergeRepair<T>(incoming: [T], previous: [T], id: (T) -> Int) -> [T] {
+        let fresh = Dictionary(incoming.map { (id($0), $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<Int>()
+        var result = previous.filter { seen.insert(id($0)).inserted }.map { fresh[id($0)] ?? $0 }
+        result += incoming.filter { seen.insert(id($0)).inserted }
+        return result
+    }
+
+    enum Integrity: Equatable {
+        case ready(total: Int)
+        case incomplete(total: Int, missing: Int, damaged: Int)
+        case unreadable
+        var needsRepair: Bool {
+            if case .ready = self { return false }
+            return true
+        }
+        static func checked(total: Int, missing: Int, damaged: Int) -> Self {
+            guard total >= 0, missing >= 0, damaged >= 0, missing <= total, damaged <= total - missing else { return .unreadable }
+            return missing + damaged == 0 ? .ready(total: total) : .incomplete(total: total, missing: missing, damaged: damaged)
+        }
+    }
+
+    static func canPurge(confirmedEnd: Bool, protected: Bool, current: Bool, knownSource: Bool) -> Bool {
+        confirmedEnd && !protected && !current && knownSource
+    }
+
     static func hasLocalFile(_ url: URL) -> Bool {
         guard url.isFileURL,
               let values = try? FileManager.default.attributesOfItem(atPath: url.path)

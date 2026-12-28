@@ -204,7 +204,7 @@ final class OfflineStore: ObservableObject {
         do { try await persist(proposed) } catch { /* storageIssue remains visible */ }
     }
 
-    func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int, site: LibSite) async throws {
+    func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int, site: LibSite, repair: Bool = false) async throws {
         await gate.enter()
         defer { gate.leave() }
         try Task.checkCancellation()
@@ -222,8 +222,12 @@ final class OfflineStore: ObservableObject {
         e.files[chapter.id] = raw.count + extraBytes
         var incoming = chapters.map(\.saved)
         if !incoming.contains(where: { $0.id == chapter.id }) { incoming.append(chapter.saved) }
-        e.chapters = OfflineChapterPolicy.mergeMetadata(incoming: incoming, previous: e.chapters,
-                                                        downloaded: Set(e.files.keys), id: { $0.id })
+        if repair {
+            e.chapters = OfflineChapterPolicy.mergeRepair(incoming: incoming, previous: e.chapters, id: { $0.id })
+        } else {
+            e.chapters = OfflineChapterPolicy.mergeMetadata(incoming: incoming, previous: e.chapters,
+                                                            downloaded: Set(e.files.keys), id: { $0.id })
+        }
         e.updated = Date()
         var updatedEntries = entries
         updatedEntries[novel.id] = e

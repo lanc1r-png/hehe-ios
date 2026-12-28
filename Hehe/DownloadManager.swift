@@ -325,8 +325,14 @@ final class DownloadManager: ObservableObject {
         var list: [(OfflineStore, Int, Int, Date)] = []
         for st in [OfflineStore.shared, OfflineStore.manga] {
             for e in st.entries.values {
-                let key = st === OfflineStore.manga ? -e.novel.id : e.novel.id
-                for cid in e.files.keys where ReadStore.shared.isRead(key, cid) && !isProtected(store: st, novel: e.novel.id, chapter: cid) && ReadStore.shared.lastChapter(key) != cid {
+                guard let site = st.source(for: e.novel.id) else { continue }
+                let key = DownloadQueuePolicy.readKey(title: e.novel.id, site: site.key)
+                for cid in e.files.keys {
+                    guard OfflineChapterPolicy.canPurge(
+                        confirmedEnd: OfflineReadCompletion.contains(title: e.novel.id, chapter: cid, site: site),
+                        protected: isProtected(store: st, novel: e.novel.id, chapter: cid),
+                        current: ReadStore.shared.lastChapter(key) == cid,
+                        knownSource: true) else { continue }
                     list.append((st, e.novel.id, cid, e.updated))
                 }
             }
@@ -335,7 +341,9 @@ final class DownloadManager: ObservableObject {
         for (st, nid, cid, _) in list {
             if OfflineStore.usedBytes <= target { break }
             guard !Task.isCancelled else { return false }
-            if isProtected(store: st, novel: nid, chapter: cid) { continue }
+            guard let site = st.source(for: nid), OfflineReadCompletion.contains(title: nid, chapter: cid, site: site),
+                  ReadStore.shared.lastChapter(DownloadQueuePolicy.readKey(title: nid, site: site.key)) != cid,
+                  !isProtected(store: st, novel: nid, chapter: cid) else { continue }
             if !(await st.remove(novel: nid, chapter: cid)) { return false }
         }
         return OfflineStore.usedBytes <= target
@@ -362,10 +370,13 @@ final class DownloadManager: ObservableObject {
         for c in targets {
             let key = DownloadKey(site: site.key, title: novel.id, chapter: c.id)
             if let i = lookup[key] {
-                if i < jobs.count && jobs[i].state == .failed {
-                    jobs[i].state = .queued
-                    requeued = true
-                    jobs[i].error = nil
+                if i < jobs.count {
+                    if repair && !jobs[i].repair { jobs[i].repair = true; requeued = true }
+                    if jobs[i].state == .failed {
+                        jobs[i].state = .queued
+                        requeued = true
+                        jobs[i].error = nil
+                    }
                 }
                 continue
             }
@@ -440,7 +451,7 @@ final class DownloadManager: ObservableObject {
               let job = jobs.first(where: { $0.state == .queued }) {
             let limit = OfflineStore.limitBytes
             var hasRoom = limit <= 0 || OfflineStore.usedBytes < limit
-            if !hasRoom && OfflineStore.purgeMode {
+            if !hasRoom && OfflineStore.purgeMode && !job.repair {
                 hasRoom = await purgeRead(target: Int(Double(limit) * 0.9))
                 guard !Task.isCancelled, !paused, canDownload else { break }
                 guard jobs.first(where: { $0.state == .queued })?.id == job.id else { continue }
@@ -561,19 +572,32 @@ final class DownloadManager: ObservableObject {
             _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid), referer: job.site.referer)
         }
         try Task.checkCancellation()
-        try await store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes, site: job.site)
+        try await store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes, site: job.site, repair: job.repair)
     }
 
     /// Манга: все страницы главы кладём в файлы 〈глава〉_〈номер〉.img. Глава сохраняется, только если скачались все.
     private func downloadManga(_ job: Job, raw: Data, data d: [String: Any]) async throws {
         let c = job.chapter
         let pages = try await MangaService.resolvedPages(d, site: job.site)
-        if pages.isEmpty {
+        let expected = (d["pages"] as? [[String: Any]])?.count ?? 0
+        if expected == 0 || pages.count != expected {
             throw NSError(domain: "offline", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: "У главы нет страниц или она недоступна"])
+                          userInfo: [NSLocalizedDescriptionKey: "Источник вернул неполный список страниц. Сохранённые файлы не изменены."])
         }
         let store = job.store
         let nid = job.novel.id
+        let chapterFile = store.chapterFile(nid, c.id)
+        let expectedPaths = MangaService.pagePaths(d)
+        let conflict = await StorageIO.run(on: StorageIO.downloads) {
+            guard let existing = try? Data(contentsOf: chapterFile),
+                  let root = J.obj(existing) as? [String: Any],
+                  let old = root["data"] as? [String: Any] else { return false }
+            let paths = MangaService.pagePaths(old)
+            return !paths.isEmpty && paths != expectedPaths
+        }
+        if conflict {
+            throw NSError(domain: "offline", code: 7, userInfo: [NSLocalizedDescriptionKey: "Список страниц на сайте изменился. Старые файлы сохранены; полная замена требует отдельного действия."])
+        }
         try await StorageIO.perform { try FileManager.default.createDirectory(at: store.folder(nid), withIntermediateDirectories: true) }
         var bytes = 0
         var failedPages = 0
@@ -603,7 +627,7 @@ final class DownloadManager: ObservableObject {
             _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid), referer: job.site.referer)
         }
         try Task.checkCancellation()
-        try await store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes, site: job.site)
+        try await store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes, site: job.site, repair: job.repair)
     }
 
     nonisolated static func validImageData(_ data: Data) -> Bool {

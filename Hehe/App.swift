@@ -2270,7 +2270,7 @@ struct SettingsView: View {
             if offLimit > 0 {
                 rowDivider
                 segRow("При превышении", $offOverflow, [("refuse", "Отказаться"), ("purge", "Удалять прочитанное")])
-                textRow("Занято \(fmtBytes(OfflineStore.usedBytes)) из \(offLimit) ГБ. «Отказаться» — загрузка встанет на лимите, «Удалять прочитанное» — сначала сотрутся самые давние прочитанные главы.")
+                textRow("Занято \(fmtBytes(OfflineStore.usedBytes)) из \(offLimit) ГБ. «Отказаться» — загрузка встанет на лимите, «Удалять прочитанное» — сначала удалятся только главы, для которых зафиксирован конец чтения. Текущая и защищённые главы сохранятся.")
             }
             rowDivider
             toggleRow("wifi", "Только по Wi‑Fi", nil, $offWifi)
@@ -2305,7 +2305,7 @@ struct SettingsView: View {
         .confirmationDialog("Сбросить историю просмотра и чтения?", isPresented: $confirmHistory, titleVisibility: .visible) {
             Button("Сбросить", role: .destructive) {
                 ProgressStore.shared.clear(); HistoryStore.shared.clear()
-                HistoryStore.novels.clear(); HistoryStore.manga.clear(); HistoryStore.hentai.clear(); ReadStore.shared.clear(); ReadPosStore.shared.clear()
+                HistoryStore.novels.clear(); HistoryStore.manga.clear(); HistoryStore.hentai.clear(); ReadStore.shared.clear(); ReadPosStore.shared.clear(); OfflineReadCompletion.clear()
                 info = "История просмотра и чтения сброшена"
             }
         }
@@ -8853,6 +8853,7 @@ struct MangaReaderView: View {
     let chapters: [NovelChapter]
     private let offlineOnly: Bool
     private let sourceSite: LibSite
+    private let offlineOrder: [Int]
     private var readKey: Int { DownloadQueuePolicy.readKey(title: novel.id, site: sourceSite.key) }
     @State private var index: Int
     @State private var chapterPages = MangaChapterPages([])
@@ -8928,6 +8929,7 @@ struct MangaReaderView: View {
         self.chapters = chapters
         self.offlineOnly = offlineOnly
         self.sourceSite = sourceSite
+        self.offlineOrder = offlineOnly ? (OfflineStore.manga.entries[novel.id]?.chapters.map(\.id) ?? []) : []
         _titleMode = State(initialValue: UserDefaults.standard.string(forKey: "manga.mode.\(novel.id)") ?? "auto")
         let saved = UserDefaults.standard.data(forKey: "manga.tprefs.\(novel.id)")
             .flatMap { try? JSONDecoder().decode(MangaTitlePrefs.self, from: $0) }
@@ -8991,6 +8993,15 @@ struct MangaReaderView: View {
                 })
     }
 
+    private func canStep(from: Int, to: Int) -> Bool {
+        guard chapters.indices.contains(from), chapters.indices.contains(to) else { return false }
+        return !offlineOnly || OfflineChapterPolicy.adjacent(from: chapters[from].id, to: chapters[to].id, order: offlineOrder)
+    }
+    private func hasKnownNext(_ at: Int) -> Bool {
+        guard chapters.indices.contains(at), let i = offlineOrder.firstIndex(of: chapters[at].id) else { return false }
+        return i + 1 < offlineOrder.count
+    }
+
     private var chapter: NovelChapter? { chapters.indices.contains(index) ? chapters[index] : nil }
 
     /// Манхву, маньхуа и длинные полосы читаем лентой, обычную мангу листаем.
@@ -9045,7 +9056,7 @@ struct MangaReaderView: View {
         let origin = index
         let epoch = loadEpoch
         chapterWindow[origin] = pages
-        for i in [origin + 1, origin - 1] where chapters.indices.contains(i) {
+        for i in [origin + 1, origin - 1] where canStep(from: origin, to: i) {
             if Task.isCancelled || scenePhase != .active || index != origin || loadEpoch != epoch { return }
             if chapterWindow[i] != nil { continue }
             do {
@@ -9087,13 +9098,17 @@ struct MangaReaderView: View {
                           mangaSourcePage: list[n].commentPage)
         chapterPositions[chapters[target].id] = pos
         ReadPosStore.shared.set(readKey, pos)
+        if target == index && (vertical ? reachedEnd : shown >= pages.count),
+           !list.contains(where: { $0.missingLocal }) {
+            OfflineReadCompletion.mark(title: novel.id, chapter: chapters[target].id, site: sourceSite)
+        }
     }
 
     private func updateStrip(_ key: ReaderStripKey, fraction: Double, end: Bool) {
         guard chapter?.id == loadedChapterID, !loading, vertical,
               let target = chapters.firstIndex(where: { $0.id == key.chapterID }) else { return }
         if target != index {
-            guard options.seamlessEnabled, abs(target - index) == 1, let next = chapterWindow[target], !next.isEmpty else { return }
+            guard options.seamlessEnabled, abs(target - index) == 1, canStep(from: index, to: target), let next = chapterWindow[target], !next.isEmpty else { return }
             // Commit the source chapter only when its page reaches the top
             // of the viewport, not when it is prefetched.
             persistPos()
@@ -9122,8 +9137,14 @@ struct MangaReaderView: View {
         persistPos()
     }
 
-    private func changeChapter(_ n: Int, keepAuto: Bool = false) {
+    private func changeChapter(_ n: Int, keepAuto: Bool = false, explicitSelection: Bool = false) {
         guard chapters.indices.contains(n), n != index else { return }
+        guard explicitSelection || canStep(from: index, to: n) else {
+            if autoOn { setAuto(false) }
+            chromeHidden = false
+            if !keepAuto { showChapters = true }
+            return
+        }
         if pendingBookmark?.chapterID != chapters[n].id { pendingBookmark = nil }
         persistPos(snapshot: true)
         ReadPosStore.shared.flush()
@@ -9193,6 +9214,10 @@ struct MangaReaderView: View {
 
     private func setAuto(_ on: Bool) {
         if on && (!vertical || loading || pages.isEmpty || scenePhase != .active) { return }
+        if on && pages.contains(where: { $0.missingLocal }) {
+            autoNote = "Автопрокрутка остановлена: часть страниц отсутствует."
+            return
+        }
         autoOn = on
         if on {
             scroller.speed = CGFloat(effSpeed)
@@ -9200,12 +9225,15 @@ struct MangaReaderView: View {
             scroller.imagesReady = { pagesReady() }
             scroller.onEnd = {
                 guard autoMayRun, reachedEnd else { return false }
-                if effAutoNext && index + 1 < chapters.count {
+                if effAutoNext && canStep(from: index, to: index + 1) {
                     Haptics.tap()
                     changeChapter(index + 1, keepAuto: true)
                 } else {
                     setAuto(false)
                     chromeHidden = false
+                    if offlineOnly && effAutoNext && (index + 1 < chapters.count || hasKnownNext(index)) {
+                        autoNote = "Следующая глава недоступна офлайн. Выберите скачанную главу."
+                    }
                 }
                 return true
             }
@@ -9304,11 +9332,13 @@ struct MangaReaderView: View {
     private func endCard(onTap: @escaping (CGFloat) -> Void, chapterIndex: Int? = nil) -> some View {
         let endIndex = chapterIndex ?? index
         return VStack(spacing: 14) {
-            Text(endIndex + 1 < chapters.count ? "Глава закончилась" : (offlineOnly ? "Это последняя скачанная глава" : "Это последняя глава"))
+            Text(offlineOnly && !canStep(from: endIndex, to: endIndex + 1) && (hasKnownNext(endIndex) || endIndex + 1 < chapters.count)
+                 ? "Следующая глава не скачана или порядок не подтверждён"
+                 : endIndex + 1 < chapters.count ? "Глава закончилась" : (offlineOnly ? "Это последняя скачанная глава" : "Это последняя глава"))
                 .font(.subheadline).foregroundStyle(.white.opacity(0.7))
             if endIndex + 1 < chapters.count {
                 Button { Haptics.tap(); changeChapter(endIndex + 1) } label: {
-                    Label(offlineOnly ? "Следующая скачанная глава" : "Следующая глава", systemImage: "chevron.right.circle.fill")
+                    Label(offlineOnly && !canStep(from: endIndex, to: endIndex + 1) ? "Выбрать скачанную главу" : "Следующая глава", systemImage: "chevron.right.circle.fill")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -9475,7 +9505,7 @@ struct MangaReaderView: View {
         guard !mark.isText, let target = chapters.firstIndex(where: { $0.id == mark.chapterID }) else { return }
         if target != index {
             pendingBookmark = mark
-            changeChapter(target)
+            changeChapter(target, explicitSelection: true)
         } else if !pages.isEmpty {
             let n = mark.mangaSourcePage.flatMap { source in pages.firstIndex(where: { $0.commentPage == source }) } ?? mark.position
             seek(n)
@@ -9933,7 +9963,13 @@ struct MangaReaderView: View {
             }
 
             VStack {
-                if !chromeHidden { topBar.transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity)) }
+                if !chromeHidden {
+                    topBar.transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
+                    if offlineOnly, pages.contains(where: { $0.missingLocal }) {
+                        Label("Часть страниц отсутствует. Остальные доступны.", systemImage: "exclamationmark.triangle")
+                            .font(.caption).padding(8).mangaReaderGlass(Capsule())
+                    }
+                }
                 Spacer()
                 if !chromeHidden { lowerChrome.transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity)) }
                 else if let page = ReaderChromePolicy.hiddenProgressPage(
@@ -10032,7 +10068,7 @@ struct MangaReaderView: View {
             MangaChapterPicker(chapters: chapters, current: index, readKey: readKey) { i in
                 guard i != index else { return }
                 Haptics.tap()
-                changeChapter(i)
+                changeChapter(i, explicitSelection: true)
             }
         }
         .alert("Комментарии к скачанной главе", isPresented: Binding(
@@ -10191,7 +10227,7 @@ struct MangaReaderView: View {
         scroller.scrollView = nil
         do {
             let result: [MangaPage]
-            if let local = await MangaService.localPages(novel: novel.id, chapter: ch.id, site: sourceSite) { result = local }
+            if let local = await MangaService.localPages(novel: novel.id, chapter: ch.id, site: sourceSite, allowPartial: offlineOnly) { result = local }
             else if offlineOnly { throw OfflineChapterPolicy.LocalError.unavailable }
             else if let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch) }
             else { throw APIError.badURL }
@@ -10988,6 +11024,7 @@ struct NovelReaderView: View {
     let novel: Anime
     let chapters: [NovelChapter]
     private let offlineOnly: Bool
+    private let offlineOrder: [Int]
     @State private var index: Int
     @State private var blocks: [ReaderBlock] = []
     @State private var loading = true
@@ -11039,6 +11076,7 @@ struct NovelReaderView: View {
         self.novel = novel
         self.chapters = chapters
         self.offlineOnly = offlineOnly
+        self.offlineOrder = offlineOnly ? (OfflineStore.shared.entries[novel.id]?.chapters.map(\.id) ?? []) : []
         _index = State(initialValue: min(max(start, 0), max(chapters.count - 1, 0)))
     }
 
@@ -11190,10 +11228,22 @@ struct NovelReaderView: View {
         }
         ReadPosStore.shared.set(novel.id, ReadPos(c: chapterID, p: fields.offset, b: fields.block,
                                                 pct: pct, t: Int(Date().timeIntervalSince1970), novelAnchor: readingAnchor))
+        if readingAnchor == .end { OfflineReadCompletion.mark(title: novel.id, chapter: chapterID, site: .ranobe) }
     }
 
-    private func changeChapter(_ target: Int, anchor: NovelReadingAnchor? = nil) {
+    private var hasKnownNext: Bool {
+        guard chapters.indices.contains(index), let i = offlineOrder.firstIndex(of: chapters[index].id) else { return false }
+        return i + 1 < offlineOrder.count
+    }
+
+    private func canStep(to target: Int) -> Bool {
+        guard chapters.indices.contains(index), chapters.indices.contains(target) else { return false }
+        return !offlineOnly || OfflineChapterPolicy.adjacent(from: chapters[index].id, to: chapters[target].id, order: offlineOrder)
+    }
+
+    private func changeChapter(_ target: Int, anchor: NovelReadingAnchor? = nil, explicitSelection: Bool = false) {
         guard chapters.indices.contains(target), target != index else { return }
+        guard explicitSelection || canStep(to: target) else { listPresented = true; return }
         persistPos()
         ReadPosStore.shared.flush()
         // Invalidate before changing index; old callbacks cannot write a new chapter.
@@ -11292,7 +11342,7 @@ struct NovelReaderView: View {
         if ci == index {
             setMode("pages", anchor: anchor)
         } else {
-            changeChapter(ci, anchor: anchor)
+            changeChapter(ci, anchor: anchor, explicitSelection: true)
             mode = "pages"
         }
     }
@@ -11362,11 +11412,13 @@ struct NovelReaderView: View {
 
     private var endPage: some View {
         VStack(spacing: 16) {
-            Text(index + 1 < chapters.count ? "Глава закончилась" : "Это последняя глава")
+            Text(offlineOnly && !canStep(to: index + 1) && (hasKnownNext || index + 1 < chapters.count)
+                 ? "Следующая глава не скачана или порядок не подтверждён"
+                 : index + 1 < chapters.count ? "Глава закончилась" : (offlineOnly ? "Это последняя скачанная глава" : "Это последняя глава"))
                 .font(.subheadline).opacity(0.7)
             if index + 1 < chapters.count {
                 Button { Haptics.tap(); changeChapter(index + 1) } label: {
-                    Text("Следующая глава")
+                    Text(offlineOnly && !canStep(to: index + 1) ? "Выбрать скачанную главу" : "Следующая глава")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -11498,13 +11550,17 @@ struct NovelReaderView: View {
                             VStack(spacing: 0) {
                                 if index < chapters.count - 1 {
                                     Button { changeChapter(index + 1) } label: {
-                                        Text("Следующая глава")
+                                        Text(offlineOnly && !canStep(to: index + 1) ? "Выбрать скачанную главу" : "Следующая глава")
                                             .font(.subheadline.weight(.semibold))
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 12)
                                             .background(Theme.accent.opacity(0.25), in: Capsule())
                                     }
                                     .padding(.top, 16)
+                                }
+                                if offlineOnly && !canStep(to: index + 1) && (hasKnownNext || index + 1 < chapters.count) {
+                                    Text("Следующая глава не скачана или порядок не подтверждён")
+                                        .font(.caption).foregroundStyle(.secondary).padding(.top, 12)
                                 }
                                 Color.clear.frame(height: 90)
                             }
@@ -11617,7 +11673,7 @@ struct NovelReaderView: View {
         }
         .sheet(isPresented: $listPresented) {
             MangaChapterPicker(chapters: chapters, current: index, readKey: novel.id) { target in
-                changeChapter(target)
+                changeChapter(target, explicitSelection: true)
             }
         }
         .sheet(isPresented: $showReaderSettings) {
