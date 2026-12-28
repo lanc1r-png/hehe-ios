@@ -285,6 +285,7 @@ struct FavoritesView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     header
+                    OfflineLibraryShortcut(showWhenEmpty: true)
                     Picker("Раздел избранного", selection: $showCollections) {
                         Text("Библиотека").tag(false)
                         Text("Коллекции").tag(true)

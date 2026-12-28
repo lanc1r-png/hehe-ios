@@ -68,8 +68,9 @@ enum MangaService {
 
     /// Скачанная глава: страницы лежат файлами на телефоне, сеть не нужна.
     @MainActor
-    static func localPages(novel: Int, chapter: Int) async -> [MangaPage]? {
+    static func localPages(novel: Int, chapter: Int, site: LibSite = .current) async -> [MangaPage]? {
         let store = OfflineStore.manga
+        guard store.accepts(novel, site: site) else { return nil }
         return await store.readChapter(novel: novel, chapter: chapter) { data -> [MangaPage]? in
             guard let root = J.obj(data) as? [String: Any],
                   let d = root["data"] as? [String: Any] else { return nil }

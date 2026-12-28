@@ -5,6 +5,7 @@ private struct OfflineReaderStart: Identifiable {
     let novel: Anime
     let chapters: [NovelChapter]
     let start: Int
+    let site: LibSite
 }
 
 /// Only the local manifest and local cover are used here. The catalog detail
@@ -19,34 +20,67 @@ struct OfflineTitleView: View {
     @State private var saved: [NovelChapter] = []
     @State private var loadedRevision: UInt64?
     @State private var chapterToRemove: NovelChapter?
+    @State private var chosenSite: LibSite?
+    @State private var showSource = false
+    @State private var sourceError: String?
+    @ObservedObject private var privacy = PrivacyStore.shared
 
     private var isManga: Bool { store === OfflineStore.manga }
+    private var source: LibSite? { store.source(for: novelID) ?? chosenSite }
+    private var hidden: Bool {
+        let keys = source.map { [$0.key] } ?? (isManga ? ["manga", "hentai"] : ["ranobe"])
+        return keys.contains { privacy.rules.hidden(novelID, site: $0) }
+    }
+    private func readKey(_ site: LibSite) -> Int { DownloadQueuePolicy.readKey(title: novelID, site: site.key) }
+    private func choose(_ site: LibSite) {
+        chosenSite = site
+        // Do not change the manifest during a conflicting queued transfer.
+        if downloads.jobs.contains(where: { $0.novel.id == novelID && $0.site.isManga == isManga && $0.site != site }) {
+            sourceError = "Источник выбран для этого сеанса. Есть загрузки другого источника."
+            return
+        }
+        Task {
+            if !(await store.assignSource(novelID, site: site)) {
+                sourceError = "Источник выбран для этого сеанса, но индекс записать не удалось."
+            }
+        }
+    }
 
     var body: some View {
         List {
-            if let entry = store.entries[novelID] {
+            if hidden {
+                Text("Тайтл скрыт настройками приватности.").foregroundStyle(.secondary)
+            } else if let entry = store.entries[novelID] {
                 let chapters = saved.filter { entry.files[$0.id] != nil }
-                let resume = OfflineChapterPolicy.resumeIndex(ids: chapters.map(\.id),
-                    position: ReadPosStore.shared.get(entry.novel.readKey)?.c,
-                    last: read.lastChapter(entry.novel.readKey))
+                let key = source.map(readKey)
+                let position = key.flatMap { ReadPosStore.shared.get($0) }
+                let last = key.flatMap { read.lastChapter($0) }
+                let resume = OfflineChapterPolicy.continueIndex(ids: chapters.map(\.id), metadata: entry.chapters.map(\.id),
+                    position: position?.c, percent: position?.pct, last: last)
                 Section {
+                    if let issue = store.storageIssue { Label(issue, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
                     HStack(spacing: 14) {
                         RemoteImage(url: store.coverURL(novelID), maxPixel: 320)
                             .frame(width: 76, height: 110)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         VStack(alignment: .leading, spacing: 6) {
                             Text(entry.novel.displayTitle).font(.headline)
-                            Label("Сохранено на устройстве", systemImage: "internaldrive.fill")
+                            Label(source.map { $0.title + " · На устройстве" } ?? "На устройстве", systemImage: "internaldrive.fill")
                                 .font(.footnote).foregroundStyle(.secondary)
                             Text("\(chapters.count) гл. · \(fmtBytes(entry.files.values.reduce(0, +)))")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    if let resume {
+                    if source == nil {
+                        Button { showSource = true } label: { Label("Указать источник скачанных глав", systemImage: "book.closed") }
+                        Text("В старом индексе не записан источник. Выберите его, чтобы история и закладки не смешивались.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let sourceError { Text(sourceError).font(.caption).foregroundStyle(.orange) }
+                    if let resume, let site = source {
                         Button {
-                            reader = OfflineReaderStart(novel: entry.novel, chapters: chapters, start: resume)
+                            reader = OfflineReaderStart(novel: entry.novel, chapters: chapters, start: resume, site: site)
                         } label: {
-                            Label(read.lastChapter(entry.novel.readKey) == nil ? "Начать читать" : "Продолжить · \(chapters[resume].title)",
+                            Label(last == nil && position == nil ? "Начать читать" : "Продолжить · \(chapters[resume].title)",
                                   systemImage: "book.fill")
                                 .frame(minHeight: 44)
                         }
@@ -58,7 +92,8 @@ struct OfflineTitleView: View {
                             chapter.name.localizedStandardContains(query) {
                             Button {
                                 guard let index = chapters.firstIndex(where: { $0.id == chapter.id }) else { return }
-                                reader = OfflineReaderStart(novel: entry.novel, chapters: chapters, start: index)
+                                guard let site = source else { showSource = true; return }
+                                reader = OfflineReaderStart(novel: entry.novel, chapters: chapters, start: index, site: site)
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -67,7 +102,7 @@ struct OfflineTitleView: View {
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                     Spacer()
-                                    Image(systemName: downloads.isProtected(store: store, novel: novelID, chapter: chapter.id) ? "lock.fill" : (read.isRead(entry.novel.readKey, chapter.id) ? "checkmark.circle.fill" : "book"))
+                                    Image(systemName: downloads.isProtected(store: store, novel: novelID, chapter: chapter.id) ? "lock.fill" : ((key.map { read.isRead($0, chapter.id) } ?? false) ? "checkmark.circle.fill" : "book"))
                                         .foregroundStyle(Theme.accent)
                                 }
                                 .frame(minHeight: 44)
@@ -80,9 +115,9 @@ struct OfflineTitleView: View {
                                 } label: {
                                     Label(downloads.isProtected(store: store, novel: novelID, chapter: chapter.id) ? "Снять защиту от автоочистки" : "Защитить от автоочистки", systemImage: "lock")
                                 }
-                                if LibSite.current.isBook, (LibSite.current.isManga == isManga) {
+                                if let site = source, store.source(for: novelID) != nil {
                                     Button {
-                                        downloads.enqueue(novel: entry.novel, all: chapters, targets: [chapter], repair: true)
+                                        downloads.enqueue(novel: entry.novel, all: chapters, targets: [chapter], site: site, repair: true)
                                     } label: { Label("Проверить и восстановить файлы", systemImage: "wrench.and.screwdriver") }
                                 }
                             }
@@ -121,9 +156,14 @@ struct OfflineTitleView: View {
             Button("Удалить", role: .destructive) { Task { await store.remove(novel: novelID, chapter: chapter.id) } }
             Button("Отмена", role: .cancel) {}
         }
+        .confirmationDialog("Источник старых загрузок", isPresented: $showSource, titleVisibility: .visible) {
+            Button("MangaLib") { choose(.manga) }
+            Button("HentaiLib") { choose(.hentai) }
+            Button("Отмена", role: .cancel) {}
+        } message: { Text("Выберите сайт, с которого скачивали этот тайтл. Файлы не изменятся.") }
         .fullScreenCover(item: $reader) { selection in
             if isManga {
-                MangaReaderView(novel: selection.novel, chapters: selection.chapters, start: selection.start, offlineOnly: true)
+                MangaReaderView(novel: selection.novel, chapters: selection.chapters, start: selection.start, offlineOnly: true, sourceSite: selection.site)
             } else {
                 NovelReaderView(novel: selection.novel, chapters: selection.chapters, start: selection.start, offlineOnly: true)
             }

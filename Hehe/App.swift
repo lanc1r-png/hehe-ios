@@ -2629,8 +2629,8 @@ final class HistoryStore: ObservableObject {
         }
     }
 
-    func recordChapter(anime: Anime, chapterID: Int, title: String) {
-        FavMetaStore.shared.markOpened(anime, part: chapterID)
+    func recordChapter(anime: Anime, chapterID: Int, title: String, site: LibSite = .current) {
+        FavMetaStore.shared.markOpened(anime, part: chapterID, site: site)
         items.removeAll { $0.anime.id == anime.id }
         items.insert(HistoryItem(anime: anime, episodeID: chapterID, episodeTitle: title, updated: Date()), at: 0)
         if let item = items.first { visits.record(item.anime.id, item.episodeID, at: item.updated) }
@@ -7219,7 +7219,7 @@ struct OfflineLibraryView: View {
     @ObservedObject var store: OfflineStore
 
     var body: some View {
-        SavedDownloadsView(scope: store === OfflineStore.manga ? .manga : .ranobe)
+        SavedDownloadsView(scope: .all)
     }
 }
 
@@ -7240,7 +7240,7 @@ final class NovelDetailViewModel: ObservableObject {
         let site = LibSite.current
         let store = OfflineStore.current
         guard let slug = anime.slugUrl else {
-            let saved = await store.savedChapters(anime.id)
+            let saved = store.accepts(anime, site: site) ? await store.savedChapters(anime.id) : []
             guard !Task.isCancelled, site == LibSite.current else { isLoading = false; return }
             chapters = saved
             offline = !saved.isEmpty
@@ -7256,11 +7256,11 @@ final class NovelDetailViewModel: ObservableObject {
             chapters = list
             offline = false
             guard !Task.isCancelled, site == LibSite.current else { isLoading = false; return }
-            await store.refresh(novel: anime, chapters: list)
+            await store.refresh(novel: anime, chapters: list, site: site)
             guard !Task.isCancelled, site == LibSite.current else { isLoading = false; return }
             DownloadManager.shared.observedChapters(novel: anime, chapters: list, site: site)
         } catch {
-            let saved = await store.savedChapters(anime.id)
+            let saved = store.accepts(anime, site: site) ? await store.savedChapters(anime.id) : []
             guard !Task.isCancelled, site == LibSite.current else { isLoading = false; return }
             if saved.isEmpty {
                 self.error = error.localizedDescription
@@ -8852,6 +8852,8 @@ struct MangaReaderView: View {
     let novel: Anime
     let chapters: [NovelChapter]
     private let offlineOnly: Bool
+    private let sourceSite: LibSite
+    private var readKey: Int { DownloadQueuePolicy.readKey(title: novel.id, site: sourceSite.key) }
     @State private var index: Int
     @State private var chapterPages = MangaChapterPages([])
     private var pages: [MangaPage] { chapterPages.pages }
@@ -8921,10 +8923,11 @@ struct MangaReaderView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(novel: Anime, chapters: [NovelChapter], start: Int, offlineOnly: Bool = false) {
+    init(novel: Anime, chapters: [NovelChapter], start: Int, offlineOnly: Bool = false, sourceSite: LibSite = .current) {
         self.novel = novel
         self.chapters = chapters
         self.offlineOnly = offlineOnly
+        self.sourceSite = sourceSite
         _titleMode = State(initialValue: UserDefaults.standard.string(forKey: "manga.mode.\(novel.id)") ?? "auto")
         let saved = UserDefaults.standard.data(forKey: "manga.tprefs.\(novel.id)")
             .flatMap { try? JSONDecoder().decode(MangaTitlePrefs.self, from: $0) }
@@ -9048,7 +9051,7 @@ struct MangaReaderView: View {
             do {
                 let ch = chapters[i]
                 let result: [MangaPage]
-                if let local = await MangaService.localPages(novel: novel.id, chapter: ch.id) { result = local }
+                if let local = await MangaService.localPages(novel: novel.id, chapter: ch.id, site: sourceSite) { result = local }
                 else if !offlineOnly, let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch) }
                 else { continue }
                 guard !Task.isCancelled, scenePhase == .active, index == origin, loadEpoch == epoch, options.seamlessEnabled else { return }
@@ -9083,7 +9086,7 @@ struct MangaReaderView: View {
                           mangaFraction: vertical ? fraction : (stripPosition.page == n ? stripPosition.fraction : nil),
                           mangaSourcePage: list[n].commentPage)
         chapterPositions[chapters[target].id] = pos
-        ReadPosStore.shared.set(novel.readKey, pos)
+        ReadPosStore.shared.set(readKey, pos)
     }
 
     private func updateStrip(_ key: ReaderStripKey, fraction: Double, end: Bool) {
@@ -9102,7 +9105,7 @@ struct MangaReaderView: View {
             chapterPages = MangaChapterPages(next)
             loadedChapterID = chapters[target].id
             chapterWindow = chapterWindow.filter { abs($0.key - target) <= 1 }
-            ReadStore.shared.mark(novel.readKey, chapters[target].id)
+            ReadStore.shared.mark(readKey, chapters[target].id)
             if !offlineOnly { SiteSync.view(novelID: novel.id, chapterID: chapters[target].id) }
             scheduleHistory(chapters[target])
             if !offlineOnly { DownloadManager.shared.prefetch(novel: novel, chapters: chapters, index: target) }
@@ -9443,7 +9446,7 @@ struct MangaReaderView: View {
     private var pageBookmark: Bookmark? {
         guard let ch = chapter, let page = activePage else { return nil }
         let fraction = vertical ? stripPosition.fraction : 0
-        return bookmarks.forTitle(novel.readKey).first {
+        return bookmarks.forTitle(readKey).first {
             !$0.isText && $0.chapterID == ch.id &&
             ($0.mangaSourcePage ?? $0.position + 1) == page.commentPage &&
             abs(($0.mangaFraction ?? 0) - fraction) < (vertical ? 0.015 : 1)
@@ -9454,13 +9457,13 @@ struct MangaReaderView: View {
         guard let ch = chapter, !loading, !pages.isEmpty else { return }
         let anchor = vertical ? measuredStripPosition : MangaStripPosition(page: min(source ?? current, pages.count - 1))
         let page = pages[min(max(anchor.page, 0), pages.count - 1)]
-        if let existing = bookmarks.forTitle(novel.readKey).first(where: {
+        if let existing = bookmarks.forTitle(readKey).first(where: {
             !$0.isText && $0.chapterID == ch.id &&
             ($0.mangaSourcePage ?? $0.position + 1) == page.commentPage &&
             abs(($0.mangaFraction ?? 0) - anchor.fraction) < (vertical ? 0.015 : 1)
         }) { bookmarks.remove(existing.id) }
         else {
-            bookmarks.add(Bookmark(titleKey: novel.readKey, chapterID: ch.id,
+            bookmarks.add(Bookmark(titleKey: readKey, chapterID: ch.id,
                                    chapterLabel: ch.title, position: page.id, isText: false,
                                    snippet: "", note: "", created: Date(),
                                    mangaFraction: vertical ? anchor.fraction : nil, mangaSourcePage: page.commentPage))
@@ -9527,7 +9530,7 @@ struct MangaReaderView: View {
         guard !savingPage, let target = exportTarget(source: source) else { return }
         pauseForInteraction()
         Haptics.tap()
-        let referer = LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer
+        let referer = sourceSite.referer
         let filename = "manga-\(novel.id)-chapter-\(target.chapterID)-page-\(target.page.commentPage)"
         savingPage = true
         pageSaveNotice = nil
@@ -9588,7 +9591,7 @@ struct MangaReaderView: View {
         pendingVisionJump = nil
         visionSession = ReaderVisionSession(mode: mode, chapterID: actualChapter, pages: actualPages,
                                             start: start, rtl: options.rtl,
-                                            referer: LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer)
+                                            referer: sourceSite.referer)
     }
 
     private func returnFromVision() {
@@ -9645,7 +9648,7 @@ struct MangaReaderView: View {
                 if visibleSourceIndices.count > 1 {
                     ForEach(visibleSourceIndices, id: \.self) { source in
                         let p = pages[source].commentPage
-                        let marked = bookmarks.forTitle(novel.readKey).contains {
+                        let marked = bookmarks.forTitle(readKey).contains {
                             !$0.isText && $0.chapterID == chapter?.id && ($0.mangaSourcePage ?? $0.position + 1) == p
                         }
                         Button { toggleBookmark(source: source) } label: {
@@ -10026,7 +10029,7 @@ struct MangaReaderView: View {
                                 options: advancedBinding, detected: automaticStrip ? "лента" : "страницы", resetTitle: resetTitleSettings)
         }
         .sheet(isPresented: $showChapters) {
-            MangaChapterPicker(chapters: chapters, current: index, readKey: novel.readKey) { i in
+            MangaChapterPicker(chapters: chapters, current: index, readKey: readKey) { i in
                 guard i != index else { return }
                 Haptics.tap()
                 changeChapter(i)
@@ -10035,7 +10038,7 @@ struct MangaReaderView: View {
         .alert("Комментарии к скачанной главе", isPresented: Binding(
             get: { pendingComments != nil }, set: { if !$0 { pendingComments = nil } }
         ), presenting: pendingComments) { request in
-            if LibSite.current.isManga {
+            if LibSite.current == sourceSite {
                 Button("Загрузить комментарии") {
                     guard request.chapterID == loadedChapterID, !loading else { return }
                     commentsContext = request
@@ -10043,9 +10046,9 @@ struct MangaReaderView: View {
             }
             Button("Закрыть", role: .cancel) {}
         } message: { _ in
-            Text(LibSite.current.isManga
-                 ? "Для комментариев нужен интернет. Источник — \(LibSite.current.title). Страницы останутся на устройстве."
-                 : "Откройте скачанную главу с выбранной платформы манги, чтобы загрузить комментарии.")
+            Text(LibSite.current == sourceSite
+                 ? "Для комментариев нужен интернет. Источник — \(sourceSite.title). Страницы останутся на устройстве."
+                 : "Для комментариев переключитесь на исходную платформу. Скачанная глава доступна без переключения.")
         }
         .sheet(item: $commentsContext) { context in
             if let c = chapters.first(where: { $0.id == context.chapterID }) {
@@ -10057,7 +10060,7 @@ struct MangaReaderView: View {
             }
         }
         .sheet(isPresented: $showBookmarks) {
-            BookmarksSheet(titleKey: novel.readKey, titleName: novel.displayTitle, showHighlights: false,
+            BookmarksSheet(titleKey: readKey, titleName: novel.displayTitle, showHighlights: false,
                            onBookmark: openBookmark, onHighlight: { _ in })
         }
         .alert("Сохранение страницы", isPresented: Binding(get: { pageSaveAlert != nil }, set: { if !$0 { pageSaveAlert = nil } })) {
@@ -10159,7 +10162,7 @@ struct MangaReaderView: View {
 
     private func scheduleHistory(_ ch: NovelChapter) {
         historyTask?.cancel()
-        HistoryStore.current.recordChapter(anime: novel, chapterID: ch.id, title: ch.title)
+        HistoryStore.store(for: sourceSite).recordChapter(anime: novel, chapterID: ch.id, title: ch.title, site: sourceSite)
     }
 
     private func load() async {
@@ -10170,7 +10173,7 @@ struct MangaReaderView: View {
         let bookmark = pendingBookmark?.chapterID == ch.id ? pendingBookmark : nil
         let saved = bookmark.map { ReadPos(c: ch.id, p: $0.position, b: 0, pct: 0, t: 0,
                                             mangaFraction: $0.mangaFraction, mangaSourcePage: $0.mangaSourcePage) }
-            ?? chapterPositions[ch.id] ?? ReadPosStore.shared.get(novel.readKey).flatMap { $0.c == ch.id ? $0 : nil }
+            ?? chapterPositions[ch.id] ?? ReadPosStore.shared.get(readKey).flatMap { $0.c == ch.id ? $0 : nil }
         prefetchWindow.cancel()
         stripProjection.clear()
         loading = true
@@ -10188,7 +10191,7 @@ struct MangaReaderView: View {
         scroller.scrollView = nil
         do {
             let result: [MangaPage]
-            if let local = await MangaService.localPages(novel: novel.id, chapter: ch.id) { result = local }
+            if let local = await MangaService.localPages(novel: novel.id, chapter: ch.id, site: sourceSite) { result = local }
             else if offlineOnly { throw OfflineChapterPolicy.LocalError.unavailable }
             else if let slug = novel.slugUrl { result = try await MangaService.pages(slug: slug, chapter: ch) }
             else { throw APIError.badURL }
@@ -10205,7 +10208,7 @@ struct MangaReaderView: View {
                 if bookmark != nil { pendingBookmark = nil }
                 sliderValue = Double(current)
                 loadedChapterID = ch.id
-                ReadStore.shared.mark(novel.readKey, ch.id)
+                ReadStore.shared.mark(readKey, ch.id)
                 if !offlineOnly { SiteSync.view(novelID: novel.id, chapterID: ch.id) }
                 scheduleHistory(ch)
                 if !offlineOnly { DownloadManager.shared.prefetch(novel: novel, chapters: chapters, index: index) }
@@ -11638,7 +11641,7 @@ struct NovelReaderView: View {
                                     if store.isDownloaded(novel.id, cur.id) {
                                         Task { await store.remove(novel: novel.id, chapter: cur.id) }
                                     } else {
-                                        DownloadManager.shared.enqueue(novel: novel, all: chapters, targets: [cur])
+                                        DownloadManager.shared.enqueue(novel: novel, all: chapters, targets: [cur], site: .ranobe)
                                     }
                                 })
         }
@@ -11683,7 +11686,7 @@ struct NovelReaderView: View {
 
     private func scheduleHistory(_ ch: NovelChapter) {
         historyTask?.cancel()
-        HistoryStore.novels.recordChapter(anime: novel, chapterID: ch.id, title: ch.title)
+        HistoryStore.novels.recordChapter(anime: novel, chapterID: ch.id, title: ch.title, site: .ranobe)
     }
 
     private func load() async {

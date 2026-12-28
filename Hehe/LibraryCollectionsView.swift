@@ -80,7 +80,7 @@ struct LibraryCollectionsPanel: View {
         var result: [Int: LibraryFacts] = [:]
         for a in favorites {
             result[a.id] = store.facts(a, site: site, history: historyByID[a.id], meta: meta, read: read,
-                                       downloaded: site.isBook && offlineStore.downloadedCount(a.id) > 0,
+                                       downloaded: site.isBook && offlineStore.accepts(a, site: site) && offlineStore.downloadedCount(a.id) > 0,
                                        allowUpdates: !privacy.rules.hides("updates"))
         }
         return result

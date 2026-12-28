@@ -25,6 +25,13 @@ struct OfflineChapterPolicyTests {
         try Data([1, 2, 3]).write(to: file)
         precondition(OfflineChapterPolicy.hasLocalFile(file))
         precondition(!OfflineChapterPolicy.hasLocalFile(root))
+        precondition(OfflineChapterPolicy.sourceKey(storage: "manga", saved: nil) == nil)
+        precondition(OfflineChapterPolicy.sourceKey(storage: "manga", saved: "hentai") == "hentai")
+        precondition(OfflineChapterPolicy.sourceKey(storage: "manga", saved: "ranobe") == nil)
+        precondition(OfflineChapterPolicy.sourceKey(storage: "ranobe", saved: nil) == "ranobe")
+        precondition(OfflineChapterPolicy.continueIndex(ids: [1, 2, 4], metadata: [1, 2, 3, 4], position: 1, percent: 100, last: 1) == 1)
+        precondition(OfflineChapterPolicy.continueIndex(ids: [1, 2, 4], metadata: [1, 2, 3, 4], position: 2, percent: 100, last: 2) == 1)
+        precondition(OfflineChapterPolicy.continueIndex(ids: [1, 2, 4], metadata: [1, 2, 3, 4], position: 1, percent: 90, last: 1) == 0)
         print("Offline chapter policy tests passed")
     }
 }

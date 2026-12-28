@@ -43,10 +43,10 @@ struct DownloadCenterView: View {
             }
             Section("Скачанное") {
                 NavigationLink {
-                    SavedDownloadsView(scope: .all)
+                    SavedDownloadsView(scope: .all, showsQueue: false)
                 } label: {
                     HStack {
-                        Label("Управление скачанными тайтлами", systemImage: "internaldrive")
+                        Label("Офлайн-библиотека", systemImage: "internaldrive")
                         Spacer()
                         Text(String(manga.entries.count + ranobe.entries.count)).foregroundStyle(.secondary)
                     }
