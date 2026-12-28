@@ -11,6 +11,7 @@ struct LibraryChapterStart: Identifiable {
 struct LibraryChapters: View {
     let anime: Anime
     let site: LibSite
+    let pendingIDs: Set<Int>?
     let total: Int?
     let delta: Int
     @ObservedObject private var read = ReadStore.shared
@@ -23,7 +24,8 @@ struct LibraryChapters: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let chapters {
-                let indices = LibraryPosition.unopened(ids: chapters.map(\.id),
+                let indices: [Int]? = pendingIDs.map { ids in chapters.indices.filter { ids.contains(chapters[$0].id) } }
+                    ?? LibraryPosition.unopened(ids: chapters.map(\.id),
                     opened: read.read[String(anime.readKey)] ?? [],
                     previous: read.lastChapter(anime.readKey), total: total, delta: delta)
                 if let indices, !indices.isEmpty {
@@ -38,7 +40,7 @@ struct LibraryChapters: View {
                         TitleLink(anime: anime) { Text("Все главы").frame(minHeight: 44) }
                     }
                 } else {
-                    Text(indices == nil ? "Недостаточно данных для сверки глав" : "После последней позиции нет неоткрытых глав")
+                    Text(indices == nil ? "Недостаточно данных для сверки глав" : "Нет подтверждённых новых глав в полученном списке")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } else if requested && !loadFailed {

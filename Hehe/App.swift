@@ -537,9 +537,14 @@ final class FavoritesStore: ObservableObject {
         let before = Set((UserDefaults.standard.array(forKey: idsKey) as? [Int]) ?? [])
         let now = Set(list.map { $0.id })
         var out = items.filter { !(before.contains($0.id) && !now.contains($0.id)) }
+        let incoming = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        out = out.map { old in
+            guard old.slugUrl?.isEmpty != false, let fresh = incoming[old.id], fresh.slugUrl?.isEmpty == false else { return old }
+            return fresh
+        }
         var have = Set(out.map { $0.id })
         for a in list where have.insert(a.id).inserted { out.append(a) }
-        if out.map({ $0.id }) != items.map({ $0.id }) {
+        if out != items {
             items = out
             if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
         }
@@ -720,7 +725,7 @@ enum FavSort: String, CaseIterable {
     }
 }
 
-struct FavMeta: Codable {
+struct FavMeta: Codable, Sendable {
     var status: String?
     /// Статус по спискам сайта при прошлой синхронизации: меняем свой, только когда на сайте он сменился
     var site: String?
@@ -729,6 +734,7 @@ struct FavMeta: Codable {
     var changed: Date?
     var checked: Date?
     var seen: Int?
+    var releases: LibraryReleaseSnapshot?
 }
 
 enum FavUpdate {
@@ -833,62 +839,111 @@ final class FavMetaStore: ObservableObject {
         return m.release ?? m.changed
     }
 
-    /// Сколько серий или глав вышло с тех пор, как ты в последний раз заглядывал в тайтл.
-    func newCount(_ a: Anime) -> Int {
-        guard let m = items[Self.key(a)], let c = m.count, let s = m.seen else { return 0 }
-        return max(0, c - s)
+    /// One release index drives home, favorites, badges and smart collections.
+    func newCount(_ a: Anime, site: LibSite = LibSite.current) -> Int {
+        guard let m = items[Self.key(a, site: site)], LibraryUpdatePolicy.follows(status: m.status) else { return 0 }
+        if let releases = m.releases { return releases.newCount }
+        guard let c = m.count, let seen = m.seen else { return 0 }
+        return max(0, c - seen)
     }
 
-    func totalNew(_ list: [Anime]) -> Int { list.filter { newCount($0) > 0 }.count }
+    func totalNew(_ list: [Anime], site: LibSite = LibSite.current) -> Int {
+        list.filter { newCount($0, site: site) > 0 }.count
+    }
 
-    func markSeen(_ a: Anime) {
-        let k = Self.key(a)
-        guard var m = items[k], let c = m.count, m.seen != c else { return }
-        m.seen = c
-        items[k] = m
+    func markOpened(_ a: Anime, part: Int, site: LibSite = LibSite.current) {
+        let key = Self.key(a, site: site)
+        guard var m = items[key], var index = m.releases else { return }
+        let old = index
+        index.opened(part)
+        guard index != old else { return }
+        m.releases = index
+        items[key] = m
         save()
     }
 
-    func markAllSeen(_ list: [Anime]) {
-        for a in list {
-            let k = Self.key(a)
-            if var m = items[k], let c = m.count { m.seen = c; items[k] = m }
-        }
-        UserDefaults.standard.set(Date(), forKey: "new.lastVisit")
-        save()
-    }
-
-    func needsCheck(_ a: Anime, site: LibSite = LibSite.current) -> Bool {
-        guard let c = items[Self.key(a, site: site)]?.checked else { return true }
-        return Date().timeIntervalSince(c) > 1800
-    }
-
-    func apply(_ a: Anime, count: Int?, date: String?) {
-        applyBatch([(a, count, date)])
-    }
-
-    /// Применяет сразу пачку результатов: одна запись на диск и одна перерисовка вместо десятков.
-    func applyBatch(_ results: [(Anime, Int?, String?)], site: LibSite = LibSite.current) {
-        let valid = results.filter { $0.1 != nil || $0.2 != nil }
-        guard !valid.isEmpty else { return }
+    func markAllSeen(_ list: [Anime], site: LibSite = LibSite.current) {
         var all = items
-        for (a, count, date) in valid {
+        for a in list {
+            let key = Self.key(a, site: site)
+            if var m = all[key] {
+                m.seen = m.count
+                m.releases?.acknowledge()
+                all[key] = m
+            }
+        }
+        items = all
+        save()
+    }
+
+    func applyReleases(_ results: [(Anime, [LibraryRelease])], site: LibSite) {
+        guard !results.isEmpty else { return }
+        let now = Date()
+        let history = HistoryStore.store(for: site)
+        let last = ScreenProjections.firstByID(history.items) { $0.anime.id }
+        var visits: [Int: Set<Int>] = [:]
+        for visit in history.visits.entries { visits[visit.title, default: []].insert(visit.part) }
+        var all = items
+        for (a, list) in results {
             let key = Self.key(a, site: site)
             var m = all[key] ?? FavMeta()
-            if m.seen == nil, let n = count { m.seen = m.count ?? n }
-            if let old = m.count, let n = count, n > old { m.changed = Date() }
-            if let n = count { m.count = n }
-            if let d = date, let parsed = parseLibDate(d) { m.release = parsed }
-            m.checked = Date()
+            var opened = visits[a.id] ?? []
+            if site.isBook {
+                opened.formUnion(ReadStore.shared.read[String(DownloadQueuePolicy.readKey(title: a.id, site: site.key))] ?? [])
+            } else {
+                for part in list where ProgressStore.shared.get(part.id) != nil { opened.insert(part.id) }
+            }
+            if let part = last[a.id]?.episodeID { opened.insert(part) }
+            let previous = m.releases
+            let cutoff = m.checked ?? last[a.id]?.updated
+            let oldCount = newCount(a, site: site)
+            let index = LibraryReleaseSnapshot.reconcile(previous: previous, releases: list, opened: opened,
+                                                        cutoff: cutoff, legacyCount: oldCount, now: now)
+            if index.newCount > oldCount { m.changed = now }
+            m.releases = index
+            m.count = index.order.count
+            m.seen = max(0, index.order.count - index.newCount)
+            if let date = list.compactMap(\.date).filter({ $0 <= now }).max() { m.release = date }
+            m.checked = now
             all[key] = m
         }
         items = all
         save()
     }
 
+    private var saveTask: Task<Void, Never>?
+    private var revision: UInt64 = 0
+    private var dirty = false
+
     private func save() {
-        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        dirty = true
+        revision &+= 1
+        scheduleSave()
     }
+
+    private func scheduleSave() {
+        guard saveTask == nil else { return }
+        saveTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            let snapshot = self.items, revision = self.revision
+            let data = await Task.detached(priority: .utility) { try? JSONEncoder().encode(snapshot) }.value
+            guard !Task.isCancelled else { return }
+            self.saveTask = nil
+            if let data { UserDefaults.standard.set(data, forKey: self.key) }
+            self.dirty = data == nil || revision != self.revision
+            if revision != self.revision { self.scheduleSave() }
+        }
+    }
+
+    func flush() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard dirty, let data = try? JSONEncoder().encode(items) else { return }
+        UserDefaults.standard.set(data, forKey: key)
+        dirty = false
+    }
+
 }
 
 /// Статистика по жанрам из профиля на сайте (`/user/{id}/stats`) — отдельно для каждой платформы.
@@ -1093,214 +1148,6 @@ enum SiteListSync {
         SiteFolders.shared.set(custom, site: site.key)
         lastError[site.key] = nil
         UserDefaults.standard.set(Date(), forKey: lastKey)
-    }
-}
-
-/// Плановая проверка обновлений избранного: при запуске и возвращении в приложение, не чаще раза в час.
-@MainActor
-enum FavUpdater {
-    static func refresh(_ list: [Anime], force: Bool, site: LibSite, session supplied: AccountSessionStamp? = nil) async {
-        let auth = AuthStore.shared
-        let session = supplied ?? auth.sessionStamp
-        guard auth.matches(session), !Task.isCancelled else { return }
-        let meta = FavMetaStore.shared
-        // Keep the source captured across awaits; UI platform switches do not alter this batch.
-        let todo = list.filter { a in
-            let st = meta.status(a, site: site)
-            return (st == nil || st == .active) && (force || meta.needsCheck(a, site: site))
-        }.prefix(80).map { $0 }
-        var results: [(Anime, Int?, String?)] = []
-        var i = 0
-        while i < todo.count {
-            guard auth.matches(session), !Task.isCancelled else { return }
-            let chunk = Array(todo[i..<min(i + 4, todo.count)])
-            let got = await withTaskGroup(of: (Anime, Int?, String?).self) { group in
-                for a in chunk {
-                    group.addTask {
-                        let r = await RequestGate.inBackground {
-                            await AnimelibAPI.shared.updateInfo(slug: a.slugUrl, site: site, session: session)
-                        }
-                        return (a, r.count, r.date)
-                    }
-                }
-                var values: [(Anime, Int?, String?)] = []
-                for await r in group { values.append(r) }
-                return values
-            }
-            guard auth.matches(session), !Task.isCancelled else { return }
-            results += got
-            i += 4
-            if results.count >= 20 || i >= todo.count {
-                meta.applyBatch(results, site: site)
-                results.removeAll()
-            }
-        }
-    }
-
-    static func refreshIfDue() async {
-        let site = LibSite.current
-        let session = AuthStore.shared.sessionStamp
-        let key = "new.lastRun.\(site.key)"
-        let last = UserDefaults.standard.object(forKey: key) as? Date ?? .distantPast
-        guard Date().timeIntervalSince(last) > 3600 else { return }
-        UserDefaults.standard.set(Date(), forKey: key)
-        await refresh(FavoritesStore.store(for: site).items, force: false, site: site, session: session)
-    }
-}
-
-struct NewInFavoritesView: View {
-    @ObservedObject private var privacy = PrivacyStore.shared
-    @ObservedObject private var favorites: FavoritesStore = FavoritesStore.current
-    @ObservedObject private var meta = FavMetaStore.shared
-    @State private var refreshing = false
-    @State private var reader: LibraryChapterStart?
-    @ObservedObject private var auth = AuthStore.shared
-    private let source = LibSite.current
-    private let unit = LibSite.current.isBook ? "гл." : "сер."
-
-    private var libraryItems: [Anime] { privacy.visible(favorites.items, site: source) }
-
-    private var fresh: [Anime] {
-        libraryItems.filter { meta.newCount($0) > 0 }
-            .sorted { (meta.updateDate($0) ?? .distantPast) > (meta.updateDate($1) ?? .distantPast) }
-    }
-
-    private var recent: [Anime] {
-        libraryItems.filter { a in
-            meta.newCount(a) == 0 && (meta.updateDate(a).map { Date().timeIntervalSince($0) < 14 * 86400 } ?? false)
-        }
-        .sorted { (meta.updateDate($0) ?? .distantPast) > (meta.updateDate($1) ?? .distantPast) }
-    }
-
-    private func row(_ a: Anime) -> some View {
-        let n = meta.newCount(a)
-        return TitleLink(anime: a) {
-            HStack(spacing: 12) {
-                RemoteImage(url: a.imageURL, maxPixel: 200)
-                    .frame(width: 56, height: 84)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(a.displayTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    HStack(spacing: 8) {
-                        if n > 0 {
-                            Text("+\(n) \(unit)")
-                                .font(.caption.weight(.bold))
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(Theme.accent, in: Capsule())
-                                .foregroundStyle(Theme.onAccent)
-                        }
-                        if let d = meta.updateDate(a) {
-                            Text(ChapterAge.ago(d)).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .foregroundStyle(.primary)
-            .padding(10)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.chip))
-        }
-        .buttonStyle(.pressable)
-        .simultaneousGesture(TapGesture().onEnded { meta.markSeen(a) })
-    }
-
-    @ViewBuilder private func updateRow(_ anime: Anime) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            row(anime)
-            if source.isBook {
-                LibraryChapters(anime: anime, site: source,
-                                total: meta.items[FavMetaStore.key(anime, site: source)]?.count,
-                                delta: meta.newCount(anime), reader: $reader)
-                    .id(auth.sessionStamp.generation)
-                    .padding(.horizontal, 10)
-            }
-        }
-    }
-
-    private func header(_ t: String) -> some View {
-        Text(t.uppercased())
-            .font(.caption.weight(.bold)).tracking(1.1)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 8)
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                let f = fresh
-                HStack(spacing: 12) {
-                    Image(systemName: f.isEmpty ? "checkmark.seal.fill" : "bell.badge.fill")
-                        .font(.title3)
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(f.isEmpty ? "Нет новых уведомлений" : "Новое в \(f.count) тайтлах").font(.headline)
-                        if let d = UserDefaults.standard.object(forKey: "new.lastVisit") as? Date {
-                            Text("Отмечено: " + ChapterAge.ago(d)).font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Text(refreshing ? "Проверяю…" : "Избранное проверяется само").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                }
-                .padding(14)
-                .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 20))
-
-                if !f.isEmpty {
-                    Button {
-                        Haptics.success()
-                        withAnimation { meta.markAllSeen(libraryItems) }
-                    } label: {
-                        Label("Сбросить счётчики обновлений", systemImage: "checkmark.circle")
-                            .font(.footnote.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(Theme.chip, in: Capsule())
-                    }
-                    .buttonStyle(.pressable)
-                    header(source.isBook ? "Новые главы" : "Новые серии")
-                    ForEach(f) { updateRow($0) }
-                }
-                let r = recent
-                if !r.isEmpty {
-                    header("Недавно обновлялись")
-                    ForEach(r) { updateRow($0) }
-                }
-                if f.isEmpty && r.isEmpty {
-                    Text("Пока ничего нового. Потяни вниз, чтобы проверить сейчас.")
-                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        .padding(.top, 30)
-                }
-            }
-            .padding(14)
-        }
-        .background(AppBackground())
-        .navigationTitle(source.isBook ? "Новые главы" : "Новые серии")
-        .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(item: $reader) { start in
-            if source.isManga {
-                MangaReaderView(novel: start.anime, chapters: start.chapters, start: start.index)
-            } else {
-                NovelReaderView(novel: start.anime, chapters: start.chapters, start: start.index)
-            }
-        }
-        .refreshable {
-            refreshing = true
-            await FavUpdater.refresh(FavoritesStore.store(for: source).items, force: true, site: source)
-            refreshing = false
-        }
-        .task {
-            refreshing = true
-            await FavUpdater.refresh(FavoritesStore.store(for: source).items, force: false, site: source)
-            refreshing = false
-        }
     }
 }
 
@@ -2759,8 +2606,8 @@ final class HistoryStore: ObservableObject {
     static let novels = HistoryStore(key: "history.novels.v1")
     static let manga = HistoryStore(key: "history.manga.v1")
     static let hentai = HistoryStore(key: "history.hentai.v1")
-    static var current: HistoryStore {
-        let site = LibSite.current
+    static var current: HistoryStore { store(for: LibSite.current) }
+    static func store(for site: LibSite) -> HistoryStore {
         if site.isHentai { return hentai }
         return site.isManga ? manga : (site.isRanobe ? novels : shared)
     }
@@ -2783,7 +2630,7 @@ final class HistoryStore: ObservableObject {
     }
 
     func recordChapter(anime: Anime, chapterID: Int, title: String) {
-        FavMetaStore.shared.markSeen(anime)
+        FavMetaStore.shared.markOpened(anime, part: chapterID)
         items.removeAll { $0.anime.id == anime.id }
         items.insert(HistoryItem(anime: anime, episodeID: chapterID, episodeTitle: title, updated: Date()), at: 0)
         if let item = items.first { visits.record(item.anime.id, item.episodeID, at: item.updated) }
@@ -2792,7 +2639,7 @@ final class HistoryStore: ObservableObject {
     }
 
     func record(anime: Anime, episode: EpisodeShort) {
-        FavMetaStore.shared.markSeen(anime)
+        FavMetaStore.shared.markOpened(anime, part: episode.id)
         items.removeAll { $0.anime.id == anime.id }
         items.insert(HistoryItem(anime: anime, episodeID: episode.id,
                                  episodeTitle: episode.title, updated: Date()), at: 0)
@@ -2864,6 +2711,7 @@ struct RootView: View {
     @AppStorage("set.theme") private var appTheme = "system"
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var auth = AuthStore.shared
     @State private var newBadge = 0
     @State private var widgetDestination: WidgetDestination?
     @State private var showUniversalSearch = false
@@ -2964,12 +2812,13 @@ struct RootView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .inactive { BackupManager.flushProgress() }
             if phase == .background {
+                FavUpdater.shared.pause()
                 BackupManager.flushProgress()
                 BackupManager.scheduleAuto()
                 WidgetBridge.shared.refresh()
             }
         }
-        .task(id: scenePhase) {
+        .task(id: "\(platform)-\(scenePhase)-\(auth.sessionStamp.generation)-\(auth.user?.id ?? 0)") {
             guard scenePhase == .active else { return }
             // Let the first interactive frame render before maintenance.
             do { try await Task.sleep(nanoseconds: 650_000_000) } catch { return }

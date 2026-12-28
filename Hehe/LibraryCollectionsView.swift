@@ -1,22 +1,49 @@
 import SwiftUI
 
 private extension LibraryPreset {
-    var title: String {
+    func title(book: Bool) -> String {
         switch self {
-        case .new: return "Новые главы и серии"
+        case .new: return book ? "Новые главы" : "Новые серии"
         case .resume: return "Пора продолжить"
+        case .planned: return "В планах"
         case .nearEnd: return "Почти закончено"
         case .offline: return "Доступно офлайн"
-        case .reread: return "Повторное чтение и просмотр"
+        case .finished: return book ? "Прочитано" : "Просмотрено"
+        case .reread: return book ? "Перечитываю" : "Пересматриваю"
         }
     }
+
     var icon: String {
         switch self {
         case .new: return "sparkles"
         case .resume: return "clock"
+        case .planned: return "calendar"
         case .nearEnd: return "checkmark.circle"
         case .offline: return "arrow.down.circle"
+        case .finished: return "checkmark.seal"
         case .reread: return "repeat"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .new: return "Обновления библиотеки"
+        case .resume: return "Начатые произведения"
+        case .planned: return "Отложенное на потом"
+        case .nearEnd: return "Последние 20% глав или серий"
+        case .offline: return "Скачанные главы из избранного"
+        case .finished: return "По статусу в библиотеке"
+        case .reread: return "Личная отметка повтора"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .new, .offline: return Theme.accent
+        case .resume: return .indigo
+        case .planned: return .orange
+        case .nearEnd, .finished: return .green
+        case .reread: return .purple
         }
     }
 }
@@ -30,6 +57,10 @@ struct LibraryCollectionsPanel: View {
     @ObservedObject private var store = LibraryCollectionsStore.shared
     @ObservedObject private var manga = OfflineStore.manga
     @ObservedObject private var ranobe = OfflineStore.shared
+    @ObservedObject private var watch = ProgressStore.shared
+    @ObservedObject private var privacy = PrivacyStore.shared
+    @ObservedObject private var updater = FavUpdater.shared
+    @Environment(\.dynamicTypeSize) private var type
     @State private var selectedCollection: UUID?
     @State private var selectedPreset: LibraryPreset?
     @State private var editor: LibraryCollection?
@@ -41,26 +72,44 @@ struct LibraryCollectionsPanel: View {
     private var collection: LibraryCollection? {
         store.collections(site: site).first { $0.id == selectedCollection }
     }
-    private func facts(_ a: Anime) -> LibraryFacts {
-        store.facts(a, site: site, history: history, meta: meta, read: read,
-                    downloaded: site.isBook && (site.isManga ? manga : ranobe).downloadedCount(a.id) > 0)
+
+    private var offlineStore: OfflineStore { site.isManga ? manga : ranobe }
+
+    private func factsMap() -> [Int: LibraryFacts] {
+        let historyByID = ScreenProjections.firstByID(history) { $0.anime.id }
+        var result: [Int: LibraryFacts] = [:]
+        for a in favorites {
+            result[a.id] = store.facts(a, site: site, history: historyByID[a.id], meta: meta, read: read,
+                                       downloaded: site.isBook && offlineStore.downloadedCount(a.id) > 0,
+                                       allowUpdates: !privacy.rules.hides("updates"))
+        }
+        return result
     }
-    private func titles(for c: LibraryCollection) -> [Anime] {
+
+    private func titles(for c: LibraryCollection, facts: [Int: LibraryFacts]) -> [Anime] {
         favorites.filter { a in
-            if let rule = c.rule { return rule.matches(facts(a)) }
+            if let rule = c.rule { return facts[a.id].map(rule.matches) ?? false }
             return c.members.contains(a.id)
         }
     }
-    private func titles(for p: LibraryPreset) -> [Anime] { favorites.filter { p.matches(facts($0)) } }
-    private var selectedTitles: [Anime] {
-        let items: [Anime]
-        if let collection { items = titles(for: collection) }
-        else if let selectedPreset { items = titles(for: selectedPreset) }
-        else { return [] }
-        return query.isEmpty ? items : items.filter { facts($0).title.localizedStandardContains(query) }
+
+    private func titles(for p: LibraryPreset, facts: [Int: LibraryFacts]) -> [Anime] {
+        let now = Date()
+        return favorites.filter { a in facts[a.id].map { p.matches($0, now: now) } ?? false }
+            .sorted {
+                if p == .resume {
+                    return (facts[$0.id]?.lastOpened ?? .distantPast) > (facts[$1.id]?.lastOpened ?? .distantPast)
+                }
+                return $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending
+            }
     }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let facts = factsMap()
+        let current: [Anime] = collection.map { titles(for: $0, facts: facts) }
+            ?? selectedPreset.map { titles(for: $0, facts: facts) } ?? []
+        let selectedTitles = current.filter { query.isEmpty || (facts[$0.id]?.title.localizedStandardContains(query) ?? false) }
+        return VStack(alignment: .leading, spacing: 16) {
             if let error = store.error {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.orange)
@@ -69,7 +118,7 @@ struct LibraryCollectionsPanel: View {
                 HStack {
                     Button {
                         selectedCollection = nil; selectedPreset = nil; query = ""
-                    } label: { Label("Коллекции", systemImage: "chevron.left") }
+                    } label: { Label("Коллекции", systemImage: "chevron.left").frame(minHeight: 44) }
                     Spacer()
                     if let collection {
                         Button { editor = collection } label: { Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44) }
@@ -79,25 +128,58 @@ struct LibraryCollectionsPanel: View {
                         .accessibilityLabel("Выбрать произведения")
                         .disabled(selectedTitles.isEmpty)
                 }
-                Text(collection?.name ?? selectedPreset?.title ?? "").font(.title2.bold())
+                Text(collection?.name ?? selectedPreset?.title(book: site.isBook) ?? "").font(.title2.bold())
+                if let preset = selectedPreset { Text(preset.detail).font(.footnote).foregroundStyle(.secondary) }
                 SearchBar(text: $query) {}
                 if selectedTitles.isEmpty {
-                    Text("В коллекции пока нет произведений.").foregroundStyle(.secondary)
+                    Text(query.isEmpty ? "Пока нет подходящих произведений." : "Ничего не найдено.")
+                        .foregroundStyle(.secondary).padding(.vertical, 16)
                 }
                 LazyVStack(spacing: 12) {
                     ForEach(selectedTitles) { anime in
-                        LibraryTitleRow(anime: anime, personal: store.personal(anime.id, site: site))
-                            .contextMenu {
-                                Button { personal = anime } label: { Label("Личные данные", systemImage: "tag") }
-                                if let c = collection, c.rule == nil {
-                                    Button(role: .destructive) {
-                                        store.membership(c.id, titles: [anime.id], add: false, site: site)
-                                    } label: { Label("Убрать из коллекции", systemImage: "minus.circle") }
-                                }
+                        Group {
+                            if selectedPreset == .offline {
+                                NavigationLink {
+                                    OfflineTitleView(store: offlineStore, novelID: anime.id)
+                                } label: {
+                                    LibraryTitleContent(anime: anime, personal: store.personal(anime.id, site: site),
+                                                        facts: facts[anime.id], localCover: offlineStore.coverURL(anime.id), localOnly: true)
+                                }.buttonStyle(.plain)
+                            } else {
+                                TitleLink(anime: anime) {
+                                    LibraryTitleContent(anime: anime, personal: store.personal(anime.id, site: site), facts: facts[anime.id])
+                                }.buttonStyle(.plain)
                             }
+                        }
+                        .contextMenu {
+                            Button { personal = anime } label: { Label("Личные данные", systemImage: "tag") }
+                            if let c = collection, c.rule == nil {
+                                Button(role: .destructive) {
+                                    store.membership(c.id, titles: [anime.id], add: false, site: site)
+                                } label: { Label("Убрать из коллекции", systemImage: "minus.circle") }
+                            }
+                        }
                     }
                 }
             } else {
+                Text("Умные коллекции").font(.title2.bold())
+                Text("Обновляются сами на основе вашей библиотеки.").font(.subheadline).foregroundStyle(.secondary)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: type.isAccessibilitySize ? 1 : 2), spacing: 10) {
+                    ForEach(LibraryPreset.allCases.filter { p in
+                        (site.isBook || p != .offline) && (p != .new || !privacy.rules.hides("updates"))
+                    }) { p in
+                        let count = titles(for: p, facts: facts).count
+                        if p == .new {
+                            NavigationLink { NewInFavoritesView() } label: {
+                                presetCard(p, count: count)
+                            }.buttonStyle(.plain)
+                        } else {
+                            Button { selectedPreset = p; query = "" } label: {
+                                presetCard(p, count: count)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
                 HStack {
                     Text("Мои коллекции").font(.title2.bold())
                     Spacer()
@@ -109,24 +191,30 @@ struct LibraryCollectionsPanel: View {
                     }.accessibilityLabel("Создать коллекцию")
                 }
                 if store.collections(site: site).isEmpty {
-                    Text("Создайте папку или сохраните фильтр для своих тайтлов.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    Button {
+                        editor = LibraryCollection(site: site.key, name: "")
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder.badge.plus").font(.title2).foregroundStyle(Theme.accent)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Создать коллекцию").font(.headline).foregroundStyle(.primary)
+                                Text("Папка с выбранными тайтлами или подборка по правилам.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }.padding(14).modifier(SettingsSurface())
+                    }.buttonStyle(.plain)
                 }
                 ForEach(store.collections(site: site)) { c in
                     Button { selectedCollection = c.id; query = "" } label: {
-                        collectionRow(c.name, icon: c.rule == nil ? "folder.fill" : "slider.horizontal.3", count: titles(for: c).count)
+                        collectionRow(c.name, icon: c.rule == nil ? "folder.fill" : "slider.horizontal.3", count: titles(for: c, facts: facts).count)
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
                         Button { editor = c } label: { Label("Изменить", systemImage: "pencil") }
                         Button(role: .destructive) { remove = c } label: { Label("Удалить коллекцию", systemImage: "trash") }
                     }
-                }
-                Text("Умные коллекции").font(.title2.bold()).padding(.top, 6)
-                ForEach(LibraryPreset.allCases.filter { site.isBook || ($0 != .nearEnd && $0 != .offline) }) { p in
-                    Button { selectedPreset = p; query = "" } label: {
-                        collectionRow(p.title, icon: p.icon, count: titles(for: p).count)
-                    }.buttonStyle(.plain)
                 }
             }
         }
@@ -142,42 +230,68 @@ struct LibraryCollectionsPanel: View {
         } message: { _ in Text("Тайтлы останутся в избранном.") }
     }
 
+    private func presetCard(_ preset: LibraryPreset, count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Image(systemName: preset.icon).font(.title2.weight(.medium)).foregroundStyle(preset.color)
+                Spacer()
+                if preset == .new && updater.status(site).running { ProgressView().controlSize(.small) }
+                else { Text(count.formatted()).font(.title3.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary) }
+            }
+            Text(preset.title(book: site.isBook)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+            Text(preset.detail).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+        .padding(12).modifier(SettingsSurface())
+        .accessibilityElement(children: .combine)
+    }
+
     private func collectionRow(_ name: String, icon: String, count: Int) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon).foregroundStyle(Theme.accent)
-                .frame(width: 44, height: 44)
-                .background(Theme.chip, in: RoundedRectangle(cornerRadius: 13))
-            Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                .frame(width: 44, height: 44).background(Theme.chip, in: RoundedRectangle(cornerRadius: 13))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                Text(icon == "folder.fill" ? "Обычная" : "По правилам").font(.caption).foregroundStyle(.secondary)
+            }
             Spacer()
             Text(count.formatted()).foregroundStyle(.secondary).monospacedDigit()
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
         }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .padding(10).modifier(SettingsSurface())
         .accessibilityElement(children: .combine)
     }
 }
 
-private struct LibraryTitleRow: View {
+private struct LibraryTitleContent: View {
     let anime: Anime
     let personal: LibraryPersonal
+    let facts: LibraryFacts?
+    var localCover: URL? = nil
+    var localOnly = false
+
     var body: some View {
-        TitleLink(anime: anime) {
-            HStack(spacing: 12) {
-                RemoteImage(url: anime.posterURL, maxPixel: 180)
-                    .frame(width: 48, height: 72)
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(anime.displayTitle).font(.subheadline.weight(.semibold))
-                    if let rating = personal.rating { Label("\(rating)/10", systemImage: "star.fill").font(.caption).foregroundStyle(Theme.accent) }
-                    if !personal.tags.isEmpty {
-                        Text(personal.tags.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                    }
+        HStack(spacing: 12) {
+            RemoteImage(url: localOnly ? localCover : anime.posterURL, maxPixel: 180)
+                .frame(width: 48, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(anime.displayTitle).font(.subheadline.weight(.semibold))
+                if let rating = personal.rating { Label("\(rating)/10", systemImage: "star.fill").font(.caption).foregroundStyle(Theme.accent) }
+                if !personal.tags.isEmpty {
+                    Text(personal.tags.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
-                Image(systemName: "chevron.right").foregroundStyle(.tertiary).font(.caption)
-            }.foregroundStyle(.primary)
-        }.buttonStyle(.plain)
+                if let fraction = facts?.readingProgress {
+                    ProgressView(value: fraction).tint(Theme.accent)
+                    Text("Позиция в произведении: \(Int(fraction * 100))%").font(.caption2).foregroundStyle(.secondary)
+                }
+                if localOnly {
+                    Label("Открыть скачанные главы", systemImage: "arrow.down.circle").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+        }.foregroundStyle(.primary)
     }
 }
 
@@ -213,6 +327,8 @@ struct LibraryCollectionEditor: View {
                     Picker("Тип", selection: $smart) {
                         Text("Обычная").tag(false); Text("Умная").tag(true)
                     }.pickerStyle(.segmented)
+                    Text(smart ? "Yume сама добавляет подходящие тайтлы при изменении библиотеки." : "Выбирайте произведения вручную. Один тайтл может входить в несколько коллекций.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if smart {
                     Section("Условия · все одновременно") {
