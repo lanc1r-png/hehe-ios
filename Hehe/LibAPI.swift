@@ -243,12 +243,12 @@ actor AnimelibAPI {
         return (r.data.filter { $0.id > 0 && !$0.name.isEmpty }, r.meta?.hasNextPage ?? !r.data.isEmpty)
     }
 
-    func catalog(filter: CatalogFilter, page: Int, site: LibSite = .current) async throws -> (items: [Anime], hasNext: Bool) {
+    func catalog(filter: CatalogFilter, page: Int, site: LibSite = .current, authSnapshot: LibraryAuthSnapshot = .current) async throws -> (items: [Anime], hasNext: Bool) {
         var lastError: Error = APIError.badURL
         for sort in filter.sortBy.aliases(site) {
             for withSite in [true, false] {
                 do {
-                    return try await fetchCatalog(filter: filter, page: page, withSite: withSite, sort: sort, site: site)
+                    return try await fetchCatalog(filter: filter, page: page, withSite: withSite, sort: sort, site: site, authSnapshot: authSnapshot)
                 } catch APIError.http(let code, let body) where code == 422 || code == 400 {
                     lastError = APIError.http(code, body)
                 }
@@ -306,7 +306,7 @@ actor AnimelibAPI {
         return (out, hasNext, page)
     }
 
-    private func fetchCatalog(filter: CatalogFilter, page: Int, withSite: Bool, sort: String, site: LibSite) async throws -> (items: [Anime], hasNext: Bool) {
+    private func fetchCatalog(filter: CatalogFilter, page: Int, withSite: Bool, sort: String, site: LibSite, authSnapshot: LibraryAuthSnapshot) async throws -> (items: [Anime], hasNext: Bool) {
         var q: [URLQueryItem] = [
             .init(name: "page", value: String(page)),
             .init(name: "sort_by", value: sort),
@@ -320,7 +320,7 @@ actor AnimelibAPI {
         for id in filter.types.sorted() { q.append(.init(name: "types[]", value: String(id))) }
         for id in filter.statuses.sorted() { q.append(.init(name: "status[]", value: String(id))) }
         q += CatalogFilterPolicy.yearQuery(from: filter.yearFrom, to: filter.yearTo)
-        let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self, site: site)
+        let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self, site: site, authSnapshot: authSnapshot)
         // Do not silently present an unfiltered catalog if the source ignores year bounds.
         if filter.hasYear, r.data.contains(where: {
             guard let year = CatalogFilterPolicy.releaseYear($0.releaseDateString) else { return false }
@@ -548,22 +548,23 @@ actor AnimelibAPI {
         return data
     }
 
-    func details(slug: String) async throws -> Anime {
+    func details(slug: String, site: LibSite? = nil, authSnapshot: LibraryAuthSnapshot = .current) async throws -> Anime {
         let base = ["summary", "genres", "authors", "otherNames"]
         func query(_ f: [String]) -> [URLQueryItem] { f.map { URLQueryItem(name: "fields[]", value: $0) } }
-        let path = LibSite.current.apiPath + "/" + slug
+        let source = site ?? LibSite.current
+        let path = source.apiPath + "/" + slug
         do {
-            return try await get(path, query: query(base + ["tags", "rate_avg"]), as: Envelope<Anime>.self).data
+            return try await get(path, query: query(base + ["tags", "rate_avg"]), as: Envelope<Anime>.self, site: source, authSnapshot: authSnapshot).data
         } catch APIError.http(let code, _) where code == 400 || code == 422 { }
         do {
-            return try await get(path, query: query(base + ["rate_avg"]), as: Envelope<Anime>.self).data
+            return try await get(path, query: query(base + ["rate_avg"]), as: Envelope<Anime>.self, site: source, authSnapshot: authSnapshot).data
         } catch APIError.http(let code, _) where code == 400 || code == 422 {
-            return try await get(path, query: query(base), as: Envelope<Anime>.self).data
+            return try await get(path, query: query(base), as: Envelope<Anime>.self, site: source, authSnapshot: authSnapshot).data
         }
     }
 
     /// AnimeLib detail metadata is optional and does not change book detail requests.
-    func animeTitleDetails(slug: String) async throws -> AnimeTitleDetail {
+    func animeTitleDetails(slug: String, authSnapshot: LibraryAuthSnapshot = .current) async throws -> AnimeTitleDetail {
         let base = ["summary", "genres", "authors", "otherNames"]
         let extra = ["releaseDate", "time", "episodes_count", "episodesSchedule", "publisher"]
         let variants = [
@@ -577,7 +578,7 @@ actor AnimelibAPI {
             do {
                 return try await get("/anime/" + slug,
                                      query: fields.map { URLQueryItem(name: "fields[]", value: $0) },
-                                     as: Envelope<AnimeTitleDetail>.self, site: .anime).data
+                                     as: Envelope<AnimeTitleDetail>.self, site: .anime, authSnapshot: authSnapshot).data
             } catch APIError.http(let code, _) where (code == 400 || code == 422) && i + 1 < variants.count {
                 continue
             }

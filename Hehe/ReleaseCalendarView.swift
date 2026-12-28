@@ -3,14 +3,19 @@ import UIKit
 
 private enum CalendarSourceFilter: String, CaseIterable {
     case all = "Все", anime = "Аниме", manga = "Манга", ranobe = "Ранобэ"
-    func includes(_ event: ReleaseEvent) -> Bool {
+    var sites: Set<String> {
         switch self {
-        case .all: return true
-        case .anime: return event.site == "anime"
-        case .manga: return event.site == "manga"
-        case .ranobe: return event.site == "ranobe"
+        case .all: return ["anime", "manga", "ranobe"]
+        case .anime: return ["anime"]
+        case .manga: return ["manga"]
+        case .ranobe: return ["ranobe"]
         }
     }
+    var showsPast: Bool { self == .manga || self == .ranobe }
+    static func forSite(_ site: LibSite) -> Self {
+        site == .manga ? .manga : site == .ranobe ? .ranobe : .anime
+    }
+    func includes(_ event: ReleaseEvent) -> Bool { sites.contains(event.site) }
 }
 
 struct ReleaseCalendarPanel: View {
@@ -25,8 +30,13 @@ struct ReleaseCalendarPanel: View {
     @State private var date = Date()
     @State private var showAll = false
     @State private var expanded = false
-    @State private var filter: CalendarSourceFilter = .all
+    @State private var filter: CalendarSourceFilter
     @AppStorage("set.calendar.favoritesOnly") private var favoritesOnly = false
+
+    init(site: LibSite, fresh: [Anime], newest: [Anime], popular: [Anime]) {
+        self.site = site; self.fresh = fresh; self.newest = newest; self.popular = popular
+        _filter = State(initialValue: .forSite(site))
+    }
 
     private var favorites: [ReleaseTitle] {
         animeFav.items.map { ReleaseTitle(site: "anime", anime: $0) } +
@@ -40,6 +50,8 @@ struct ReleaseCalendarPanel: View {
         let both = Array(favorites.prefix(8)) + discoveries.map { ReleaseTitle(site: site.key, anime: $0) } + favorites
         return both.filter { seen.insert($0.id).inserted }
     }
+    private var scoped: [ReleaseTitle] { candidates.filter { filter.sites.contains($0.site) && (!favoritesOnly || favoriteKeys.contains($0.id)) } }
+    private var sourceKey: String { filter.rawValue + "|" + scoped.map(\.id).joined(separator: ",") }
     private var favoriteKeys: Set<String> { Set(favorites.map(\.id)) }
     private var selectedEvents: [ReleaseEvent] {
         ReleaseCalendarPolicy.onDay(store.events.filter { filter.includes($0) && (!favoritesOnly || favoriteKeys.contains($0.titleKey)) }, day: date)
@@ -49,31 +61,35 @@ struct ReleaseCalendarPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "Календарь релизов", action: { showAll = true }, actionTitle: "Все")
             VStack(alignment: .leading, spacing: 12) {
-                CalendarDayStrip(start: Date(), selected: $date, events: store.events.filter {
+                CalendarDayStrip(start: ReleaseCalendarPolicy.weekStart(now: Date(), past: filter.showsPast), selected: $date, events: store.events.filter {
                     filter.includes($0) && (!favoritesOnly || favoriteKeys.contains($0.titleKey))
                 })
-                if expanded { CalendarFilters(filter: $filter, favoritesOnly: $favoritesOnly) }
-                if selectedEvents.isEmpty {
+                CalendarFilters(filter: $filter, favoritesOnly: $favoritesOnly)
+                let rows = selectedEvents
+                if rows.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(store.loading ? "Проверяем расписание…" : "Нет подтверждённых релизов на этот день")
                             .font(.subheadline.weight(.semibold))
-                        Text("Для манги — опубликованные главы; для аниме — расписание источника.")
+                        Text(filter.showsPast ? "Показываем только фактически опубликованные главы." : "Расписание и подтверждённые даты источников.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    ForEach(Array(selectedEvents.prefix(expanded ? 3 : 1))) { event in
+                    ForEach(Array(rows.prefix(expanded ? 4 : 2))) { event in
                         CalendarEventRow(event: event, site: site, store: store)
-                        if event.id != selectedEvents.prefix(expanded ? 3 : 1).last?.id { Divider() }
+                        if event.id != rows.prefix(expanded ? 4 : 2).last?.id { Divider() }
                     }
                 }
-                if store.loading { ProgressView().frame(maxWidth: .infinity) }
+                if store.loading {
+                    ProgressView(value: Double(store.processed), total: Double(max(1, store.total)))
+                    Text("Проверено \(store.processed) из \(store.total)").font(.caption).foregroundStyle(.secondary)
+                }
                 if store.failed > 0 {
                     Label("Часть источников недоступна · показан кэш", systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button { expanded.toggle() } label: {
-                    Label(expanded ? "Свернуть" : "Фильтры и события · \(selectedEvents.count)",
+                    Label(expanded ? "Свернуть" : "Ещё события · \(rows.count)",
                           systemImage: expanded ? "chevron.up" : "chevron.down")
                         .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.plain)
@@ -82,10 +98,11 @@ struct ReleaseCalendarPanel: View {
             .yumePanel()
             .padding(.horizontal, 14)
         }
-        .task(id: candidates.map(\.id)) { store.requestRefresh(candidates) }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in store.requestRefresh(candidates) }
+        .task(id: sourceKey) { store.requestRefresh(scoped, sites: filter.sites) }
+        .onChange(of: filter) { _ in date = Date() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in store.requestRefresh(scoped, sites: filter.sites) }
         .sheet(isPresented: $showAll) {
-            ReleaseCalendarScreen(site: site, candidates: candidates, favoriteKeys: favoriteKeys)
+            ReleaseCalendarScreen(site: site, candidates: candidates, favoriteKeys: favoriteKeys, initialFilter: filter, initialDay: date)
         }
     }
 }
@@ -96,10 +113,14 @@ private struct CalendarDayStrip: View {
     let events: [ReleaseEvent]
 
     var body: some View {
-        HStack(spacing: 4) {
+        let eventDays = Set(events.map { Calendar.current.startOfDay(for: $0.displayDate()) })
+        VStack(alignment: .leading, spacing: 6) {
+            Text(start.formatted(.dateTime.month(.wide).year().locale(Locale(identifier: "ru_RU"))))
+                .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
             ForEach(ReleaseCalendarPolicy.days(from: start), id: \.self) { day in
                 let active = Calendar.current.isDate(day, inSameDayAs: selected)
-                let hasEvents = !ReleaseCalendarPolicy.onDay(events, day: day).isEmpty
+                let hasEvents = eventDays.contains(day)
                 Button { selected = day } label: {
                     VStack(spacing: 6) {
                         Text(day.formatted(.dateTime.weekday(.abbreviated).locale(Locale(identifier: "ru_RU"))))
@@ -117,6 +138,7 @@ private struct CalendarDayStrip: View {
                 .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
                 .accessibilityAddTraits(active ? .isSelected : [])
             }
+        }
         }
         .accessibilityElement(children: .contain)
     }
@@ -206,13 +228,21 @@ private struct ReleaseCalendarScreen: View {
     @ObservedObject private var store = ReleaseCalendarStore.shared
     @Environment(\.dismiss) private var dismiss
     @AppStorage("set.calendar.favoritesOnly") private var favoritesOnly = false
-    @State private var filter: CalendarSourceFilter = .all
-    @State private var day = Date()
-    @State private var week = Date()
+    @State private var filter: CalendarSourceFilter
+    @State private var day: Date
+    @State private var week: Date
     @State private var trackedOnly = false
     @State private var trackQuery = ""
     @State private var showTracking = false
 
+    init(site: LibSite, candidates: [ReleaseTitle], favoriteKeys: Set<String>, initialFilter: CalendarSourceFilter, initialDay: Date) {
+        self.site = site; self.candidates = candidates; self.favoriteKeys = favoriteKeys
+        _filter = State(initialValue: initialFilter)
+        _day = State(initialValue: initialDay)
+        _week = State(initialValue: ReleaseCalendarPolicy.weekStart(now: Date(), past: initialFilter.showsPast))
+    }
+    private var scoped: [ReleaseTitle] { candidates.filter { filter.sites.contains($0.site) && (!favoritesOnly || favoriteKeys.contains($0.id)) } }
+    private var sourceKey: String { filter.rawValue + "|" + scoped.map(\.id).joined(separator: ",") }
     private var filtered: [ReleaseEvent] {
         store.events.filter { filter.includes($0) && (!favoritesOnly || favoriteKeys.contains($0.titleKey)) &&
             (!trackedOnly || store.tracked.contains($0.titleKey)) }
@@ -243,10 +273,10 @@ private struct ReleaseCalendarScreen: View {
                     Toggle("Только отслеживаемые", isOn: $trackedOnly)
                 }
                 Section(day.formatted(date: .complete, time: .omitted)) {
-                    if rows.isEmpty { Text("Нет подтверждённых событий.").foregroundStyle(.secondary) }
+                    if rows.isEmpty { Text(store.loading ? "Проверяем релизы…" : "Нет подтверждённых событий.").foregroundStyle(.secondary) }
                     ForEach(rows) { CalendarEventRow(event: $0, site: site, store: store) }
                 }
-                Section("Ближайшие премьеры и серии") {
+                if !filter.showsPast { Section("Ближайшие премьеры и серии") {
                     ForEach(Array(upcoming.prefix(20))) { event in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(event.displayDate().formatted(date: .abbreviated, time: .omitted))
@@ -263,6 +293,7 @@ private struct ReleaseCalendarScreen: View {
                     }
                     if upcoming.isEmpty { Text("Нет дат в полученных данных AnimeLib.").foregroundStyle(.secondary) }
                 }
+                }
                 Section("Отслеживание") {
                     Button { showTracking = true } label: { Label("Управлять уведомлениями", systemImage: "bell") }
                     if let error = store.notificationError { Text(error).font(.footnote).foregroundStyle(.orange) }
@@ -272,13 +303,13 @@ private struct ReleaseCalendarScreen: View {
                 Section("Данные") {
                     Text("Расписание AnimeLib и фактические публикации MangaLib / RanobeLib. Только проверенные тайтлы; время перевода может отличаться.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("Проверено тайтлов: \(store.snapshots.count)")
+                    Text("В кэше тайтлов: \(store.snapshots.values.filter { filter.sites.contains($0.title.site) && store.visible($0.title) }.count)")
                         .font(.caption).foregroundStyle(.secondary)
                     if store.failed > 0 { Text("Ошибка у \(store.failed) тайтлов. Сохранённые данные не удалены.").foregroundStyle(.orange) }
-                    if store.loading { ProgressView("Получаем релизы…") }
+                    if store.loading { ProgressView("Проверено \(store.processed) из \(store.total)", value: Double(store.processed), total: Double(max(1, store.total))) }
                     else {
-                        Button("Обновить расписание") { store.requestRefresh(candidates, force: true) }
-                        if store.remaining > 0 { Button("Проверить ещё тайтлы") { store.requestRefresh(candidates) } }
+                        Button("Обновить расписание") { store.requestRefresh(scoped, force: true, sites: filter.sites) }
+                        if store.remaining > 0 { Button("Проверить ещё тайтлы") { store.requestRefresh(scoped, sites: filter.sites) } }
                     }
                 }
             }
@@ -288,7 +319,9 @@ private struct ReleaseCalendarScreen: View {
             .navigationDestination(for: Anime.self) { DetailView(anime: $0) }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0) }
             .sheet(isPresented: $showTracking) { trackingSheet }
-            .refreshable { store.requestRefresh(candidates, force: true) }
+            .refreshable { store.requestRefresh(scoped, force: true, sites: filter.sites) }
+            .task(id: sourceKey) { store.requestRefresh(scoped, sites: filter.sites) }
+            .onChange(of: filter) { _ in day = Date(); week = ReleaseCalendarPolicy.weekStart(now: day, past: filter.showsPast) }
         }
         .tint(Theme.accent)
     }
@@ -307,7 +340,7 @@ private struct ReleaseCalendarScreen: View {
                     if store.tracked.contains($0.id) != store.tracked.contains($1.id) { return store.tracked.contains($0.id) }
                     return $0.anime.displayTitle.localizedStandardCompare($1.anime.displayTitle) == .orderedAscending
                 }
-                ForEach(unique.filter { trackQuery.isEmpty || $0.anime.displayTitle.localizedStandardContains(trackQuery) }) { title in
+                ForEach(unique.filter { store.visible($0) && (trackQuery.isEmpty || $0.anime.displayTitle.localizedStandardContains(trackQuery)) }) { title in
                     Button { Task { await store.toggleFollow(title) } } label: {
                         HStack {
                             VStack(alignment: .leading) {

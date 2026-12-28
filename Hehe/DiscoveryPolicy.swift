@@ -83,6 +83,20 @@ enum DiscoveryPolicy {
         }.map(\.element)
     }
 
+    /// Prefer positive evidence; neutral candidates are an honest catalog fallback.
+    static func shelf(_ ranked: [DiscoveryMatch], reserved: Set<Int>, limit: Int) -> [DiscoveryMatch] {
+        Array(ranked.filter { $0.score >= 0 && !reserved.contains($0.id) }.prefix(max(0, limit)))
+    }
+
+    /// Aggregate provider IDs with the same positive/negative weights as ranking.
+    static func preferredIDs(_ signals: [(id: Int, weight: Int)], limit: Int) -> [Int] {
+        var weights: [Int: Int] = [:]
+        for signal in signals { weights[signal.id, default: 0] += signal.weight }
+        return Array(weights.filter { $0.value > 0 }.sorted {
+            $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
+        }.prefix(max(0, limit)).map(\.key))
+    }
+
     private static func contribution(_ key: String, _ weights: [String: Int]) -> Int {
         let factor = key.hasPrefix("a:") ? 3 : key.hasPrefix("g:") ? 2 : 1
         return max(-12, min(12, weights[key, default: 0])) * factor
