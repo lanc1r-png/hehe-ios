@@ -97,8 +97,9 @@ final class LibraryCollectionsStore: ObservableObject {
                 progress = index?.position(part: history?.episodeID, fraction: 0)
             }
         }
+        let enriched = DiscoveryCache.cachedAnime(anime.id, site: site)
         return LibraryFacts(title: ([anime.displayTitle, anime.name, anime.engName].compactMap { $0 } + (anime.otherNames ?? [])).joined(separator: " "),
-                            genres: anime.genres?.map(\.title) ?? [], tags: anime.tags?.map(\.title) ?? [],
+                            genres: enriched?.genres?.map(\.title) ?? anime.genres?.map(\.title) ?? [], tags: enriched?.tags?.map(\.title) ?? anime.tags?.map(\.title) ?? [],
                             personalTags: p.tags, status: m?.status, year: CatalogFilterPolicy.releaseYear(anime.releaseDateString),
                             rating: p.rating, offline: downloaded,
                             hasNew: allowUpdates && meta.newCount(anime, site: site) > 0,

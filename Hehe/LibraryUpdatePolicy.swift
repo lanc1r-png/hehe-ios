@@ -13,6 +13,7 @@ struct LibraryReleaseSnapshot: Codable, Equatable, Sendable {
     var pending: [LibraryRelease] = []
     // Keep an old count when the previous format cannot identify its individual parts.
     var legacyCount = 0
+    var recent: [LibraryRelease]? = nil
 
     var newCount: Int { max(legacyCount, pending.count) }
 
@@ -41,8 +42,14 @@ struct LibraryReleaseSnapshot: Codable, Equatable, Sendable {
             return $0.id > $1.id
         }
         let estimate = max(0, oldEstimate - removed.count)
+        let dates = Dictionary((previous?.recent ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let recent = list.compactMap { part -> LibraryRelease? in
+            guard let date = part.date ?? dates[part.id]?.date, date <= now, now.timeIntervalSince(date) < 30 * 86400 else { return nil }
+            return LibraryRelease(id: part.id, label: part.label, date: date)
+        }
         return Self(order: list.map(\.id), retired: known.subtracting(current), pending: values,
-                    legacyCount: values.count >= estimate ? 0 : estimate)
+                    legacyCount: values.count >= estimate ? 0 : estimate,
+                    recent: recent)
     }
 
     mutating func opened(_ id: Int) {

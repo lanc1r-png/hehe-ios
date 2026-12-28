@@ -53,6 +53,16 @@ enum ReleaseCalendarPolicy {
         return events.filter { $0.kind == .chapter && !known.contains($0.id) && $0.date <= now && $0.date > now.addingTimeInterval(-7 * 86400) }
     }
 
+    static func due(checked: Date?, attempted: Date?, now: Date, force: Bool) -> Bool {
+        if let attempted, now.timeIntervalSince(attempted) < (force ? 30 : 900) { return false }
+        return force || now.timeIntervalSince(checked ?? .distantPast) >= 6 * 3600
+    }
+
+    static func weekStart(now: Date, past: Bool, calendar: Calendar = .current) -> Date {
+        let start = calendar.startOfDay(for: now)
+        return past ? calendar.date(byAdding: .day, value: -6, to: start) ?? start : start
+    }
+
     static func days(from day: Date, calendar: Calendar = .current) -> [Date] {
         (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: calendar.startOfDay(for: day)) }
     }

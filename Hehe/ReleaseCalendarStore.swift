@@ -10,6 +10,7 @@ struct ReleaseTitle: Codable, Hashable, Identifiable {
         switch site {
         case "manga": return .manga
         case "ranobe": return .ranobe
+        case "hentai": return .hentai
         default: return .anime
         }
     }
@@ -29,11 +30,17 @@ final class ReleaseCalendarStore: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var failed = 0
     @Published private(set) var remaining = 0
+    @Published private(set) var processed = 0
+    @Published private(set) var total = 0
     @Published private(set) var notificationError: String?
     private var followTitles: [String: ReleaseTitle] = [:]
     private var lastAttempt: [String: Date] = [:]
     private var worker: Task<Void, Never>?
-    private var pendingCandidates: [ReleaseTitle] = []
+    private var queue: [ReleaseTitle] = []
+    private var queued = Set<String>()
+    private var workerID: UUID?
+    private var workerSession: AccountSessionStamp?
+    private var saveTask: Task<Void, Never>?
     private var reminderWorker: Task<Void, Never>?
     private let defaults = UserDefaults.standard
     private let cacheKey = "calendar.cache.v1"
@@ -51,81 +58,150 @@ final class ReleaseCalendarStore: ObservableObject {
         }
     }
 
-    var followed: [ReleaseTitle] { Array(followTitles.values) }
-    var events: [ReleaseEvent] { ReleaseCalendarPolicy.ordered(snapshots.values.flatMap(\.events)) }
+    func visible(_ title: ReleaseTitle) -> Bool {
+        !title.libSite.isHentai && !PrivacyStore.shared.rules.hidden(title.anime.id, site: title.site)
+    }
+    var followed: [ReleaseTitle] { followTitles.values.filter { visible($0) } }
+    var events: [ReleaseEvent] {
+        let now = Date()
+        return ReleaseCalendarPolicy.ordered(snapshots.values.filter { visible($0.title) }.flatMap(\.events).filter {
+            $0.date >= now.addingTimeInterval(($0.kind == .chapter ? -30 : -14) * 86400)
+        })
+    }
     func title(for event: ReleaseEvent) -> ReleaseTitle? { snapshots[event.titleKey]?.title }
 
-    /// Keep a bounded on-device cache; the source supplies real dates.
-    func requestRefresh(_ candidates: [ReleaseTitle], force: Bool = false) {
-        guard worker == nil else { pendingCandidates = candidates; return }
-        var seen = Set<String>()
-        let list = (Array(followTitles.values) + candidates).filter { seen.insert($0.id).inserted && !$0.libSite.isHentai }
-        let now = Date()
-        let due = list.filter {
-            if let attempt = lastAttempt[$0.id], now.timeIntervalSince(attempt) < (force ? 30 : 900) { return false }
-            return force || now.timeIntervalSince(snapshots[$0.id]?.checked ?? .distantPast) >= 6 * 3600
-        }
-        guard !due.isEmpty else { return }
-        let batch = Array(due.prefix(force ? 24 : 12))
-        remaining = max(0, due.count - batch.count)
-        worker = Task { [weak self] in await self?.refresh(batch) }
+    private func librarySnapshot(_ title: ReleaseTitle, now: Date) -> ReleaseSnapshot? {
+        guard title.libSite.isBook,
+              let meta = FavMetaStore.shared.items[FavMetaStore.key(title.anime, site: title.libSite)],
+              let checked = meta.checked, now.timeIntervalSince(checked) < 6 * 3600,
+              let recent = meta.releases?.recent else { return nil }
+        return ReleaseSnapshot(title: title, events: chapterEvents(recent, title: title, now: now), checked: checked)
     }
 
-    private func refresh(_ batch: [ReleaseTitle]) async {
-        loading = true
-        failed = 0
-        defer {
-            loading = false; worker = nil; syncReminders()
-            let pending = pendingCandidates
-            pendingCandidates = []
-            if !pending.isEmpty { requestRefresh(pending) }
+    /// The entire due set drains through one worker. New callers join its queue.
+    func requestRefresh(_ candidates: [ReleaseTitle], force: Bool = false, sites: Set<String>? = nil) {
+        let session = AuthStore.shared.sessionStamp
+        if let workerSession, !workerSession.matches(session) { pause() }
+        let scope = sites ?? Set(candidates.map(\.site))
+        var seen = Set<String>()
+        let list = (followed + candidates).filter { scope.contains($0.site) && visible($0) && seen.insert($0.id).inserted }
+        let now = Date()
+        let due = list.filter { title in
+            guard !queued.contains(title.id) else { return false }
+            if let shared = librarySnapshot(title, now: now), shared.checked > (snapshots[title.id]?.checked ?? .distantPast) { return true }
+            return ReleaseCalendarPolicy.due(checked: snapshots[title.id]?.checked, attempted: lastAttempt[title.id], now: now, force: force)
         }
-        for title in batch {
-            guard !Task.isCancelled else { break }
-            lastAttempt[title.id] = Date()
+        guard !due.isEmpty else { return }
+        if worker == nil {
+            processed = 0; failed = 0; total = 0
+            queued.removeAll()
+        }
+        queue.append(contentsOf: due)
+        queued.formUnion(due.map(\.id))
+        total += due.count
+        remaining = total - processed
+        guard worker == nil else { return }
+        let id = UUID()
+        workerID = id
+        workerSession = session
+        loading = true
+        worker = Task { [weak self] in await self?.refresh(id: id, session: session) }
+    }
+
+    func pause() {
+        guard worker != nil else { return }
+        workerID = nil
+        workerSession = nil
+        worker?.cancel()
+        worker = nil
+        queue.removeAll()
+        queued.removeAll()
+        loading = false
+        remaining = 0
+        persistSnapshots()
+    }
+
+    private func persistSnapshots() {
+        let library = Set([LibSite.anime, .manga, .ranobe].flatMap { site in
+            FavoritesStore.store(for: site).items.map { ReleaseTitle(site: site.key, anime: $0).id }
+        }).union(tracked)
+        let extras = snapshots.values.filter { !library.contains($0.title.id) }.sorted { $0.checked > $1.checked }.prefix(160)
+        let keep = library.union(extras.map { $0.title.id })
+        if snapshots.keys.contains(where: { !keep.contains($0) }) { snapshots = snapshots.filter { keep.contains($0.key) } }
+        let snapshot = snapshots
+        saveTask?.cancel()
+        saveTask = Task {
+            let data = await StorageIO.run { try? JSONEncoder().encode(snapshot) }
+            guard !Task.isCancelled, let data else { return }
+            defaults.set(data, forKey: cacheKey)
+        }
+    }
+
+    private func refresh(id: UUID, session: AccountSessionStamp) async {
+        while workerID == id, !Task.isCancelled, AuthStore.shared.matches(session), !queue.isEmpty {
+            let title = queue.removeFirst()
+            let now = Date()
             do {
-                let snapshot = try await RequestGate.inBackground { try await self.fetch(title) }
+                let snapshot: ReleaseSnapshot
+                if let shared = librarySnapshot(title, now: now),
+                   shared.checked > (snapshots[title.id]?.checked ?? .distantPast) || now.timeIntervalSince(shared.checked) < 300 {
+                    snapshot = shared
+                } else {
+                    snapshot = try await RequestGate.inBackground { try await self.fetch(title, session: session) }
+                }
+                guard workerID == id, !Task.isCancelled, AuthStore.shared.matches(session) else { break }
                 let previous = snapshots[title.id]
                 snapshots[title.id] = snapshot
-                if tracked.contains(title.id), let previous {
+                lastAttempt[title.id] = Date()
+                if tracked.contains(title.id), visible(title), let previous {
                     let newlySeen = ReleaseCalendarPolicy.recentChapters(snapshot.events, previous: previous.events, now: Date())
                     if let newest = newlySeen.max(by: { $0.date < $1.date }),
-                       newest.date > (previous.events.filter { $0.kind == .chapter }.map(\.date).max() ?? .distantFuture) {
+                       newest.date > (previous.events.filter { $0.kind == .chapter }.map(\.date).max() ?? previous.checked) {
                         await notifyChapter(title, event: newest)
                     }
                 }
             } catch {
-                if Task.isCancelled { break }
+                guard workerID == id, !Task.isCancelled, AuthStore.shared.matches(session) else { break }
+                lastAttempt[title.id] = Date()
                 failed += 1
             }
+            guard workerID == id, !Task.isCancelled, AuthStore.shared.matches(session) else { break }
+            processed += 1
+            remaining = total - processed
+            if processed % 8 == 0 { persistSnapshots() }
         }
-        if snapshots.count > 160 {
-            let priority = snapshots.values.sorted {
-                let a = tracked.contains($0.title.id), b = tracked.contains($1.title.id)
-                return a == b ? $0.checked > $1.checked : a && !b
-            }.prefix(160)
-            snapshots = Dictionary(uniqueKeysWithValues: priority.map { ($0.title.id, $0) })
-        }
-        if let data = try? JSONEncoder().encode(snapshots) { defaults.set(data, forKey: cacheKey) }
+        guard workerID == id else { return }
+        queue.removeAll(); queued.removeAll()
+        workerID = nil; workerSession = nil
+        loading = false; worker = nil
+        persistSnapshots()
+        syncReminders()
         WidgetBridge.shared.refresh()
     }
 
-    private func fetch(_ title: ReleaseTitle) async throws -> ReleaseSnapshot {
+    private func chapterEvents(_ releases: [LibraryRelease], title: ReleaseTitle, now: Date) -> [ReleaseEvent] {
+        ReleaseCalendarPolicy.ordered(releases.compactMap { part in
+            guard let date = part.date, date <= now, now.timeIntervalSince(date) < 30 * 86400 else { return nil }
+            return ReleaseEvent(sourceID: String(part.id), site: title.site, titleID: title.anime.id,
+                                kind: .chapter, label: part.label, date: date, exactTime: false)
+        })
+    }
+
+    private func fetch(_ title: ReleaseTitle, session: AccountSessionStamp) async throws -> ReleaseSnapshot {
         guard let slug = title.anime.slugUrl, !slug.isEmpty else { throw APIError.badURL }
         let now = Date()
-        var followed: [ReleaseTitle] { Array(followTitles.values) }
-    var events: [ReleaseEvent] = []
+        var events: [ReleaseEvent] = []
         if title.libSite.isBook {
-            let chapters = try await NovelService.chapters(slug: slug, site: title.libSite)
-            events = chapters.compactMap { chapter in
-                guard let date = chapter.date, date <= now, now.timeIntervalSince(date) < 30 * 86400 else { return nil }
-                return ReleaseEvent(sourceID: String(chapter.id), site: title.site, titleID: title.anime.id,
-                                    kind: .chapter, label: chapter.title, date: date, exactTime: false)
-            }.sorted { $0.date > $1.date }
-            events = Array(events.prefix(40))
+            let chapters = try await NovelService.chapters(slug: slug, site: title.libSite, authSnapshot: .captured(session.token))
+            if chapters.isEmpty, snapshots[title.id]?.events.isEmpty == false { throw APIError.badURL }
+            let previous = Dictionary((snapshots[title.id]?.events ?? []).filter { $0.kind == .chapter }.map { ($0.sourceID, $0.date) }, uniquingKeysWith: { first, _ in first })
+            events = chapterEvents(chapters.map { LibraryRelease(id: $0.id, label: $0.title, date: $0.date ?? previous[String($0.id)]) }, title: title, now: now)
         } else {
-            let detail = try await AnimelibAPI.shared.animeTitleDetails(slug: slug)
+            let detail = try await AnimelibAPI.shared.animeTitleDetails(slug: slug, authSnapshot: .captured(session.token))
             let meta = detail.metadata
+            if !meta.hasScheduleField, snapshots[title.id]?.events.contains(where: { $0.kind == .episode }) == true {
+                throw APIError.badURL
+            }
             let before = now.addingTimeInterval(-14 * 86400)
             let after = now.addingTimeInterval(90 * 86400)
             events = meta.schedule.filter { $0.date >= before && $0.date < after }.map {

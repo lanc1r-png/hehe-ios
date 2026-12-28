@@ -663,6 +663,8 @@ struct WideCard: View {
 }
 
 struct HomeView: View {
+    @ObservedObject private var discovery = DiscoveryCache.store(for: LibSite.current)
+    @ObservedObject private var collections = LibraryCollectionsStore.shared
     @ObservedObject private var privacy = PrivacyStore.shared
     @StateObject private var vm = HomeViewModel()
 
@@ -722,7 +724,7 @@ struct HomeView: View {
         let fresh: [Anime]
         let newest: [Anime]
         let top: [Anime]
-        let reserved: Set<Int>
+        let recommendations: [Int]
     }
 
     private var recentHistory: [HistoryItem] {
@@ -745,12 +747,19 @@ struct HomeView: View {
         let pool = (Array(vm.popular.prefix(15)) + solid).filter { seen.insert($0.id).inserted }
         let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 1
         let pick: Anime? = pool.isEmpty ? nil : feed.take([pool[day % pool.count]], limit: 1, id: \.id).first
+        let recommendations: [Int]
+        if !LibSite.current.isHentai, privacy.rules.hiddenIDs(site: LibSite.current.key).isEmpty,
+           !privacy.rules.hides("recommendations") {
+            let matches = discovery.matches(vm.popular + vm.top + vm.fresh + vm.newest)
+            recommendations = DiscoveryPolicy.shelf(matches, reserved: feed.used, limit: 3).map(\.id)
+            _ = feed.take(recommendations, limit: 3, id: { $0 })
+        } else { recommendations = [] }
         let popular = feed.take(vm.popular, limit: 5, id: \.id)
         let newest = feed.take(vm.newest, limit: 8, id: \.id)
         let top = feed.take(vm.top, limit: 8, id: \.id)
         let fresh = feed.take(vm.fresh, limit: 10, id: \.id)
         return Shelves(updates: updates, pick: pick, popular: popular, fresh: fresh,
-                       newest: newest, top: top, reserved: feed.used)
+                       newest: newest, top: top, recommendations: recommendations)
     }
 
     private func libraryUpdates(_ updates: [Anime]) -> some View {
@@ -912,7 +921,7 @@ struct HomeView: View {
                         if !LibSite.current.isHentai, privacy.rules.hiddenIDs(site: LibSite.current.key).isEmpty {
                             if !privacy.rules.hides("recommendations") {
                                 DiscoveryPanel(site: LibSite.current, candidates: vm.popular + vm.top + vm.fresh + vm.newest,
-                                           reserved: feed.reserved)
+                                           selection: feed.recommendations)
                             }
                             if !privacy.rules.hides("releases") {
                                 ReleaseCalendarPanel(site: LibSite.current, fresh: vm.fresh, newest: vm.newest, popular: vm.popular)

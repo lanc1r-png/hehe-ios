@@ -30,6 +30,9 @@ struct DiscoveryPolicyTests {
         precondition(DiscoveryPolicy.minutes("24–26 мин") == nil)
         precondition(DiscoveryPolicy.minutes("1 ч 20 мин") == nil)
         precondition(DiscoveryPolicy.minutes("24") == nil)
+        precondition(DiscoveryPolicy.shelf(ranked, reserved: [2], limit: 3).map(\.id) == [4])
+        precondition(DiscoveryPolicy.shelf(ranked, reserved: [], limit: 2).map(\.id) == [2, 4])
+        precondition(DiscoveryPolicy.preferredIDs([(1, 4), (2, 6), (1, 4), (3, -1), (2, -3)], limit: 3) == [1, 2])
         print("Discovery policy tests passed")
     }
 }

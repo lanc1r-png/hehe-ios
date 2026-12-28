@@ -2813,6 +2813,7 @@ struct RootView: View {
             if phase == .inactive { BackupManager.flushProgress() }
             if phase == .background {
                 FavUpdater.shared.pause()
+                ReleaseCalendarStore.shared.pause()
                 BackupManager.flushProgress()
                 BackupManager.scheduleAuto()
                 WidgetBridge.shared.refresh()

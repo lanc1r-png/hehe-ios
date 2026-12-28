@@ -12,9 +12,14 @@ struct LibraryUpdatePolicyTests {
             opened: [], cutoff: now.addingTimeInterval(-1000), legacyCount: 0, now: now)
         precondition(first.order == [1,2,3])
         precondition(first.pending.map(\.id) == [2])
+        precondition(first.recent?.map(\.id) == [1,2])
+        let oldData = Data("{\"order\":[1],\"retired\":[],\"pending\":[],\"legacyCount\":0}".utf8)
+        let oldIndex = try JSONDecoder().decode(LibraryReleaseSnapshot.self, from: oldData)
+        precondition(oldIndex.recent == nil)
         let next = LibraryReleaseSnapshot.reconcile(previous: first,
             releases: [release(1), release(2), release(5), release(5)],
             opened: [], cutoff: nil, legacyCount: 0, now: now)
+        precondition(next.recent?.map(\.id) == [1,2])
         precondition(next.order == [1,2,5] && next.newCount == 2 && next.retired.contains(3))
         var opened = next
         opened.opened(1)

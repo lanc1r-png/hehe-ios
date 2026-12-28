@@ -18,6 +18,7 @@ struct AnimeTitleMetadata: Decodable {
     let total: Int?
     let uploaded: Int?
     let schedule: [Airing]
+    let hasScheduleField: Bool
 
     private struct Key: CodingKey {
         let stringValue: String
@@ -94,6 +95,7 @@ struct AnimeTitleMetadata: Decodable {
         total = Self.positive(counts["total"]?.int) ?? Self.positive(d["episodes_count"]?.int)
         let available = counts["uploaded"]?.int
         uploaded = available.flatMap { $0 >= 0 ? $0 : nil }
+        hasScheduleField = d["episodesSchedule"] != nil || d["episodes_schedule"] != nil
         var rows: [Airing] = []
         Self.collect(d["episodesSchedule"] ?? d["episodes_schedule"], into: &rows, depth: 0)
         var unique: [Int: Airing] = [:]
