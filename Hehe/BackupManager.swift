@@ -2,6 +2,7 @@ import SwiftUI
 import AVKit
 import AVFoundation
 import Foundation
+import CryptoKit
 import WebKit
 import Security
 import Network
@@ -19,6 +20,8 @@ enum BackupManager {
     private static let lock = NSRecursiveLock()
     private static let mineKey = "backup.mine"
     private static let mineMTimeKey = "backup.mine.mtime"
+    private static let mineDigestKey = "backup.mine.sha256"
+    private static var archiveMaintained = false
     private static let pendingKey = "backup.pendingRestoreID"
     private static var pendingFailed = false
 
@@ -30,6 +33,40 @@ enum BackupManager {
     static var autoURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Yume-backup.plist")
+    }
+
+    private static var archiveURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("YumeBackupArchive", isDirectory: true)
+    }
+
+    private static var documentsURL: URL { autoURL.deletingLastPathComponent() }
+
+    private static func maintainArchive() {
+        guard !archiveMaintained else { return }
+        do {
+            try BackupArchivePolicy.reconcile(documents: documentsURL, archive: archiveURL)
+            archiveMaintained = true
+        } catch { /* Retry without discarding unreadable copies. */ }
+    }
+
+    static func performMaintenance() {
+        lock.lock(); defer { lock.unlock() }
+        maintainArchive()
+    }
+
+    struct ArchiveEntry: Identifiable, Sendable {
+        let id: String
+        let date: Date
+    }
+
+    static func archivedCopies() -> [ArchiveEntry] {
+        lock.lock(); defer { lock.unlock() }
+        maintainArchive()
+        return BackupArchivePolicy.entries(in: archiveURL).compactMap { url in
+            guard let bytes = try? Data(contentsOf: url), let doc = BackupSafetyPolicy.decode(bytes) else { return nil }
+            return ArchiveEntry(id: url.lastPathComponent, date: doc.date)
+        }
     }
 
     private static func pendingURL(_ id: String) -> URL {
@@ -63,27 +100,54 @@ enum BackupManager {
         (try? FileManager.default.attributesOfItem(atPath: autoURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970
     }
 
-    private static func isOwnCopy(_ m: Double) -> Bool {
+    private static func matchesOwnTime(_ m: Double) -> Bool {
         guard let mine = UserDefaults.standard.object(forKey: mineMTimeKey) as? Double else { return false }
         return abs(m - mine) < 0.001
+    }
+
+    private static func digest(_ bytes: Data) -> Data { Data(SHA256.hash(data: bytes)) }
+
+    /// The timestamp alone is not reliable after Files/iCloud touches a file.
+    /// Check actual bytes before any external copy may be overwritten.
+    private static func isOwnCopy(_ m: Double, bytes: Data) -> Bool {
+        guard let doc = BackupSafetyPolicy.decode(bytes) else { return false }
+        let defaults = UserDefaults.standard
+        if let saved = defaults.data(forKey: mineDigestKey), saved == digest(bytes) {
+            if fileMTime() == m { markOwnCopy(doc.date, bytes: bytes) }
+            return true
+        }
+        // Upgrade legacy own copies only with both original markers.
+        if defaults.data(forKey: mineDigestKey) == nil,
+           matchesOwnTime(m), let date = defaults.object(forKey: mineKey) as? Date,
+           abs(date.timeIntervalSince(doc.date)) < 0.001 {
+            if fileMTime() == m { markOwnCopy(doc.date, bytes: bytes) }
+            return true
+        }
+        // A byte-different copy with identical recoverable state is safe too.
+        if let local = data(), BackupArchivePolicy.equivalent(local, bytes), fileMTime() == m {
+            markOwnCopy(doc.date, bytes: bytes)
+            return true
+        }
+        return false
     }
 
     // A lightweight indicator for Settings. Never decode the entire archive on the root screen.
     static var requiresReview: Bool {
         lock.lock(); defer { lock.unlock() }
         guard !hasPendingRestore, let stamp = fileMTime() else { return false }
-        return !isOwnCopy(stamp)
+        return !matchesOwnTime(stamp)
     }
 
     static func externalCopyDate() -> Date? {
         lock.lock(); defer { lock.unlock() }
-        guard let m = fileMTime(), !isOwnCopy(m),
-              let d = try? Data(contentsOf: autoURL) else { return nil }
+        guard let m = fileMTime(), let d = try? Data(contentsOf: autoURL),
+              !isOwnCopy(m, bytes: d) else { return nil }
         return BackupSafetyPolicy.decode(d)?.date
     }
 
-    private static func markOwnCopy(_ date: Date) {
+    private static func markOwnCopy(_ date: Date, bytes: Data) {
         UserDefaults.standard.set(date, forKey: mineKey)
+        UserDefaults.standard.set(digest(bytes), forKey: mineDigestKey)
         if let m = fileMTime() { UserDefaults.standard.set(m, forKey: mineMTimeKey) }
     }
 
@@ -91,12 +155,12 @@ enum BackupManager {
     /// before ordinary autosaving may replace the active backup.
     static func acceptExternal() {
         lock.lock(); defer { lock.unlock() }
-        guard let d = try? Data(contentsOf: autoURL), let doc = BackupSafetyPolicy.decode(d) else { return }
-        let preserved = autoURL.deletingLastPathComponent()
-            .appendingPathComponent("Yume-external-\(UUID().uuidString).plist")
+        guard let m = fileMTime(), let d = try? Data(contentsOf: autoURL),
+              let doc = BackupSafetyPolicy.decode(d), !isOwnCopy(m, bytes: d) else { return }
         do {
-            try d.write(to: preserved, options: .atomic)
-            if let current = try? Data(contentsOf: autoURL), current == d { markOwnCopy(doc.date) }
+            try BackupArchivePolicy.preserve(d, prefix: "Yume-external-", documents: documentsURL, archive: archiveURL)
+            archiveMaintained = true
+            if let current = try? Data(contentsOf: autoURL), current == d { markOwnCopy(doc.date, bytes: d) }
         } catch { return }
     }
 
@@ -144,9 +208,10 @@ enum BackupManager {
         let currentDefaults = UserDefaults.standard.persistentDomain(forName: bid) ?? [:]
         if !snapshot().isEmpty {
             guard let old = data() else { return false }
-            let rollback = autoURL.deletingLastPathComponent()
-                .appendingPathComponent("Yume-before-restore-\(UUID().uuidString).plist")
-            do { try old.write(to: rollback, options: .atomic) } catch { return false }
+            do {
+                try BackupArchivePolicy.preserve(old, prefix: "Yume-before-restore-", documents: documentsURL, archive: archiveURL)
+                archiveMaintained = true
+            } catch { return false }
         }
 
         let fm = FileManager.default
@@ -196,16 +261,16 @@ enum BackupManager {
             }
             // The request was consumed in the persistent-domain update.
             try? FileManager.default.removeItem(at: staged)
-            if let external = try? Data(contentsOf: autoURL), external == bytes { markOwnCopy(doc.date) }
+            if let external = try? Data(contentsOf: autoURL), external == bytes { markOwnCopy(doc.date, bytes: bytes) }
             return true
         }
         // Fresh installs can restore automatically. Existing data requires
         // the confirmation dialog, regardless of the incoming file date.
-        guard let m = fileMTime(), !isOwnCopy(m),
+        guard let m = fileMTime(), let bytes = try? Data(contentsOf: autoURL),
+              !isOwnCopy(m, bytes: bytes),
               BackupSafetyPolicy.allowsAutomaticRestore(hasLocalData: !snapshot().isEmpty),
-              let bytes = try? Data(contentsOf: autoURL),
               let doc = BackupSafetyPolicy.decode(bytes), apply(doc) else { return false }
-        if fileMTime() == m { markOwnCopy(doc.date) }
+        if fileMTime() == m { markOwnCopy(doc.date, bytes: bytes) }
         return true
     }
 
@@ -234,34 +299,83 @@ enum BackupManager {
     @discardableResult
     static func writeAuto() -> URL? {
         lock.lock(); defer { lock.unlock() }
+        maintainArchive()
         guard !hasPendingRestore else { return nil }
         let fm = FileManager.default
         // Do not overwrite any unrecognized file, even if it is corrupt.
         let hadFile = fm.fileExists(atPath: autoURL.path)
         let before = fileMTime()
+        var previous: Data?
         if hadFile {
-            guard let m = before, isOwnCopy(m),
-                  let existing = try? Data(contentsOf: autoURL), BackupSafetyPolicy.decode(existing) != nil else { return nil }
+            guard let m = before, let existing = try? Data(contentsOf: autoURL),
+                  isOwnCopy(m, bytes: existing) else { return nil }
+            previous = existing
         }
         let stamp = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         guard let bytes = data(date: stamp) else { return nil }
         do {
             // Recheck identity after serializing profile files.
             guard fm.fileExists(atPath: autoURL.path) == hadFile, fileMTime() == before else { return nil }
+            if let previous {
+                guard (try? Data(contentsOf: autoURL)) == previous else { return nil }
+                // Compare meaningful state, not the timestamp in the envelope.
+                if BackupArchivePolicy.equivalent(previous, bytes) { return autoURL }
+            }
             try bytes.write(to: autoURL, options: .atomic)
-            markOwnCopy(stamp)
+            markOwnCopy(stamp, bytes: bytes)
             return autoURL
         } catch { return nil }
     }
 
     static func shareURL() -> URL? {
         lock.lock(); defer { lock.unlock() }
-        if let u = writeAuto() { return u }
-        // Export today's local state without replacing an external/blocked copy.
+        _ = writeAuto()
+        // Share an immutable temporary file, never the active auto backup.
         guard let d = data() else { return nil }
-        let export = autoURL.deletingLastPathComponent()
-            .appendingPathComponent("Yume-export-\(UUID().uuidString).plist")
-        do { try d.write(to: export, options: .atomic); return export } catch { return nil }
+        return temporaryExport(d)
+    }
+
+    static func shareArchived(_ id: String) -> URL? {
+        lock.lock(); defer { lock.unlock() }
+        guard BackupSafetyPolicy.safeLeaf(id) else { return nil }
+        let url = archiveURL.appendingPathComponent(id)
+        guard BackupArchivePolicy.managed(url), BackupArchivePolicy.entries(in: archiveURL).contains(where: { $0.path == url.path }),
+              let bytes = try? Data(contentsOf: url) else { return nil }
+        return temporaryExport(bytes)
+    }
+
+    private static var exportRoot: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("YumeBackupExports", isDirectory: true)
+    }
+
+    private static func temporaryExport(_ bytes: Data) -> URL? {
+        guard BackupSafetyPolicy.decode(bytes) != nil else { return nil }
+        let fm = FileManager.default
+        // A crashed share sheet may leave a temporary export until the next export.
+        if let old = try? fm.contentsOfDirectory(at: exportRoot, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            for dir in old where UUID(uuidString: dir.lastPathComponent) != nil {
+                if let date = try? dir.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                   Date().timeIntervalSince(date) > 86400 { try? fm.removeItem(at: dir) }
+            }
+        }
+        let dir = exportRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = dir.appendingPathComponent("Yume-backup.plist")
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try bytes.write(to: url, options: .atomic)
+            return url
+        } catch {
+            try? fm.removeItem(at: dir)
+            return nil
+        }
+    }
+
+    static func finishExport(_ url: URL) {
+        let dir = url.deletingLastPathComponent()
+        guard url.lastPathComponent == "Yume-backup.plist",
+              UUID(uuidString: dir.lastPathComponent) != nil,
+              dir.deletingLastPathComponent().standardizedFileURL.path == exportRoot.standardizedFileURL.path else { return }
+        try? FileManager.default.removeItem(at: dir)
     }
 
     static var lastAuto: Date? {
@@ -324,6 +438,7 @@ struct ShareSheet: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         controller.completionWithItemsHandler = { _, completed, _, error in
+            BackupManager.finishExport(url)
             guard BackupSafetyPolicy.exportSucceeded(completed: completed, failed: error != nil) else { return }
             DispatchQueue.main.async { didExport() }
         }

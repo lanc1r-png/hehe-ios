@@ -1704,6 +1704,7 @@ struct SettingsView: View {
     @State private var preparingBackup = false
     @State private var externalDate: Date?
     @State private var backupDate: Date?
+    @State private var archivedBackups: [BackupManager.ArchiveEntry] = []
     @State private var restoreIssue = false
 
     @State private var invalidBackupDate: Date?
@@ -1729,11 +1730,13 @@ struct SettingsView: View {
         let status = await StorageIO.run(on: StorageIO.backups) {
             let pending = BackupManager.hasPendingRestore
             let bytes = try? BackupManager.autoURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            return (BackupManager.lastAuto, pending ? nil : BackupManager.externalCopyDate(),
-                    BackupManager.restoreNeedsAttention, pending, bytes, BackupManager.requiresReview)
+            let external = pending ? nil : BackupManager.externalCopyDate()
+            return (BackupManager.lastAuto, external,
+                    BackupManager.restoreNeedsAttention, pending, bytes,
+                    external != nil || BackupManager.requiresReview, BackupManager.archivedCopies())
         }
         guard !Task.isCancelled else { return }
-        (backupDate, externalDate, restoreIssue, backupPending, backupBytes, backupBlocked) = status
+        (backupDate, externalDate, restoreIssue, backupPending, backupBytes, backupBlocked, archivedBackups) = status
         invalidBackupDate = backupBlocked && externalDate == nil && !backupPending ? backupDate : nil
         backupLoaded = true
     }
@@ -1760,6 +1763,19 @@ struct SettingsView: View {
                 shareItem = ShareItem(url: url)
             } else {
                 backupInfo = "Не удалось подготовить файл."
+            }
+        }
+    }
+
+    private func exportArchivedBackup(_ id: String) {
+        guard !preparingBackup else { return }
+        preparingBackup = true
+        Task { @MainActor in
+            defer { preparingBackup = false }
+            if let url = await StorageIO.run(on: StorageIO.backups, { BackupManager.shareArchived(id) }) {
+                shareItem = ShareItem(url: url)
+            } else {
+                backupInfo = "Не удалось открыть страховочную копию."
             }
         }
     }
@@ -2350,6 +2366,19 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder private var archivedBackupRows: some View {
+        if !archivedBackups.isEmpty {
+            rowDivider
+            textRow("Страховочные копии — \(archivedBackups.count) из \(BackupArchivePolicy.limit)")
+            ForEach(archivedBackups) { copy in
+                rowDivider
+                actionRow("archivebox", "Отправить страховочную копию", ruDate(copy.date)) {
+                    exportArchivedBackup(copy.id)
+                }.disabled(preparingBackup)
+            }
+        }
+    }
+
     /// Внутри только действия, пояснение — подписью под карточкой
     private var backupBlock: some View {
         section("Резервная копия",
@@ -2385,6 +2414,7 @@ struct SettingsView: View {
             actionRow("square.and.arrow.up.fill", "Отправить копию", "в Telegram, Файлы и т. п.") {
                 exportBackup()
             }
+            archivedBackupRows
             if restored {
                 rowDivider
                 actionRow("power", "Закрыть приложение", "чтобы применить копию") { exit(0) }
@@ -2824,6 +2854,7 @@ struct RootView: View {
             // Let the first interactive frame render before maintenance.
             do { try await Task.sleep(nanoseconds: 650_000_000) } catch { return }
             guard !Task.isCancelled, scenePhase == .active else { return }
+            await StorageIO.run(on: StorageIO.backups) { BackupManager.performMaintenance() }
             await RequestGate.inBackground { await FavUpdater.refreshIfDue() }
         }
         .onOpenURL { openWidget($0) }
