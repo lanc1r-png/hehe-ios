@@ -853,6 +853,8 @@ struct HomeView: View {
                         }
                         .padding(.horizontal, 14)
 
+                        OfflineLibraryShortcut()
+
                         if let e = vm.error, vm.fresh.isEmpty {
                             VStack(spacing: 12) {
                                 Text(e).foregroundStyle(.secondary).multilineTextAlignment(.center)

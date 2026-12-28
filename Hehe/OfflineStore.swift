@@ -15,6 +15,8 @@ struct OfflineEntry: Codable {
     var chapters: [SavedChapter]
     var files: [Int: Int]
     var updated: Date
+    // Optional on old manifests. Never guess a legacy shared manga source.
+    var siteKey: String? = nil
 }
 
 /// Скачанные главы лежат в Application Support/Offline/<id тайтла>/:
@@ -129,6 +131,38 @@ final class OfflineStore: ObservableObject {
     var totalBytes: Int { entries.values.reduce(0) { $0 + $1.files.values.reduce(0, +) } }
     func isDownloaded(_ novel: Int, _ chapter: Int) -> Bool { entries[novel]?.files[chapter] != nil }
     func downloadedCount(_ novel: Int) -> Int { entries[novel]?.files.count ?? 0 }
+    func source(for novel: Int) -> LibSite? {
+        guard let entry = entries[novel] else { return nil }
+        switch OfflineChapterPolicy.sourceKey(storage: self === OfflineStore.manga ? "manga" : "ranobe", saved: entry.siteKey) {
+        case "manga": return .manga
+        case "hentai": return .hentai
+        case "ranobe": return .ranobe
+        default: return nil
+        }
+    }
+
+    func accepts(_ novel: Int, site: LibSite) -> Bool {
+        guard site.isBook, site.isManga == (self === OfflineStore.manga) else { return false }
+        return source(for: novel).map { $0 == site } ?? true
+    }
+
+    func accepts(_ novel: Anime, site: LibSite) -> Bool {
+        guard accepts(novel.id, site: site) else { return false }
+        if source(for: novel.id) != nil { return true }
+        return entries[novel.id].map { $0.novel.slugUrl == novel.slugUrl } ?? true
+    }
+
+    func assignSource(_ novel: Int, site: LibSite) async -> Bool {
+        await gate.enter()
+        defer { gate.leave() }
+        guard accepts(novel, site: site), var entry = entries[novel] else { return false }
+        if source(for: novel) != nil { return true }
+        entry.siteKey = site.key
+        var proposed = entries
+        proposed[novel] = entry
+        do { try await persist(proposed); return true }
+        catch { return false }
+    }
 
     func coverURL(_ novel: Int) -> URL? {
         let f = coverFile(novel)
@@ -157,11 +191,11 @@ final class OfflineStore: ObservableObject {
     }
 
     /// Обновляем сохранённый список глав, пока есть сеть (чтобы офлайн было что показать).
-    func refresh(novel: Anime, chapters: [NovelChapter]) async {
+    func refresh(novel: Anime, chapters: [NovelChapter], site: LibSite = .current) async {
         await gate.enter()
         defer { gate.leave() }
         guard !Task.isCancelled else { return }
-        guard var e = entries[novel.id] else { return }
+        guard accepts(novel, site: site), var e = entries[novel.id] else { return }
         e.novel = novel
         e.chapters = OfflineChapterPolicy.mergeMetadata(incoming: chapters.map(\.saved), previous: e.chapters,
                                                         downloaded: Set(e.files.keys), id: { $0.id })
@@ -170,17 +204,20 @@ final class OfflineStore: ObservableObject {
         do { try await persist(proposed) } catch { /* storageIssue remains visible */ }
     }
 
-    func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int) async throws {
+    func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int, site: LibSite) async throws {
         await gate.enter()
         defer { gate.leave() }
         try Task.checkCancellation()
         try ensureWritable()
+        guard accepts(novel, site: site) else {
+            throw NSError(domain: "offline", code: 6, userInfo: [NSLocalizedDescriptionKey: "На устройстве уже есть тайтл с этим ID другого источника. Файлы сохранены."])
+        }
         let file = chapterFile(novel.id, chapter.id)
         try await StorageIO.perform {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try raw.write(to: file, options: .atomic)
         }
-        var e = entries[novel.id] ?? OfflineEntry(novel: novel, chapters: [], files: [:], updated: Date())
+        var e = entries[novel.id] ?? OfflineEntry(novel: novel, chapters: [], files: [:], updated: Date(), siteKey: site.key)
         e.novel = novel
         e.files[chapter.id] = raw.count + extraBytes
         var incoming = chapters.map(\.saved)
@@ -276,13 +313,15 @@ final class OfflineStore: ObservableObject {
             let att = (d["attachments"] as? [[String: Any]]) ?? []
             let parsed = ReaderParser.parse(d["content"], attachments: att)
             if parsed.isEmpty { return nil }
-            return parsed.map { (b: ReaderBlock) -> ReaderBlock in
+            var result: [ReaderBlock] = []
+            for b in parsed {
                 if case .image(let i, let u) = b {
                     let f = self.imageFile(novel: novel, chapter: chapter, url: u)
-                    if localOnly || FileManager.default.fileExists(atPath: f.path) { return .image(i, f) }
+                    if localOnly || OfflineChapterPolicy.hasLocalFile(f) { result.append(.image(i, f)); continue }
                 }
-                return b
+                result.append(b)
             }
+            return result
         }
     }
 }

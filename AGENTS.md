@@ -462,3 +462,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-28 · Library & Discovery 2.0 · 03–04
 - library2/03-04-discovery-calendar on library2/01-02-updates-collections (699c152f, verified workflow 52200460027). New DiscoveryCache, DiscoveryPolicy/View, HomeView, LibAPI, LibraryCollectionsStore; ReleaseCalendarPolicy/Store/View, LibraryUpdatePolicy, TitleMetadata and background pause. Three policy test suites extended. Local Python/runner checks, CI asynchronous at user's request, device acceptance in LIBRARY_DISCOVERY_2.md. No merge; final IPA after 08. Next 05–06 only upon authorization.
+
+## 2026-12-28 · Library & Discovery 2.0 · 05
+- library2/05-offline-library on library2/03-04-discovery-calendar (#104, 3925ea2, CI 52202058929 queued at start). OfflineLibraryShortcut, SavedDownloadsView, OfflineTitleView, OfflineStore/OfflineChapterPolicy, App, MangaService, DownloadManager/Center, Favorites/Home, LibraryCollectionsView. Direct all-platform local access, opened markers and safe resume, optional source provenance; legacy directories/media unchanged. OfflineChapterPolicyTests extended; local Python/runner checks, CI asynchronous per owner. Device QA in LIBRARY_DISCOVERY_2.md. No merge or final IPA; next 06 only with authorization.

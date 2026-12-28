@@ -351,6 +351,11 @@ final class DownloadManager: ObservableObject {
         notice = nil
         let store = site.isManga ? OfflineStore.manga : OfflineStore.shared
         guard !store.writeBlocked else { notice = store.storageIssue; return }
+        guard store.accepts(novel, site: site),
+              !jobs.contains(where: { $0.novel.id == novel.id && $0.site.isManga == site.isManga && $0.site != site }) else {
+            notice = "На устройстве уже есть тайтл с этим ID другого источника. Файлы не изменены."
+            return
+        }
         var lookup = Dictionary(jobs.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         var requeued = false
         var additions: [Job] = []
@@ -504,6 +509,9 @@ final class DownloadManager: ObservableObject {
 
     private func download(_ job: Job) async throws {
         try job.store.ensureWritable()
+        guard job.store.accepts(job.novel, site: job.site) else {
+            throw NSError(domain: "offline", code: 6, userInfo: [NSLocalizedDescriptionKey: "Конфликт источника сохранённого тайтла. Файлы не изменены."])
+        }
         guard let slug = job.novel.slugUrl else { throw APIError.badURL }
         let c = job.chapter
         var raw: Data?
@@ -553,7 +561,7 @@ final class DownloadManager: ObservableObject {
             _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid), referer: job.site.referer)
         }
         try Task.checkCancellation()
-        try await store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes)
+        try await store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes, site: job.site)
     }
 
     /// Манга: все страницы главы кладём в файлы 〈глава〉_〈номер〉.img. Глава сохраняется, только если скачались все.
@@ -595,7 +603,7 @@ final class DownloadManager: ObservableObject {
             _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid), referer: job.site.referer)
         }
         try Task.checkCancellation()
-        try await store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes)
+        try await store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes, site: job.site)
     }
 
     nonisolated static func validImageData(_ data: Data) -> Bool {

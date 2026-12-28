@@ -29,6 +29,21 @@ enum OfflineChapterPolicy {
         return ids.isEmpty ? nil : 0
     }
 
+    /// Unknown legacy manga manifests cannot safely identify their provider.
+    static func sourceKey(storage: String, saved: String?) -> String? {
+        if storage == "ranobe" { return "ranobe" }
+        guard storage == "manga", let saved, ["manga", "hentai"].contains(saved) else { return nil }
+        return saved
+    }
+
+    /// Advance only when the immediate next chapter in the saved full index
+    /// is available. A missing intermediate chapter must not be skipped.
+    static func continueIndex(ids: [Int], metadata: [Int], position: Int?, percent: Int?, last: Int?) -> Int? {
+        if let position, percent == 100, let index = metadata.firstIndex(of: position),
+           index + 1 < metadata.count, let next = ids.firstIndex(of: metadata[index + 1]) { return next }
+        return resumeIndex(ids: ids, position: position, last: last)
+    }
+
     static func hasLocalFile(_ url: URL) -> Bool {
         guard url.isFileURL,
               let values = try? FileManager.default.attributesOfItem(atPath: url.path)

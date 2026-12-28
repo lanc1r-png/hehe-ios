@@ -4,11 +4,18 @@ import SwiftUI
 /// same legacy manifest and ranobe has a separate manifest. ID collisions between
 /// stores must not affect a selection.
 struct SavedDownloadsView: View {
-    enum Scope: Equatable { case all, manga, ranobe }
+    enum Scope: String, CaseIterable { case all = "Все", manga = "Манга", ranobe = "Ранобэ" }
+    private enum Sort: String, CaseIterable { case recent = "Недавно скачанные", opened = "Недавно открытые", title = "По названию", size = "По размеру" }
     let scope: Scope
+    var showsQueue = true
     @ObservedObject private var manga = OfflineStore.manga
     @ObservedObject private var ranobe = OfflineStore.shared
     @ObservedObject private var manager = DownloadManager.shared
+    @ObservedObject private var read = ReadStore.shared
+    @ObservedObject private var privacy = PrivacyStore.shared
+    @State private var filter: Scope = .all
+    @State private var sort: Sort = .recent
+    @State private var query = ""
     @State private var editing = false
     @State private var selection: Set<OfflineTitleKey> = []
     @State private var pending: Set<OfflineTitleKey> = []
@@ -19,12 +26,42 @@ struct SavedDownloadsView: View {
     private struct Row: Identifiable {
         let id: OfflineTitleKey
         let entry: OfflineEntry
+        let site: LibSite?
         var bytes: Int { entry.files.values.reduce(0, +) }
     }
+    private var activeScope: Scope { scope == .all ? filter : scope }
     private var rows: [Row] {
-        let m = scope == .ranobe ? [] : manga.allEntries.map { Row(id: .init(storage: .manga, title: $0.novel.id), entry: $0) }
-        let r = scope == .manga ? [] : ranobe.allEntries.map { Row(id: .init(storage: .ranobe, title: $0.novel.id), entry: $0) }
-        return m + r
+        let m = activeScope == .ranobe ? [] : manga.allEntries.map {
+            Row(id: .init(storage: .manga, title: $0.novel.id), entry: $0, site: manga.source(for: $0.novel.id))
+        }
+        let r = activeScope == .manga ? [] : ranobe.allEntries.map {
+            Row(id: .init(storage: .ranobe, title: $0.novel.id), entry: $0, site: .ranobe)
+        }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (m + r).filter { row in
+            let sites = row.site.map { [$0.key] } ?? row.id.sites
+            return !sites.contains { privacy.rules.hidden(row.id.title, site: $0) } &&
+                (term.isEmpty || ([row.entry.novel.displayTitle, row.entry.novel.name, row.entry.novel.engName].compactMap { $0 } + (row.entry.novel.otherNames ?? [])).contains { $0.localizedStandardContains(term) })
+        }.sorted { lhs, rhs in
+            switch sort {
+            case .recent: break
+            case .opened:
+                let a = position(lhs)?.t ?? 0, b = position(rhs)?.t ?? 0
+                if a != b { return a > b }
+            case .title:
+                let order = lhs.entry.novel.displayTitle.localizedStandardCompare(rhs.entry.novel.displayTitle)
+                if order != .orderedSame { return order == .orderedAscending }
+            case .size:
+                if lhs.bytes != rhs.bytes { return lhs.bytes > rhs.bytes }
+            }
+            if lhs.entry.updated != rhs.entry.updated { return lhs.entry.updated > rhs.entry.updated }
+            if lhs.id.storage != rhs.id.storage { return lhs.id.storage.rawValue < rhs.id.storage.rawValue }
+            return lhs.id.title < rhs.id.title
+        }
+    }
+    private func position(_ row: Row) -> ReadPos? {
+        guard let site = row.site else { return nil }
+        return ReadPosStore.shared.get(DownloadQueuePolicy.readKey(title: row.id.title, site: site.key))
     }
     private var all: Set<OfflineTitleKey> { Set(rows.map(\.id)) }
     private var selected: Set<OfflineTitleKey> { OfflineTitleSelection.existing(selection, available: all) }
@@ -42,6 +79,25 @@ struct SavedDownloadsView: View {
 
     var body: some View {
         List {
+            Section {
+                if scope == .all {
+                    Picker("Источник", selection: $filter) {
+                        ForEach(Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                }
+                HStack {
+                    Label("На устройстве", systemImage: "internaldrive.fill")
+                    Spacer()
+                    Text("\(rows.count) · \(fmtBytes(bytes(all)))").foregroundStyle(.secondary).monospacedDigit()
+                }
+                Picker("Сортировка", selection: $sort) {
+                    ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if editing {
+                    Button(selected == all ? "Снять выбор" : "Выбрать всё") { selection = selected == all ? [] : all }
+                }
+                if showsQueue { NavigationLink { DownloadCenterView() } label: { Label("Очередь загрузок", systemImage: "arrow.down.circle") } }
+            }
             if scope != .ranobe, let issue = manga.storageIssue {
                 Label(issue, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
@@ -51,31 +107,23 @@ struct SavedDownloadsView: View {
             if rows.isEmpty {
                 Text((scope != .ranobe && manga.writeBlocked) || (scope != .manga && ranobe.writeBlocked)
                      ? "Часть индекса недоступна. Не удаляйте приложение или файлы для исправления."
-                     : "Пока ничего не скачано. Откройте тайтл и нажмите «Скачать» над списком глав.")
+                     : !query.isEmpty ? "Ничего не найдено."
+                     : "Здесь появятся скачанные главы. Их можно открыть без интернета.")
                     .foregroundStyle(.secondary)
             } else {
+                if activeScope != .ranobe { titleSection("Манга", storage: .manga) }
+                if activeScope != .manga { titleSection("Ранобэ", storage: .ranobe) }
                 Section {
-                    HStack {
-                        Text("На устройстве: \(rows.count)")
-                        Spacer()
-                        Text(fmtBytes(bytes(all))).monospacedDigit().foregroundStyle(.secondary)
-                    }.font(.subheadline)
-                    if editing {
-                        Button(selected == all ? "Снять выбор" : "Выбрать всё") {
-                            selection = selected == all ? [] : all
-                        }
-                    }
-                }
-                if scope != .ranobe { titleSection("Манга", storage: .manga) }
-                if scope != .manga { titleSection("Ранобэ", storage: .ranobe) }
-                Section {
-                    Button("Удалить всё", role: .destructive) { ask(all) }.disabled(busy)
+                    Button("Удалить показанные", role: .destructive) { ask(all) }.disabled(busy)
                 }
             }
         }
         .scrollContentBackground(.hidden)
         .background(AppBackground())
-        .navigationTitle("Скачанное")
+        .navigationTitle("Офлайн-библиотека")
+        .searchable(text: $query, prompt: "Поиск скачанных тайтлов")
+        .onChange(of: filter) { _ in selection = [] }
+        .onChange(of: query) { _ in selection = [] }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
@@ -133,9 +181,8 @@ struct SavedDownloadsView: View {
             Section(title) {
                 ForEach(section) { row in
                     HStack(spacing: 8) {
-                        if editing || scope == .all {
+                        if editing {
                             Button {
-                                if !editing { editing = true }
                                 toggle(row.id)
                             } label: {
                                 HStack(spacing: 12) {
@@ -148,7 +195,7 @@ struct SavedDownloadsView: View {
                             }.buttonStyle(.plain)
                             .accessibilityAddTraits(selected.contains(row.id) ? .isSelected : [])
                         } else {
-                            NavigationLink(value: OfflineRoute.title(row.id.title)) { rowLabel(row) }
+                            NavigationLink { OfflineTitleView(store: storage == .manga ? manga : ranobe, novelID: row.id.title) } label: { rowLabel(row) }
                         }
                         if !editing {
                             Menu {
@@ -181,8 +228,17 @@ struct SavedDownloadsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(row.entry.novel.displayTitle).font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary).lineLimit(2)
-                Text("\(row.entry.files.count) гл. · \(fmtBytes(row.bytes))")
+                Text("\(row.site?.title ?? "Источник не указан") · \(row.entry.files.count) гл. · \(fmtBytes(row.bytes))")
                     .font(.caption).foregroundStyle(.secondary)
+                if let site = row.site {
+                    let key = DownloadQueuePolicy.readKey(title: row.id.title, site: site.key)
+                    let opened = row.entry.files.keys.filter { read.isRead(key, $0) }.count
+                    if opened > 0 {
+                        ProgressView(value: Double(opened), total: Double(max(1, row.entry.files.count)))
+                            .tint(Theme.accent)
+                        Text("Открыто \(opened) из \(row.entry.files.count)").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
             }
             Spacer(minLength: 0)
         }.frame(minHeight: 74)
