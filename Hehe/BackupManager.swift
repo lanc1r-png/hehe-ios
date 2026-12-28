@@ -218,6 +218,7 @@ enum BackupManager {
         ProgressStore.shared.flush()
         ReadPosStore.shared.flush()
         ActivityStore.shared.flush()
+        FavMetaStore.shared.flush()
     }
 
     @MainActor static func scheduleAuto() {

@@ -456,3 +456,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-28 · Settings 2.1 · 03
 - settings21/03-status on settings21/02-visual (6a25d1ca). After #101. Read metadata and image cache usage off main, show backup review and error states, test calendar and precedence. No changes to backup writes. Local Python IPA checks, icon and runner syntax before push. Swift tests and Release via Actions, visual and device validation pending.
+
+## 2026-12-28 · Library & Discovery 2.0 · 01–02
+- library2/01-02-updates-collections on settings21/03-status (b825395f, successful CI 52189873055). Release IDs, shared cancellable scan, per-title freshness, migration of legacy counts, incremental status with failure/cache, adaptive collections, position-based progress and offline shortcut for existing favorites. Files: FavUpdater, LibraryUpdatePolicy, NewInFavoritesView, App, LibAPI, BackupManager, LibraryChapters, LibraryCollectionPolicy/Store/View, regression tests and LIBRARY_DISCOVERY_2.md. Local Python IPA/size/icon checks and shell syntax; Swift/Release via Actions, device validation pending. Next 03–04 only after authorization; no merge.

@@ -49,18 +49,22 @@ struct LibraryFacts {
 }
 
 enum LibraryPreset: String, CaseIterable, Identifiable {
-    case new, resume, nearEnd, offline, reread
+    case new, resume, planned, nearEnd, offline, finished, reread
     var id: String { rawValue }
     func matches(_ item: LibraryFacts, now: Date = Date()) -> Bool {
         switch self {
         case .new: return item.hasNew
         case .resume:
-            guard item.status == "active", let d = item.lastOpened else { return false }
-            return now.timeIntervalSince(d) >= 30 * 24 * 3600
+            guard item.status != "done", item.status != "dropped", item.status != "planned",
+                  let d = item.lastOpened else { return false }
+            return d <= now && (item.readingProgress ?? 0) < 1
+        case .planned: return item.status == "planned"
         case .nearEnd:
-            guard item.status == "active", let p = item.readingProgress else { return false }
+            guard item.status != "done", item.status != "dropped", item.status != "planned",
+                  let p = item.readingProgress else { return false }
             return p >= 0.8 && p < 1
         case .offline: return item.offline
+        case .finished: return item.status == "done"
         case .reread: return item.rereading
         }
     }

@@ -68,19 +68,40 @@ final class LibraryCollectionsStore: ObservableObject {
         persist(updated)
     }
 
-    func facts(_ anime: Anime, site: LibSite, history: [HistoryItem], meta: FavMetaStore, read: ReadStore,
-               downloaded: Bool) -> LibraryFacts {
+    func facts(_ anime: Anime, site: LibSite, history: HistoryItem?, meta: FavMetaStore, read: ReadStore,
+               downloaded: Bool, allowUpdates: Bool) -> LibraryFacts {
         let p = personal(anime.id, site: site)
-        let m = meta.items["\(site.key)-\(anime.id)"]
-        let count = read.read[String(site.isManga ? -anime.id : anime.id)]?.count ?? 0
-        let total = m?.count ?? 0
-        let progress: Double? = total > 0 && site.isBook && count > 0 ? min(1, Double(count) / Double(total)) : nil
+        let m = meta.items[FavMetaStore.key(anime, site: site)]
+        var lastOpened = history?.updated
+        var progress: Double?
+        if site.isBook {
+            let key = DownloadQueuePolicy.readKey(title: anime.id, site: site.key)
+            if let pos = ReadPosStore.shared.get(key) {
+                lastOpened = max(lastOpened ?? .distantPast, Date(timeIntervalSince1970: Double(pos.t)))
+                progress = m?.releases?.position(part: pos.c, fraction: Double(pos.pct) / 100)
+            } else {
+                progress = m?.releases?.position(part: read.lastChapter(key) ?? history?.episodeID, fraction: 0)
+            }
+        } else {
+            // Recover older positions even after the 30-title history window expires.
+            let index = m?.releases
+            let last = index?.order.compactMap { id -> (Int, WatchProgress)? in
+                ProgressStore.shared.get(id).map { (id, $0) }
+            }.max { $0.1.updated < $1.1.updated }
+            if let last {
+                lastOpened = max(lastOpened ?? .distantPast, last.1.updated)
+                if last.1.duration > 0 {
+                    progress = index?.position(part: last.0, fraction: last.1.finished ? 1 : last.1.position / last.1.duration)
+                }
+            } else {
+                progress = index?.position(part: history?.episodeID, fraction: 0)
+            }
+        }
         return LibraryFacts(title: ([anime.displayTitle, anime.name, anime.engName].compactMap { $0 } + (anime.otherNames ?? [])).joined(separator: " "),
                             genres: anime.genres?.map(\.title) ?? [], tags: anime.tags?.map(\.title) ?? [],
                             personalTags: p.tags, status: m?.status, year: CatalogFilterPolicy.releaseYear(anime.releaseDateString),
                             rating: p.rating, offline: downloaded,
-                            hasNew: (m?.count ?? 0) > (m?.seen ?? m?.count ?? 0),
-                            rereading: p.rereading, lastOpened: history.first { $0.anime.id == anime.id }?.updated,
-                            readingProgress: progress)
+                            hasNew: allowUpdates && meta.newCount(anime, site: site) > 0,
+                            rereading: p.rereading, lastOpened: lastOpened, readingProgress: progress)
     }
 }

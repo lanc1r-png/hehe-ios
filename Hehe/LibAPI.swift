@@ -594,9 +594,9 @@ actor AnimelibAPI {
         return FavUpdate.parse(root)
     }
 
-    func episodes(animeID: Int) async throws -> [EpisodeShort] {
+    func episodes(animeID: Int, authSnapshot: LibraryAuthSnapshot = .current) async throws -> [EpisodeShort] {
         let q = [URLQueryItem(name: "anime_id", value: String(animeID))]
-        return try await get("/episodes", query: q, as: Envelope<[EpisodeShort]>.self).data
+        return try await get("/episodes", query: q, as: Envelope<[EpisodeShort]>.self, site: .anime, authSnapshot: authSnapshot).data
     }
 
     func episodeDetail(id: Int) async throws -> EpisodeDetail {

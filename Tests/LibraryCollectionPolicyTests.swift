@@ -27,6 +27,14 @@ struct LibraryCollectionPolicyTests {
         item.readingProgress = 0.9
         precondition(LibraryPreset.nearEnd.matches(item))
         precondition(LibraryPreset.offline.matches(item))
+        item.status = "planned"
+        precondition(LibraryPreset.planned.matches(item))
+        precondition(!LibraryPreset.resume.matches(item, now: now))
+        item.status = "done"
+        precondition(LibraryPreset.finished.matches(item))
+        precondition(!LibraryPreset.nearEnd.matches(item))
+        item.status = nil
+        precondition(LibraryPreset.resume.matches(item, now: now))
         item.readingProgress = nil
         precondition(!LibraryPreset.nearEnd.matches(item))
         precondition(LibrarySnapshot.key(site: "manga", title: 1) != LibrarySnapshot.key(site: "anime", title: 1))
