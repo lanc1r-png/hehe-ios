@@ -1839,6 +1839,7 @@ struct SettingsView: View {
         case .backup:
             backupWarning.disabled(preparingBackup)
             backupBlock
+            ContinuitySettingsView()
         case .widgets: WidgetSettingsPanel()
         case .privacy: PrivacyPanel()
         case .developer: devBlock
@@ -2666,7 +2667,7 @@ final class HistoryStore: ObservableObject {
         items.removeAll { $0.anime.id == anime.id }
         items.insert(HistoryItem(anime: anime, episodeID: chapterID, episodeTitle: title, updated: Date()), at: 0)
         if let item = items.first { visits.record(item.anime.id, item.episodeID, at: item.updated) }
-        if items.count > 30 { items = Array(items.prefix(30)) }
+        if key == "history.hentai.v1", items.count > 30 { items = Array(items.prefix(30)) }
         save()
     }
 
@@ -2676,19 +2677,36 @@ final class HistoryStore: ObservableObject {
         items.insert(HistoryItem(anime: anime, episodeID: episode.id,
                                  episodeTitle: episode.title, updated: Date()), at: 0)
         if let item = items.first { visits.record(item.anime.id, item.episodeID, at: item.updated) }
-        if items.count > 30 { items = Array(items.prefix(30)) }
+        if key == "history.hentai.v1", items.count > 30 { items = Array(items.prefix(30)) }
+        save()
+    }
+
+    /// Apply confirmed remote resume metadata without recording a local visit
+    /// or marking a chapter seen. New items never evict existing history.
+    func importContinuity(_ incoming: [HistoryItem]) {
+        var next = items
+        for item in incoming {
+            if let existing = next.first(where: { $0.anime.id == item.anime.id }), existing.updated > item.updated { continue }
+            next.removeAll { $0.anime.id == item.anime.id }
+            next.append(item)
+        }
+        next.sort { $0.updated == $1.updated ? $0.anime.id < $1.anime.id : $0.updated > $1.updated }
+        items = next
+        if key == "history.hentai.v1", items.count > 30 { items = Array(items.prefix(30)) }
         save()
     }
 
     func remove(_ animeID: Int) {
         visits.entries.removeAll { $0.title == animeID }
         items.removeAll { $0.anime.id == animeID }
+        if key == "history.hentai.v1", items.count > 30 { items = Array(items.prefix(30)) }
         save()
     }
 
     func clear() {
         visits = VisitLog()
         items = []
+        if key == "history.hentai.v1", items.count > 30 { items = Array(items.prefix(30)) }
         save()
     }
 
@@ -3080,7 +3098,7 @@ struct DetailView: View {
 
     private var nextEpisode: EpisodeShort? {
         let last = lastEpisodeIndex
-        let finished = last.map { progress.get(vm.episodes[$0].id)?.finished == true } ?? false
+        let finished = last.map { progress.get(vm.episodes[$0].id)?.currentlyFinished == true } ?? false
         guard let index = TitleResumePolicy.target(previous: last, finished: finished, count: vm.episodes.count)
         else { return nil }
         return vm.episodes[index]

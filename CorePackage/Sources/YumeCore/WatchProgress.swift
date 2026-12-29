@@ -14,9 +14,11 @@ public struct WatchProgress: Codable, Equatable, Sendable {
         self.everFinished = everFinished
     }
 
-    public var finished: Bool {
-        everFinished == true || (duration.isFinite && duration > 0 && position.isFinite && position / duration > 0.92)
+    public var currentlyFinished: Bool {
+        duration.isFinite && duration > 0 && position.isFinite && position / duration > 0.92
     }
+
+    public var finished: Bool { everFinished == true || currentlyFinished }
 
     /// Keep historical completion independently of the current seek position.
     public static func updating(_ previous: Self?, position: Double, duration: Double, now: Date = Date()) -> Self? {
