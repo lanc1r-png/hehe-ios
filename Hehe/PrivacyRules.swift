@@ -26,6 +26,7 @@ enum SettingsCategory: String, CaseIterable {
     case platform = "Внешний вид", feel = "Отклик и экран"
     case reader = "Чтение", player = "Аниме-плеер", downloads = "Загрузки"
     case data = "Память и кэш", network = "Сеть и запросы", backup = "Резервные копии", widgets = "Виджеты"
+    case ecosystem = "Экосистема"
     case profile = "Оформление профиля", activity = "Моя активность", about = "О приложении", privacy = "Приватность"
     case developer = "Для разработчика", account = "Аккаунт и сброс"
 
@@ -38,7 +39,8 @@ enum SettingsCategory: String, CaseIterable {
         case .downloads: return "центр загрузок скачанное скачать удалить загрузки офлайн лимит места докачивать вперёд wifi wi-fi удалять прочитанное"
         case .data: return "кэш кеш картинок очистить обложки хранилище"
         case .network: return "очередь ограничения соединение интернет"
-        case .backup: return "файл восстановить загрузить сохранить отправить резервная копия бэкап бекап backup экспорт импорт создать автосохранение yume sync синхронизация устройства продолжить yume connect нино telegram интеграция"
+        case .backup: return "файл восстановить загрузить сохранить отправить резервная копия бэкап бекап backup экспорт импорт создать автосохранение"
+        case .ecosystem: return "yume sync синхронизация устройства продолжить yume connect нино nino telegram интеграция папка yume icloud диагностика подключения уведомления"
         case .widgets: return "виджет экран блокировки названия"
         case .profile: return "шапка аватарка фото gif видео личный профиль"
         case .activity: return "статистика просмотрено прочитано"

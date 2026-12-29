@@ -10,7 +10,7 @@ enum SettingsGroup: String, CaseIterable {
     var categories: [SettingsCategory] {
         switch self {
         case .interface: return [.platform, .feel, .reader, .player]
-        case .storage: return [.downloads, .data, .network, .backup]
+        case .storage: return [.downloads, .data, .network, .ecosystem, .backup]
         case .personal: return [.profile, .activity, .privacy, .widgets]
         case .account: return [.account]
         case .tools: return [.about, .developer]
@@ -32,6 +32,7 @@ extension SettingsCategory {
         case .downloads: return "arrow.down.circle.fill"
         case .data: return "internaldrive.fill"
         case .backup: return "icloud.fill"
+        case .ecosystem: return "link"
         case .profile: return "person.crop.circle.fill"
         case .privacy: return "lock.fill"
         case .widgets: return "square.grid.2x2.fill"

@@ -493,3 +493,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 - ecosystem3/13-connect on Stage 12. Separate opt-in bounded read-only Connect scope with atomic file publication/revoke, validated confirmed native resume routes, Nino Desktop consumer and read-only Telegram command adapter. SwiftPM tests and Python command tests. No cloud bridge deployment, provider mutations, push or final release. See YUME_3_CONNECT.md; only device/CI verification remains for local integration.
 
 - 13 Connect follow-up: exact-source v0.6.0 GAS patch + isolated private Drive reader/owner-gated direct command handler. Flag default off, explicit Drive OAuth and owner approval required, no deployment. Node 4 mock tests and patched-source syntax passed. Shared Swift contract remains unchanged; Mac pins the first Stage 13 core commit.
+
+## 2026-12-29 · Yume 3.0 · 14 Ecosystem Hub
+- ecosystem3/14-hub on Stage 13. Dedicated searchable ecosystem settings, real operation status and anonymous file-based devices, explicit read-only diagnostics, bounded local Documents fallback for Connect and manual progress with confirmation; existing backup, transports, schema and entitlement unchanged. Shared HubPolicy/HubLocalFiles and SwiftPM tests. No cloud bridge deployment or main merge. See YUME_3_HUB.md; Apple CI/device acceptance pending.
