@@ -6,6 +6,9 @@ options:
       file: true
   deploymentTarget:
     iOS: "16.0"
+packages:
+  YumeCore:
+    path: .
 targets:
   Hehe:
     type: application
@@ -19,6 +22,7 @@ targets:
           - CFBundleURLName: com.example.hehe.widgets
             CFBundleURLSchemes: [yume-widget]
     dependencies:
+      - package: YumeCore
       - target: DownloadActivityExtension
         embed: true
     settings:

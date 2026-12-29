@@ -100,7 +100,7 @@ swiftc Hehe/StorageIO.swift Tests/StorageIOTests.swift -o "$temp/storage-io-test
 swiftc Hehe/ScreenProjections.swift Tests/ScreenProjectionTests.swift -o "$temp/screen-projection-tests"
 "$temp/screen-projection-tests"
 
-swiftc Hehe/AnimePlaybackPolicy.swift Hehe/WatchProgressStore.swift Tests/WatchProgressTests.swift -o "$temp/watch-progress-tests"
+swiftc CorePackage/Sources/YumeCore/WatchProgress.swift Hehe/AnimePlaybackPolicy.swift Hehe/WatchProgressStore.swift Tests/WatchProgressTests.swift -o "$temp/watch-progress-tests"
 "$temp/watch-progress-tests"
 
 swiftc Hehe/ReadingPosition.swift Hehe/ReadPosStore.swift Hehe/SessionContextPolicy.swift Tests/ReleaseContinuityTests.swift -o "$temp/release-continuity"
@@ -124,3 +124,6 @@ swiftc Hehe/PrivacyRules.swift Hehe/SettingsLayout.swift Tests/SettingsLayoutTes
 "$temp/settings-layout"
 swiftc Hehe/LibraryUpdatePolicy.swift Tests/LibraryUpdatePolicyTests.swift -o "$temp/library-updates"
 "$temp/library-updates"
+
+# Shared Foundation-only package
+swift test --package-path .

@@ -1,18 +1,17 @@
 import Foundation
 import Combine
 
-struct WatchProgress: Codable, Sendable {
-    var position: Double
-    var duration: Double
-    var updated: Date
-    var finished: Bool { duration > 0 && position / duration > 0.92 }
-}
+#if canImport(YumeCore)
+import YumeCore
+typealias WatchProgress = YumeCore.WatchProgress
+#endif
 
 @MainActor
 final class ProgressStore: ObservableObject {
     static let shared = ProgressStore()
     private(set) var items: [String: WatchProgress] = [:]
     private let key = "progress.v1"
+    private var writesBlocked = false
 
     private var publishedPosition: [Int: Double] = [:]
     private let defaults: UserDefaults
@@ -21,26 +20,19 @@ final class ProgressStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        if let d = defaults.data(forKey: key),
-           let v = try? JSONDecoder().decode([String: WatchProgress].self, from: d) {
-            items = v
+        if let d = defaults.data(forKey: key) {
+            do {
+                items = try JSONDecoder().decode([String: WatchProgress].self, from: d)
+            } catch {
+                writesBlocked = true
+            }
         }
-        prune()
-    }
-
-    /// Убирает брошенный прогресс: недосмотренные серии, которые не открывались больше года.
-    /// Досмотренные остаются — по ним рисуются галочки «Просмотрено» и считается статистика.
-    private func prune() {
-        let cutoff = Date().addingTimeInterval(-365 * 24 * 3600)
-        let before = items.count
-        items = items.filter { $0.value.finished || $0.value.updated > cutoff }
-        if items.count != before, let d = try? JSONEncoder().encode(items) {
-            defaults.set(d, forKey: key)
-        }
+        // Keep old resume positions for future opt-in synchronization.
     }
 
     func clear() {
         invalidateEncoding()
+        writesBlocked = false
         dirty = false
         lastSave = .distantPast
         objectWillChange.send()
@@ -61,15 +53,13 @@ final class ProgressStore: ObservableObject {
     }
 
     func update(_ id: Int, position: Double, duration: Double) {
-        guard position.isFinite, position >= 0 else { return }
         let old = items[String(id)]
-        let knownDuration = AnimePlaybackPolicy.normalizedDuration(duration, previous: old?.duration)
-        guard old?.position != position || old?.duration != knownDuration else { return }
-        let new = WatchProgress(position: position, duration: knownDuration, updated: Date())
+        guard let new = WatchProgress.updating(old, position: position, duration: duration),
+              old?.position != new.position || old?.duration != new.duration || old?.finished != new.finished else { return }
         // перерисовываем экраны только при заметных изменениях, а не каждые 5 секунд
         let baseline = publishedPosition[id] ?? old?.position ?? 0
-        if old == nil || old?.finished != new.finished || abs(baseline - position) >= 30 {
-            publishedPosition[id] = position
+        if old == nil || old?.finished != new.finished || abs(baseline - new.position) >= 30 {
+            publishedPosition[id] = new.position
             objectWillChange.send()
         } else if publishedPosition[id] == nil {
             publishedPosition[id] = baseline
@@ -89,7 +79,7 @@ final class ProgressStore: ObservableObject {
     }
 
     private func scheduleEncoding() {
-        guard encoding == nil, Date().timeIntervalSince(lastSave) >= 20 else { return }
+        guard !writesBlocked, encoding == nil, Date().timeIntervalSince(lastSave) >= 20 else { return }
         let snapshot = items
         let expected = revision
         encoding = Task { [weak self] in
@@ -116,7 +106,7 @@ final class ProgressStore: ObservableObject {
 
     /// Записывает накопленное на диск (вызывается при сворачивании и выходе из плеера).
     func flush() {
-        guard dirty else { return }
+        guard dirty, !writesBlocked else { return }
         // Termination/background boundaries must commit the newest snapshot
         // synchronously. An older encode must never undo a flush or clear.
         invalidateEncoding()
@@ -131,9 +121,5 @@ final class ProgressStore: ObservableObject {
     }
 }
 
-func formatTime(_ t: Double) -> String {
-    let s = Int(t)
-    let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
-    return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%02d:%02d", m, sec)
-}
+func formatTime(_ t: Double) -> String { WatchProgress.timeLabel(t) }
 
