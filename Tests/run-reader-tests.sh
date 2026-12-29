@@ -73,7 +73,7 @@ swiftc Hehe/ReaderMagnifierPolicy.swift Tests/ReaderMagnifierPolicyTests.swift -
 swiftc Hehe/MangaReaderPreferences.swift Hehe/ReaderVisionPolicy.swift Tests/ReaderVisionPolicyTests.swift -o "$temp/vision-tests"
 "$temp/vision-tests"
 
-swiftc Hehe/SmartNetworkEngine.swift Tests/SmartNetworkEngineTests.swift -o "$temp/smart-network-tests"
+swiftc CorePackage/Sources/YumeCore/SmartNetworkPolicy.swift Hehe/SmartNetworkEngine.swift Tests/SmartNetworkEngineTests.swift -o "$temp/smart-network-tests"
 "$temp/smart-network-tests"
 
 swiftc Hehe/DataSafetyPolicy.swift Tests/DataSafetyPolicyTests.swift -o "$temp/data-safety-tests"
