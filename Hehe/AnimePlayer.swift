@@ -10,6 +10,7 @@ import ImageIO
 import CoreImage
 import UniformTypeIdentifiers
 import PhotosUI
+import YumeCore
 
 // MARK: - Kodik (прямое получение потока)
 enum KodikError: LocalizedError {
@@ -467,7 +468,11 @@ final class PlayerViewModel: ObservableObject {
             ProgressStore.shared.opened(episodeID)
             ActivityStore.shared.episodeOpened()
         }
-        lastPosition = Settings.bool("set.resume", true) ? ProgressStore.shared.position(episodeID) : 0
+        let saved = ProgressStore.shared.get(episodeID)
+        lastPosition = Settings.bool("set.resume", true)
+            ? (retrying ? (MediaContinuityPolicy.position(saved?.position ?? 0, duration: saved?.duration ?? 0) ?? 0)
+                : MediaContinuityPolicy.resume(saved?.position ?? 0, duration: saved?.duration ?? 0))
+            : 0
         do {
             let result = try await AnimelibAPI.shared.variants(episodeID: episodeID, session: session)
             guard !Task.isCancelled, !stopped, loadGeneration == generation, sessionIsCurrent else { return }

@@ -1,15 +1,15 @@
 import Foundation
+#if canImport(YumeCore)
+import YumeCore
+#endif
 
-struct DownloadKey: Codable, Hashable {
-    let site: String
-    let title: Int
-    let chapter: Int
-}
-
-enum DownloadQueueState: String, Codable, Hashable {
-    case queued, running, paused, failed
-    var restored: Self { self == .running ? .queued : self }
-}
+#if canImport(YumeCore)
+typealias DownloadKey = YumeCore.OfflineWorkKey
+typealias DownloadQueueState = YumeCore.OfflineWorkState
+#else
+typealias DownloadKey = OfflineWorkKey
+typealias DownloadQueueState = OfflineWorkState
+#endif
 
 enum DownloadQueuePolicy {
     // Preserve the established ReadStore keys even if another tab is active.
@@ -61,12 +61,7 @@ enum OfflineTitleSelection {
 enum SmartDownloadPolicy {
     static func trip(ids: [Int], start: Int, count: Int, completed: Set<Int>,
                      saved: Set<Int>, queued: Set<Int>) -> (coverage: [Int], targets: [Int]) {
-        guard count > 0 else { return ([], []) }
-        var seen = Set<Int>()
-        let coverage = Array(ids.dropFirst(max(0, min(start, ids.count))).filter {
-            !completed.contains($0) && seen.insert($0).inserted
-        }.prefix(count))
-        return (coverage, coverage.filter { !saved.contains($0) && !queued.contains($0) })
+        OfflineWorkPolicy.trip(ids: ids, start: start, count: count, completed: completed, saved: saved, queued: queued)
     }
 
     static func estimate(average: Int?, count: Int) -> Int? {

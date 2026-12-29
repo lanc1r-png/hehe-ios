@@ -3,22 +3,22 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT
-swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift \
+swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift \
     Tests/ReaderPositionTests.swift -o "$temp/reader-tests"
 "$temp/reader-tests"
 swiftc Hehe/ReaderWorkPool.swift Tests/ReaderWorkPoolTests.swift -o "$temp/reader-work-tests"
 "$temp/reader-work-tests"
 swiftc Hehe/ReaderPagerState.swift Tests/ReaderPagerStateTests.swift -o "$temp/reader-pager-tests"
 "$temp/reader-pager-tests"
-swiftc Hehe/ReadingPosition.swift Hehe/ReaderStripGeometry.swift Tests/ReaderStripGeometryTests.swift -o "$temp/reader-strip-tests"
+swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/ReadingPosition.swift Hehe/ReaderStripGeometry.swift Tests/ReaderStripGeometryTests.swift -o "$temp/reader-strip-tests"
 "$temp/reader-strip-tests"
 swiftc Hehe/ReaderGesturePolicy.swift Tests/ReaderGesturePolicyTests.swift -o "$temp/reader-gesture-tests"
 "$temp/reader-gesture-tests"
-swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderStripGeometry.swift Hehe/ReaderAdvancedLayout.swift Tests/ReaderAdvancedLayoutTests.swift -o "$temp/reader-layout-tests"
+swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderStripGeometry.swift Hehe/ReaderAdvancedLayout.swift Tests/ReaderAdvancedLayoutTests.swift -o "$temp/reader-layout-tests"
 "$temp/reader-layout-tests"
 swiftc Hehe/ReaderResourcePolicy.swift Tests/ReaderResourcePolicyTests.swift -o "$temp/reader-resource-tests"
 "$temp/reader-resource-tests"
-swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderStripGeometry.swift Hehe/ReaderAdvancedLayout.swift Hehe/ReaderResourcePolicy.swift Tests/ReaderIntegrationTests.swift -o "$temp/reader-integration-tests"
+swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderStripGeometry.swift Hehe/ReaderAdvancedLayout.swift Hehe/ReaderResourcePolicy.swift Tests/ReaderIntegrationTests.swift -o "$temp/reader-integration-tests"
 "$temp/reader-integration-tests"
 swiftc Hehe/ReaderImageFetchPolicy.swift Tests/ReaderImageFetchTests.swift -o "$temp/reader-image-fetch-tests"
 "$temp/reader-image-fetch-tests"
@@ -30,12 +30,12 @@ swiftc Hehe/ReaderChromePolicy.swift Tests/ReaderChromePolicyTests.swift -o "$te
 "$temp/reader-chrome-tests"
 swiftc Hehe/MangaReaderPreferences.swift Hehe/ReaderSettingsPresentation.swift Tests/ReaderSettingsPresentationTests.swift -o "$temp/reader-settings-tests"
 "$temp/reader-settings-tests"
-swiftc Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderStripGeometry.swift \
+swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderStripGeometry.swift \
     Hehe/ReaderAdvancedLayout.swift Hehe/ReaderPagerState.swift Hehe/ReaderResourcePolicy.swift \
     Hehe/ReaderImageFetchPolicy.swift Hehe/ReaderBookGeometry.swift Hehe/ReaderCommentSelection.swift \
     Hehe/ReaderChromePolicy.swift Hehe/ReaderSettingsPresentation.swift Tests/ReaderEngine21IntegrationTests.swift -o "$temp/reader-21-integration-tests"
 "$temp/reader-21-integration-tests"
-swiftc Hehe/AnimePlaybackPolicy.swift Tests/AnimePlaybackPolicyTests.swift -o "$temp/anime-playback-tests"
+swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/AnimePlaybackPolicy.swift Tests/AnimePlaybackPolicyTests.swift -o "$temp/anime-playback-tests"
 "$temp/anime-playback-tests"
 swiftc Hehe/TitleMetadata.swift Tests/TitleMetadataTests.swift -o "$temp/title-metadata-tests"
 "$temp/title-metadata-tests"
@@ -49,7 +49,7 @@ swiftc Hehe/MangaOriginalImage.swift Tests/MangaOriginalImageTests.swift -o "$te
 swiftc Hehe/OfflineChapterPolicy.swift Tests/OfflineChapterPolicyTests.swift -o "$temp/offline-chapter-tests"
 "$temp/offline-chapter-tests"
 
-swiftc Hehe/DownloadQueuePolicy.swift Tests/DownloadQueuePolicyTests.swift -o "$temp/download-queue-tests"
+swiftc CorePackage/Sources/YumeCore/OfflineWorkPolicy.swift Hehe/DownloadQueuePolicy.swift Tests/DownloadQueuePolicyTests.swift -o "$temp/download-queue-tests"
 "$temp/download-queue-tests"
 
 swiftc Hehe/LibraryCollectionPolicy.swift Tests/LibraryCollectionPolicyTests.swift -o "$temp/library-tests"
@@ -58,7 +58,7 @@ swiftc Hehe/LibraryCollectionPolicy.swift Tests/LibraryCollectionPolicyTests.swi
 swiftc Hehe/TitleMetadata.swift Hehe/ReleaseCalendarPolicy.swift Tests/ReleaseCalendarPolicyTests.swift -o "$temp/calendar-tests"
 "$temp/calendar-tests"
 
-swiftc Hehe/DiscoveryPolicy.swift Tests/DiscoveryPolicyTests.swift -o "$temp/discovery-tests"
+swiftc CorePackage/Sources/YumeCore/DiscoveryPolicy.swift Tests/DiscoveryPolicyTests.swift -o "$temp/discovery-tests"
 "$temp/discovery-tests"
 
 swiftc Shared/YumeWidgetData.swift Tests/YumeWidgetTests.swift -o "$temp/widget-tests"
@@ -82,7 +82,7 @@ swiftc Hehe/DataSafetyPolicy.swift Tests/DataSafetyPolicyTests.swift -o "$temp/d
 swiftc Hehe/SessionContextPolicy.swift Tests/SessionContextPolicyTests.swift -o "$temp/session-context-tests"
 "$temp/session-context-tests"
 
-swiftc Hehe/ReadingPosition.swift Hehe/NovelAnchorPolicy.swift Tests/NovelAnchorPolicyTests.swift -o "$temp/novel-anchor-tests"
+swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/ReadingPosition.swift Hehe/NovelAnchorPolicy.swift Tests/NovelAnchorPolicyTests.swift -o "$temp/novel-anchor-tests"
 "$temp/novel-anchor-tests"
 
 swiftc Hehe/ReaderWorkPool.swift Tests/ReaderThumbnailPolicyTests.swift -o "$temp/reader-thumbnail-tests"
@@ -100,17 +100,17 @@ swiftc Hehe/StorageIO.swift Tests/StorageIOTests.swift -o "$temp/storage-io-test
 swiftc Hehe/ScreenProjections.swift Tests/ScreenProjectionTests.swift -o "$temp/screen-projection-tests"
 "$temp/screen-projection-tests"
 
-swiftc CorePackage/Sources/YumeCore/WatchProgress.swift Hehe/AnimePlaybackPolicy.swift Hehe/WatchProgressStore.swift Tests/WatchProgressTests.swift -o "$temp/watch-progress-tests"
+swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift CorePackage/Sources/YumeCore/WatchProgress.swift Hehe/AnimePlaybackPolicy.swift Hehe/WatchProgressStore.swift Tests/WatchProgressTests.swift -o "$temp/watch-progress-tests"
 "$temp/watch-progress-tests"
 
-swiftc Hehe/ReadingPosition.swift Hehe/ReadPosStore.swift Hehe/SessionContextPolicy.swift Tests/ReleaseContinuityTests.swift -o "$temp/release-continuity"
+swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/ReadingPosition.swift Hehe/ReadPosStore.swift Hehe/SessionContextPolicy.swift Tests/ReleaseContinuityTests.swift -o "$temp/release-continuity"
 "$temp/release-continuity"
 
 swiftc Hehe/DesignPolicy.swift Tests/DesignPolicyTests.swift -o "$temp/design-policy"
 "$temp/design-policy"
 swiftc Hehe/HomeFeedPolicy.swift Tests/HomeFeedTests.swift -o "$temp/home-tests"
 "$temp/home-tests"
-swiftc Hehe/ReadingPosition.swift Hehe/LibraryPosition.swift Tests/LibraryPositionTests.swift -o "$temp/library-position"
+swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/ReadingPosition.swift Hehe/LibraryPosition.swift Tests/LibraryPositionTests.swift -o "$temp/library-position"
 "$temp/library-position"
 swiftc Hehe/TitleResumePolicy.swift Tests/TitleResumeTests.swift -o "$temp/title-resume"
 "$temp/title-resume"

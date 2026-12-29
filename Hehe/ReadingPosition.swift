@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(YumeCore)
+import YumeCore
+#endif
 
 /// Source position, independent of how a chapter is laid out.
 enum NovelReadingAnchor: Codable, Equatable {
@@ -29,13 +32,13 @@ struct MangaStripPosition: Equatable {
 
     static func restore(_ saved: ReadPos, sourcePages: [Int]) -> Self {
         guard !sourcePages.isEmpty else { return Self() }
-        let source = saved.mangaSourcePage.flatMap { sourcePages.firstIndex(of: $0) }
-        return Self(page: min(max(source ?? saved.p, 0), sourcePages.count - 1),
+        let source = MediaContinuityPolicy.ordinalIndex(saved.mangaSourcePage, sourcePages: sourcePages.map { Optional($0) })
+        return Self(page: MediaContinuityPolicy.page(index: source ?? saved.p, count: sourcePages.count),
                     fraction: clamp(saved.mangaFraction ?? 0))
     }
 
     private static func clamp(_ value: Double) -> Double {
-        value.isFinite ? min(max(value, 0), 1) : 0
+        MediaContinuityPolicy.fraction(value)
     }
 
     func offset(start: CGFloat, height: CGFloat) -> CGFloat {

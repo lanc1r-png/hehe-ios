@@ -154,6 +154,7 @@ private struct DiscoveryFullView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var mode = 0
     @State private var budget = 0
+    @AppStorage("discovery.mode.v3") private var discoveryMode: DiscoveryMode = .balanced
     @State private var request = 0
 
     var body: some View {
@@ -164,6 +165,13 @@ private struct DiscoveryFullView: View {
                     Text("В планах").tag(1)
                     Text("Скрытые").tag(2)
                 }.pickerStyle(.segmented)
+                if mode == 0 {
+                    Picker("Характер подборки", selection: $discoveryMode) {
+                        Text("Баланс").tag(DiscoveryMode.balanced)
+                        Text("По вкусу").tag(DiscoveryMode.familiar)
+                        Text("Новое").tag(DiscoveryMode.explore)
+                    }.pickerStyle(.segmented)
+                }
                 if mode != 2 {
                     if !site.isBook {
                         Picker("Время на одну серию", selection: $budget) {
@@ -189,7 +197,7 @@ private struct DiscoveryFullView: View {
                     if let message = cache.message { Text(message).font(.caption).foregroundStyle(.secondary) }
                 }
                 if mode == 0 {
-                    let list = matches().filter { DiscoveryPolicy.fits($0.candidate.minutes, budget: budget == 0 ? nil : budget) }
+                    let list = DiscoveryPolicy.arrange(matches().filter { DiscoveryPolicy.fits($0.candidate.minutes, budget: budget == 0 ? nil : budget) }, mode: discoveryMode, limit: 100)
                     if list.isEmpty { Text("Нет подходящих новых тайтлов с этими условиями.").foregroundStyle(.secondary) }
                     ForEach(list) { match in
                         if let anime = candidates()[match.id] {
