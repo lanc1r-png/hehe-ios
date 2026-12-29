@@ -43,3 +43,21 @@ enum LocalBookText {
         }
     }
 }
+
+extension LocalBookText {
+    /// Palm database record 0 contains the PalmDOC encryption type.
+    static func checkKindle(_ data: Data) throws {
+        guard data.count >= 86, data[60..<68].elementsEqual("BOOKMOBI".utf8) else { throw LocalIssue.invalid }
+        let offset = data[78..<82].reduce(0) { ($0 << 8) | Int($1) }
+        guard offset >= 86, offset + 20 <= data.count,
+              data[(offset+16)..<(offset+20)].elementsEqual("MOBI".utf8) else { throw LocalIssue.invalid }
+        guard data[offset+12] == 0, data[offset+13] == 0 else { throw LocalIssue.protected }
+    }
+
+    static func checkDjvu(_ data: Data) throws {
+        guard data.count >= 16, data.prefix(8).elementsEqual("AT&TFORM".utf8) else { throw LocalIssue.invalid }
+        if data[12..<16].elementsEqual("DJVU".utf8) { return }
+        guard data.count >= 25, data[12..<20].elementsEqual("DJVMDIRM".utf8),
+              data[24] & 0x80 != 0 else { throw LocalIssue.unsupported }
+    }
+}

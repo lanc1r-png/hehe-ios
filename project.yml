@@ -7,6 +7,12 @@ options:
   deploymentTarget:
     iOS: "16.0"
 packages:
+  libmobi-swift:
+    url: https://github.com/awxkee/libmobi-swift.git
+    revision: bbe180f247527f24be18526856a35473a2ad3fe6
+  djvu-swift:
+    url: https://github.com/awxkee/djvu-swift.git
+    revision: 91c8f4c4c041737fb4dd62b2ae50b73a443b0332
   SwiftSoup:
     url: https://github.com/scinfu/SwiftSoup.git
     revision: 55eb40465437a832f1d1c8b633fae1ee4adac5f4
@@ -31,6 +37,10 @@ targets:
             CFBundleURLSchemes: [yume-connect]
     dependencies:
       - package: YumeCore
+      - package: libmobi-swift
+        product: libmobi
+      - package: djvu-swift
+        product: djvu
       - package: SwiftSoup
       - package: libarchive-for-swift
         product: libarchive

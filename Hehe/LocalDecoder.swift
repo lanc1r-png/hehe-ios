@@ -14,7 +14,9 @@ enum LocalDecoder {
         case "epub", "fb2", "txt", "html", "htm", "xhtml":
             return try LocalDocument.read(url, stage: stage, title: title, format: format)
         case "folder": files = try folder(url)
-        case "zip", "cbz":
+        case "mobi", "azw3": return try LocalExtras.kindle(url, stage, title, format)
+        case "djvu", "djv": return try LocalExtras.djvuBook(url, stage, title, format)
+        case "zip", "cbz", "rar", "cbr", "7z", "cb7":
             files = try LocalArchive.read(url, into: temp, picturesOnly: true)
             move = true
         default:
@@ -122,6 +124,7 @@ enum LocalDecoder {
     }
 
     static func page(_ book: LocalVolume, _ index: Int) -> UIImage? {
+        if book.kind == .djvu { return try? LocalExtras.render(book.folder, index: index) }
         if book.kind == .pdf {
             let doc = PDFDocument(url: book.folder.appendingPathComponent("source.pdf"))
             return doc?.page(at: index)?.thumbnail(of: CGSize(width: 1900, height: 2700), for: .cropBox)

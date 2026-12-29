@@ -14,6 +14,15 @@ import Foundation
         var pages = [String]()
         LocalBookText.pages(String(repeating: "夢", count: 2201)) { pages.append($0) }
         precondition(pages.map { $0.count } == [1100,1100,1])
+        var mobi = Data(repeating: 0, count: 120)
+        mobi.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
+        mobi[81] = 90
+        mobi.replaceSubrange(106..<110, with: "MOBI".utf8)
+        try LocalBookText.checkKindle(mobi)
+        mobi[103] = 2
+        do { try LocalBookText.checkKindle(mobi); fatalError() } catch LocalIssue.protected {}
+        try LocalBookText.checkDjvu(Data("AT&TFORM0000DJVU".utf8))
+        do { try LocalBookText.checkDjvu(Data("AT&TFORM0000DJVMDIRM00000".utf8)); fatalError() } catch LocalIssue.unsupported {}
         let book = LocalVolume(title: "Том", format: "cbz", kind: .pictures, pages: 3)
         let copy = try JSONDecoder().decode(LocalVolume.self, from: JSONEncoder().encode(book))
         precondition(copy == book)

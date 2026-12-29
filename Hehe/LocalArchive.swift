@@ -8,6 +8,11 @@ enum LocalArchive {
         guard let reader = archive_read_new() else { throw LocalIssue.invalid }
         defer { archive_read_free(reader) }
         archive_read_support_format_zip(reader)
+        if picturesOnly {
+            archive_read_support_format_rar(reader)
+            archive_read_support_format_rar5(reader)
+            archive_read_support_format_7zip(reader)
+        }
         guard archive_read_open_filename(reader, url.path, 65536) == 0 else { throw LocalIssue.invalid }
         var result = [String: URL]()
         var names = Set<String>()
