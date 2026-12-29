@@ -298,6 +298,12 @@ enum BackupManager {
 
     @discardableResult
     static func writeAuto() -> URL? {
+        guard let local = writeLocal() else { return nil }
+        ExternalBackupFolder.publish(local: local)
+        return local
+    }
+
+    private static func writeLocal() -> URL? {
         lock.lock(); defer { lock.unlock() }
         maintainArchive()
         guard !hasPendingRestore else { return nil }
@@ -329,7 +335,7 @@ enum BackupManager {
 
     static func shareURL() -> URL? {
         lock.lock(); defer { lock.unlock() }
-        _ = writeAuto()
+        _ = writeLocal()
         // Share an immutable temporary file, never the active auto backup.
         guard let d = data() else { return nil }
         return temporaryExport(d)
