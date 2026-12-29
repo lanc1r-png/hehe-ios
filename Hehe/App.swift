@@ -1875,9 +1875,8 @@ struct SettingsView: View {
         case .backup:
             backupWarning.disabled(preparingBackup)
             backupBlock
-            EcosystemSettingsPanel()
-            ConnectSettingsPanel()
-            ContinuitySettingsView()
+        case .ecosystem:
+            EcosystemHubView()
         case .widgets: WidgetSettingsPanel()
         case .privacy: PrivacyPanel()
         case .developer: devBlock
