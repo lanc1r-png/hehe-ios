@@ -7,6 +7,9 @@ options:
   deploymentTarget:
     iOS: "16.0"
 packages:
+  SwiftSoup:
+    url: https://github.com/scinfu/SwiftSoup.git
+    revision: 55eb40465437a832f1d1c8b633fae1ee4adac5f4
   libarchive-for-swift:
     url: https://github.com/matteo-pacini/libarchive-for-swift.git
     revision: e8b70b7f0e15108a828362fe696e63898d5be916
@@ -28,6 +31,7 @@ targets:
             CFBundleURLSchemes: [yume-connect]
     dependencies:
       - package: YumeCore
+      - package: SwiftSoup
       - package: libarchive-for-swift
         product: libarchive
       - sdk: libiconv.tbd

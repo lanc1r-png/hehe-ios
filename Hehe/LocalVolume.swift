@@ -13,6 +13,7 @@ struct LocalVolume: Codable, Identifiable, Equatable, Sendable {
     var kind: Kind
     var pages: Int
     var chapters: [Chapter] = []
+    var illustrations: Set<Int>?
     var added = Date()
     var bytes = 0
     var folder: URL { LocalFiles.root.appendingPathComponent(id.uuidString, isDirectory: true) }

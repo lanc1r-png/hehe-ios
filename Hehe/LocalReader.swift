@@ -141,7 +141,7 @@ struct LocalReader: View {
     }
 
     @ViewBuilder private func item(_ i: Int, continuous: Bool) -> some View {
-        if book.kind == .text {
+        if book.kind == .text && book.illustrations?.contains(i) != true {
             let text = LocalTextPage(url: book.pageURL(i), size: fontSize)
             if continuous { text } else { ScrollView { text } }
         } else {

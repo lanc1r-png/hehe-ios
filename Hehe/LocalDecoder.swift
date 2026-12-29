@@ -11,6 +11,8 @@ enum LocalDecoder {
         let files: [String: URL]
         var move = false
         switch format {
+        case "epub", "fb2", "txt", "html", "htm", "xhtml":
+            return try LocalDocument.read(url, stage: stage, title: title, format: format)
         case "folder": files = try folder(url)
         case "zip", "cbz":
             files = try LocalArchive.read(url, into: temp, picturesOnly: true)
