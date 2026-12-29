@@ -496,3 +496,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-29 · Yume 3.0 · 14 Ecosystem Hub
 - ecosystem3/14-hub on Stage 13. Dedicated searchable ecosystem settings, real operation status and anonymous file-based devices, explicit read-only diagnostics, bounded local Documents fallback for Connect and manual progress with confirmation; existing backup, transports, schema and entitlement unchanged. Shared HubPolicy/HubLocalFiles and SwiftPM tests. No cloud bridge deployment or main merge. See YUME_3_HUB.md; Apple CI/device acceptance pending.
+
+## 2026-12-29 · Stage 15 · Beta 3.0 (300)
+- ecosystem3/15-beta builds on #115. Fixed HubTests argument order from failed run 52534318546. ConnectFiles skips redundant writes within 180 seconds and refuses a thirteenth publisher before creating an unreadable folder. ConnectTests added. App and extension versioned together in project.yml. No new schema or signing changes. Check CI, then verify private folder access, offline reader and player handoff on device. No main merge.

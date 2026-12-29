@@ -56,6 +56,28 @@ final class ConnectTests: XCTestCase {
         }
     }
     #if os(macOS)
+    func testQuietPublisherAndDeviceLimit() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let start = ConnectSnapshot.timestamp() - 240
+        func sample(_ offset: Int, _ changed: Bool = false, device: UUID? = nil) -> ConnectSnapshot {
+            .init(deviceID: device ?? a, scope: "guest", generatedAt: start + offset,
+                  favorites: [], resume: [], libraryTruncated: changed)
+        }
+        try ConnectFiles.publish(sample(0), to: folder)
+        try ConnectFiles.publish(sample(60), to: folder)
+        XCTAssertEqual(try ConnectFiles.readFolder(folder), [sample(0)])
+        try ConnectFiles.publish(sample(180), to: folder)
+        XCTAssertEqual(try ConnectFiles.readFolder(folder), [sample(180)])
+        try ConnectFiles.publish(sample(181, true), to: folder)
+        XCTAssertEqual(try ConnectFiles.readFolder(folder), [sample(181, true)])
+        for _ in 1...11 { try ConnectFiles.publish(sample(182, device: UUID()), to: folder) }
+        XCTAssertThrowsError(try ConnectFiles.publish(sample(183, device: UUID()), to: folder))
+        try ConnectFiles.publish(sample(184), to: folder)
+        XCTAssertEqual(try ConnectFiles.readFolder(folder).count, 12)
+    }
+
     func testFileTransportAndRevocation() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)

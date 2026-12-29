@@ -80,10 +80,15 @@ public enum ConnectFiles {
             // Refuse to place a different account in a folder with prior publications.
             let others = try readFolder(folder)
             guard others.allSatisfy({ $0.scope == snapshot.scope }) else { throw ConnectError.mixedAccounts }
+            guard others.count < 12 || others.contains(where: { $0.deviceID == snapshot.deviceID }) else { throw ConnectError.invalid }
             try coordinateWrite(item(folder, snapshot.deviceID)) { actual in
                 if FileManager.default.fileExists(atPath: actual.path) {
                     let old = try read(actual)
                     guard old.scope == snapshot.scope, old.deviceID == snapshot.deviceID else { throw ConnectError.invalid }
+                    // Refresh a quiet publisher well inside the 15 minute freshness window.
+                    if snapshot.generatedAt >= old.generatedAt, snapshot.generatedAt - old.generatedAt < 180,
+                       old.favorites == snapshot.favorites, old.resume == snapshot.resume,
+                       old.libraryTruncated == snapshot.libraryTruncated { return }
                 }
                 try bytes.write(to: actual, options: .atomic)
             }
