@@ -2800,7 +2800,6 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var auth = AuthStore.shared
-    @State private var newBadge = 0
     @State private var widgetDestination: WidgetDestination?
     @State private var connectRequest: ContinuityRecord?
     @State private var showConnectResume = false
@@ -2826,15 +2825,6 @@ struct RootView: View {
         case "dark": return .dark
         default: return nil
         }
-    }
-
-    private func updateBadge(_ rules: PrivacyRules) {
-        let site = LibSite.current
-        let count = rules.hides("updates") ? 0 : FavoritesStore.store(for: site).items.reduce(0) { count, anime in
-            guard !rules.hidden(anime.id, site: site.key), FavMetaStore.shared.newCount(anime) > 0 else { return count }
-            return count + 1
-        }
-        if newBadge != count { newBadge = count }
     }
 
     private func openWidget(_ url: URL) {
@@ -2882,7 +2872,6 @@ struct RootView: View {
                 .tabItem { Label("Каталог", systemImage: "square.grid.2x2") }
                 .tag(1)
             FavoritesView()
-                .badge(newBadge)
                 .tabItem { Label("Избранное", systemImage: "heart") }
                 .tag(2)
             ProfileView()
@@ -2958,16 +2947,6 @@ struct RootView: View {
         .sheet(item: $widgetDestination) { WidgetDestinationView(destination: $0) }
         .task {
             WidgetBridge.shared.refresh()
-            updateBadge(PrivacyStore.shared.rules)
-        }
-        .onReceive(PrivacyStore.shared.$rules.removeDuplicates()) { rules in
-            updateBadge(rules)
-        }
-        .onReceive(FavoritesStore.current.membership.removeDuplicates().receive(on: RunLoop.main)) { _ in
-            updateBadge(PrivacyStore.shared.rules)
-        }
-        .onReceive(FavMetaStore.shared.$items.debounce(for: .seconds(1), scheduler: RunLoop.main)) { _ in
-            updateBadge(PrivacyStore.shared.rules)
         }
         .overlay(alignment: .top) {
             if let t = router.toast {
