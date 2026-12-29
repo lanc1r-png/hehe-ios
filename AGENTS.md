@@ -479,3 +479,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-29 · Yume 3.0 · 03–05
 - ecosystem3/03-05-continuity on 00–02 foundation: opt-in manual typed progress exchange, bounded coordinated file transport, local checkpoint and guarded native import, rewatch semantics, settings/continue integration, tests and QA in YUME_3_CONTINUITY.md. No server, auto sync, native Handoff, full library merge or final IPA. CI/device validation pending; prior foundation iOS job cancelled, Mac passed. No merge.
+
+## 2026-12-29 · Yume 3.0 · 06–08
+- Branch ecosystem3/06-08-auto-library-continuity: opt-in persistent-folder foreground sync, typed library ledger, safe deletion confirmation, common chapter-open set, Home continuity/device widgets. CloudKit not enabled; actual signed preflight documented. See YUME_3_ECOSYSTEM.md. No merge/final IPA; CI/device acceptance pending.

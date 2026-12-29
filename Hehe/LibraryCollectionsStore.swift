@@ -1,4 +1,5 @@
 import SwiftUI
+import YumeCore
 
 @MainActor
 final class LibraryCollectionsStore: ObservableObject {
@@ -20,6 +21,7 @@ final class LibraryCollectionsStore: ObservableObject {
             let data = try JSONEncoder().encode(value)
             UserDefaults.standard.set(data, forKey: key)
             snapshot = value
+            EcosystemSync.shared.libraryChanged()
         } catch { self.error = "Не удалось сохранить коллекции." }
     }
 
@@ -105,4 +107,14 @@ final class LibraryCollectionsStore: ObservableObject {
                             hasNew: allowUpdates && meta.newCount(anime, site: site) > 0,
                             rereading: p.rereading, lastOpened: lastOpened, readingProgress: progress)
     }
+    func importEcosystem(_ next: LibrarySnapshot) throws {
+        guard error == nil, Set(next.collections.map(\.id)).count == next.collections.count else {
+            throw ContinuityError.storageUnavailable
+        }
+        guard next != snapshot else { return }
+        let bytes = try JSONEncoder().encode(next)
+        UserDefaults.standard.set(bytes, forKey: key)
+        snapshot = next
+    }
+
 }

@@ -853,6 +853,7 @@ struct HomeView: View {
                         }
                         .padding(.horizontal, 14)
 
+                        EcosystemHomeBanner(visibleSite: LibSite.current.key).padding(.horizontal, 14)
                         OfflineLibraryShortcut()
 
                         if let e = vm.error, vm.fresh.isEmpty {

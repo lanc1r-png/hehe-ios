@@ -320,6 +320,7 @@ struct FullscreenPlayer: UIViewControllerRepresentable {
 
 @MainActor
 final class PlayerViewModel: ObservableObject {
+    private let ecosystemReaderID = UUID()
     @Published var variants: [PlayableVariant] = []
     @Published var current: PlayableVariant?
     @Published var player: AVPlayer?
@@ -431,6 +432,7 @@ final class PlayerViewModel: ObservableObject {
 
     func load(episodeID: Int) async {
         guard !Task.isCancelled else { return }
+        EcosystemSync.shared.enterReader(ecosystemReaderID)
         if AnimePlaybackPolicy.canReuse(loaded: self.episodeID, requested: episodeID,
                                         stopped: stopped, sessionMatches: sessionIsCurrent,
                                         selected: current != nil,
@@ -954,6 +956,7 @@ final class PlayerViewModel: ObservableObject {
         onEnd = nil
         onWatched = nil
         ProgressStore.shared.flush()
+        EcosystemSync.shared.leaveReader(ecosystemReaderID)
     }
 }
 
