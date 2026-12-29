@@ -7,6 +7,9 @@ options:
   deploymentTarget:
     iOS: "16.0"
 packages:
+  libarchive-for-swift:
+    url: https://github.com/matteo-pacini/libarchive-for-swift.git
+    revision: e8b70b7f0e15108a828362fe696e63898d5be916
   YumeCore:
     path: .
 targets:
@@ -25,6 +28,10 @@ targets:
             CFBundleURLSchemes: [yume-connect]
     dependencies:
       - package: YumeCore
+      - package: libarchive-for-swift
+        product: libarchive
+      - sdk: libiconv.tbd
+      - sdk: libxml2.tbd
       - target: DownloadActivityExtension
         embed: true
     settings:
