@@ -170,13 +170,11 @@ struct FavoritesView: View {
     }
 
     private var updatesLink: some View {
-        let count = meta.totalNew(libraryItems)
-        return Button { showNew = true } label: {
+        Button { showNew = true } label: {
             HStack(spacing: 10) {
-                Image(systemName: count > 0 ? "bell.badge.fill" : "bell").foregroundStyle(Theme.accent)
+                Image(systemName: "bell").foregroundStyle(Theme.accent)
                 Text(book ? "Новые главы" : "Новые серии").font(.headline)
                 Spacer()
-                if count > 0 { Text("Тайтлов: \(count)").font(.subheadline.monospacedDigit()) }
                 Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 12).frame(minHeight: 48).yumePanel()
@@ -247,9 +245,6 @@ struct FavoritesView: View {
                         }
                         if let progress = saved.fraction {
                             ProgressView(value: progress).tint(Theme.accent)
-                        }
-                        if meta.newCount(anime) > 0 {
-                            Text("+\(meta.newCount(anime)) новых").font(.caption).foregroundStyle(Theme.accent)
                         }
                     }
                     Spacer(minLength: 0)
@@ -355,7 +350,7 @@ struct FavoritesView: View {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(visible) { anime in
                             let saved = position(anime, last: historyByID[anime.id])
-                            FavCard(anime: anime, status: meta.status(anime), book: book, newCount: meta.newCount(anime),
+                            FavCard(anime: anime, status: meta.status(anime), book: book,
                                     subtitle: saved.label ?? "Нет сохранённой позиции", progress: saved.fraction,
                                     muted: filter != nil && filter == meta.status(anime),
                                     canContinue: started(anime, last: historyByID[anime.id]),
