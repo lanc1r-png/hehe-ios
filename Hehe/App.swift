@@ -1,4 +1,5 @@
 import SwiftUI
+import YumeCore
 import AVKit
 import AVFoundation
 import Foundation
@@ -549,11 +550,13 @@ final class FavoritesStore: ObservableObject {
             if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
         }
         UserDefaults.standard.set(Array(now), forKey: idsKey)
+        EcosystemSync.shared.libraryChanged()
     }
 
     func clear() {
         items = []
         UserDefaults.standard.removeObject(forKey: key)
+        EcosystemSync.shared.libraryChanged()
     }
 
     func toggle(_ a: Anime) {
@@ -566,7 +569,23 @@ final class FavoritesStore: ObservableObject {
         if let d = try? JSONEncoder().encode(items) {
             UserDefaults.standard.set(d, forKey: key)
         }
+        EcosystemSync.shared.libraryChanged()
     }
+    /// Sync modifies local membership without contacting a provider or firing haptics.
+    func importEcosystem(_ updates: [(Int, Anime?)]) throws {
+        guard !updates.isEmpty else { return }
+        var next = items
+        for (id, value) in updates {
+            if let value {
+                if !next.contains(where: { $0.id == id }) { next.append(value) }
+            } else { next.removeAll { $0.id == id } }
+        }
+        guard next != items else { return }
+        let bytes = try JSONEncoder().encode(next)
+        UserDefaults.standard.set(bytes, forKey: key)
+        items = next
+    }
+
 }
 
 // MARK: - Списки избранного: статусы, сортировка, «Продолжить»
@@ -919,6 +938,7 @@ final class FavMetaStore: ObservableObject {
         dirty = true
         revision &+= 1
         scheduleSave()
+        EcosystemSync.shared.libraryChanged()
     }
 
     private func scheduleSave() {
@@ -942,6 +962,22 @@ final class FavMetaStore: ObservableObject {
         guard dirty, let data = try? JSONEncoder().encode(items) else { return }
         UserDefaults.standard.set(data, forKey: key)
         dirty = false
+    }
+
+    /// Preserve provider metadata and local counters; import only explicit status values.
+    func importEcosystem(_ updates: [(String, String?)]) throws {
+        guard !updates.isEmpty else { return }
+        var next = items
+        for (name, status) in updates {
+            var value = next[name] ?? FavMeta()
+            value.status = status
+            next[name] = value
+        }
+        let bytes = try JSONEncoder().encode(next)
+        saveTask?.cancel(); saveTask = nil
+        revision &+= 1; dirty = false
+        UserDefaults.standard.set(bytes, forKey: key)
+        items = next
     }
 
 }
@@ -1839,6 +1875,7 @@ struct SettingsView: View {
         case .backup:
             backupWarning.disabled(preparingBackup)
             backupBlock
+            EcosystemSettingsPanel()
             ContinuitySettingsView()
         case .widgets: WidgetSettingsPanel()
         case .privacy: PrivacyPanel()
@@ -2876,6 +2913,18 @@ struct RootView: View {
             guard !Task.isCancelled, scenePhase == .active else { return }
             await StorageIO.run(on: StorageIO.backups) { BackupManager.performMaintenance() }
             await RequestGate.inBackground { await FavUpdater.refreshIfDue() }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await EcosystemSync.shared.runActive() }
+        }
+        .onReceive(EcosystemSync.shared.$resumeRequest.compactMap { $0 }) { record in
+            guard (try? ContinuityBridge.scope()) != nil, !PrivacyStore.shared.rules.hidden(record.key.titleID, site: record.key.site.rawValue) else { return }
+            let site: LibSite = record.key.site == .manga ? .manga : (record.key.site == .ranobe ? .ranobe : .anime)
+            guard let item = HistoryStore.store(for: site).items.first(where: { $0.anime.id == record.key.titleID && $0.episodeID == record.partID }) else { return }
+            guard EcosystemSync.shared.claimResume(record) else { return }
+            platform = site.key
+            widgetDestination = WidgetDestination(target: .title(item.anime, resume: true))
+            EcosystemSync.shared.acknowledgeResume(record)
         }
         .onOpenURL { openWidget($0) }
         .onChange(of: router.universalSearchRequest) { _ in showUniversalSearch = true }
@@ -7116,6 +7165,7 @@ final class ReadStore: ObservableObject {
         }
         read[String(novel)] = list
         last[String(novel)] = chapter
+        EcosystemSync.shared.libraryChanged()
         if let d = try? JSONEncoder().encode(read) { UserDefaults.standard.set(d, forKey: "read.v1") }
         if let d = try? JSONEncoder().encode(last) { UserDefaults.standard.set(d, forKey: "readlast.v1") }
     }
@@ -7124,7 +7174,24 @@ final class ReadStore: ObservableObject {
         read = [:]; last = [:]
         UserDefaults.standard.removeObject(forKey: "read.v1")
         UserDefaults.standard.removeObject(forKey: "readlast.v1")
+        EcosystemSync.shared.libraryChanged()
     }
+    /// Import distinct opened chapters without inventing timestamps or adding activity counters.
+    func importEcosystem(_ updates: [(Int, Set<Int>?)]) throws {
+        guard !updates.isEmpty else { return }
+        var next = read, lastNext = last
+        for (key, ids) in updates {
+            let name = String(key)
+            if let ids { next[name] = ids }
+            else { next.removeValue(forKey: name); lastNext.removeValue(forKey: name) }
+        }
+        let bytes = try JSONEncoder().encode(next)
+        let lastBytes = try JSONEncoder().encode(lastNext)
+        UserDefaults.standard.set(bytes, forKey: "read.v1")
+        UserDefaults.standard.set(lastBytes, forKey: "readlast.v1")
+        read = next; last = lastNext
+    }
+
 }
 
 /// Ссылка на тайтл: для аниме ведёт на экран аниме, для ранобэ на экран ранобэ.
@@ -10265,6 +10332,7 @@ struct MangaReaderView: View {
             UIApplication.shared.isIdleTimerDisabled = options.keepAwake
             MangaOrientationDelegate.apply(options.orientation)
         }
+        .modifier(EcosystemReaderGuard())
         .onDisappear {
             persistPos(snapshot: true)
             ReadPosStore.shared.flush()
@@ -11829,6 +11897,7 @@ struct NovelReaderView: View {
         .onChange(of: scenePhase) { phase in
             if phase != .active { persistPos(); ReadPosStore.shared.flush() }
         }
+        .modifier(EcosystemReaderGuard())
         .onDisappear {
             persistPos()
             ReadPosStore.shared.flush()
@@ -11950,7 +12019,22 @@ final class BookmarkStore: ObservableObject {
 
     private func save() {
         if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        EcosystemSync.shared.libraryChanged()
     }
+    func importEcosystem(_ updates: [(UUID, Bookmark?)]) throws {
+        guard !updates.isEmpty else { return }
+        var next = items
+        for (id, value) in updates {
+            if let value {
+                if let index = next.firstIndex(where: { $0.id == id }) { next[index] = value }
+                else { next.append(value) }
+            } else { next.removeAll { $0.id == id } }
+        }
+        let bytes = try JSONEncoder().encode(next)
+        UserDefaults.standard.set(bytes, forKey: key)
+        items = next
+    }
+
 }
 
 struct Highlight: Codable, Identifiable {
