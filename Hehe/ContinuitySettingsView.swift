@@ -40,9 +40,16 @@ struct ContinuitySettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SwiftUI.Label("Yume · Между устройствами", systemImage: "arrow.triangle.2.circlepath")
+            SwiftUI.Label("Yume · Ручной перенос прогресса", systemImage: "arrow.triangle.2.circlepath")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
+            if ecosystem.enabled {
+                SwiftUI.Label("Автообмен уже подключён", systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+                Text("Yume Sync автоматически передаёт прогресс. Для разового ручного переноса сначала отключите автообмен в разделе Yume Sync.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
             Text("Продолжайте аниме, мангу и ранобэ на другом устройстве через общий файл или личную папку, например в iCloud Drive.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -70,9 +77,6 @@ struct ContinuitySettingsView: View {
             }
             .buttonStyle(.bordered)
             .disabled(!consent || busy || preview != nil || ecosystem.mediaActive)
-            if ecosystem.enabled {
-                Text("Отключите автообмен, чтобы выполнить ручной обмен.").font(.caption).foregroundStyle(.secondary)
-            }
             if let preview {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Проверка изменений").font(.subheadline.weight(.semibold))
@@ -109,9 +113,12 @@ struct ContinuitySettingsView: View {
             Text("Ручной обмен до \(ContinuityEnvelope.maxRecords) последних записей. Удаления истории не синхронизируются; старый файл может вернуть запись при явном импорте.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .disabled(ecosystem.enabled)
+        .onChange(of: ecosystem.enabled) { enabled in
+            if enabled { consent = false; preview = nil; localExportURL = nil; localExportScope = nil }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: pickingFolder ? [.folder] : [.json],
                       allowsMultipleSelection: false) { result in
             do {

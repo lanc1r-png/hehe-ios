@@ -499,3 +499,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-29 · Stage 15 · Beta 3.0 (300)
 - ecosystem3/15-beta builds on #115. Fixed HubTests argument order from failed run 52534318546. ConnectFiles skips redundant writes within 180 seconds and refuses a thirteenth publisher before creating an unreadable folder. ConnectTests added. App and extension versioned together in project.yml. No new schema or signing changes. Check CI, then verify private folder access, offline reader and player handoff on device. No main merge.
+
+## 2026-12-29 · Stage 16 · Cloud backup follow-up
+- ecosystem3/16-cloud-backup based on verified Stage 15 c23e9a6 (CI 52536873142). Separate external copy destination with a persisted security-scoped folder bookmark, unique per-installation filename, local-first save, coordinated atomic external write, and exact-byte ownership check. No change to v1 plist or existing local retention; external import is opt-in and staged through the existing restore policy. Manual continuity section explains why automatic sync disables manual transfers. Preserve existing sync/Connect settings and signing. DataSafetyPolicyTests extended; Apple build, provider behavior and signed iPhone QA pending. No merge to main.

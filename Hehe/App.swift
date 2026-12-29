@@ -1784,7 +1784,7 @@ struct SettingsView: View {
         Task {
             defer { preparingBackup = false }
             let saved = await StorageIO.run(on: StorageIO.backups) { BackupManager.writeAuto() != nil }
-            backupInfo = saved ? "Копия сохранена в папке Yume." : "Не удалось записать копию. Проверьте файл и свободное место."
+            backupInfo = saved ? "Локальная копия сохранена. Состояние внешней копии — в разделе ниже." : "Не удалось записать копию. Проверьте файл и свободное место."
             await readBackupStatus()
         }
     }
@@ -1875,6 +1875,7 @@ struct SettingsView: View {
         case .backup:
             backupWarning.disabled(preparingBackup)
             backupBlock
+            ExternalBackupSettingsView()
         case .ecosystem:
             EcosystemHubView()
         case .widgets: WidgetSettingsPanel()

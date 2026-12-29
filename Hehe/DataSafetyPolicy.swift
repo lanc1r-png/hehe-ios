@@ -36,6 +36,12 @@ enum BackupSafetyPolicy {
     }
 
     static func allowsAutomaticRestore(hasLocalData: Bool) -> Bool { !hasLocalData }
+
+    /// Only overwrite a cloud copy whose exact bytes were previously written by this installation.
+    static func mayReplaceCloudCopy(existingDigest: Data, lastWrittenDigest: Data?) -> Bool {
+        guard let lastWrittenDigest else { return false }
+        return existingDigest == lastWrittenDigest
+    }
 }
 
 

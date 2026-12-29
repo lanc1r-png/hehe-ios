@@ -30,6 +30,9 @@ struct DataSafetyPolicyTests {
         precondition(BackupSafetyPolicy.safeLeaf("avatar-123.jpg"))
         precondition(BackupSafetyPolicy.allowsAutomaticRestore(hasLocalData: false))
         precondition(!BackupSafetyPolicy.allowsAutomaticRestore(hasLocalData: true))
+        precondition(!BackupSafetyPolicy.mayReplaceCloudCopy(existingDigest: Data([1]), lastWrittenDigest: nil))
+        precondition(!BackupSafetyPolicy.mayReplaceCloudCopy(existingDigest: Data([1]), lastWrittenDigest: Data([2])))
+        precondition(BackupSafetyPolicy.mayReplaceCloudCopy(existingDigest: Data([1]), lastWrittenDigest: Data([1])))
 
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
