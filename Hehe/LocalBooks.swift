@@ -5,7 +5,8 @@ import Combine
 @MainActor
 final class LocalBooks: ObservableObject {
     static let shared = LocalBooks()
-    static let queue = DispatchQueue(label: "yume.local.import", qos: .userInitiated)
+    nonisolated static let writes = DispatchQueue(label: "yume.local.states", qos: .userInitiated)
+    nonisolated static let queue = DispatchQueue(label: "yume.local.import", qos: .userInitiated)
     @Published private(set) var volumes: [LocalVolume] = []
     @Published private(set) var states: [UUID: LocalReading] = [:]
     @Published private(set) var busy = false
@@ -30,7 +31,8 @@ final class LocalBooks: ObservableObject {
     }
 
     func add(_ urls: [URL]) {
-        guard !busy, !urls.isEmpty else { return }
+        guard !urls.isEmpty else { return }
+        guard !busy else { issue = "Уже идёт импорт. Добавь файл ещё раз после завершения."; return }
         busy = true
         job = Task {
             defer { busy = false; activity = ""; job = nil }
@@ -59,15 +61,29 @@ final class LocalBooks: ObservableObject {
         guard old != state else { return }
         states[book.id] = state
         let snapshot = state
-        Self.queue.async {
+        Self.writes.async {
             do { try LocalFiles.save(snapshot, at: book.folder.appendingPathComponent("reading.json")) }
             catch { Task { @MainActor in LocalBooks.shared.issue = "Не удалось сохранить позицию или настройки. " + error.localizedDescription } }
         }
     }
 
+    @Published private(set) var artworkVersion = [UUID: UUID]()
+    func replaceCover(_ data: Data?, for book: LocalVolume) async {
+        guard states[book.id] != nil else { return }
+        do {
+            try await StorageIO.perform(on: Self.writes) {
+                try LocalDecoder.customCover(data, folder: book.folder)
+            }
+            edit(book) { $0.customCover = data != nil }
+            artworkVersion[book.id] = UUID()
+            Haptics.success()
+        } catch { issue = error.localizedDescription }
+    }
+
     func remove(_ book: LocalVolume) async {
         do {
-            try await StorageIO.perform(on: Self.queue) { try FileManager.default.removeItem(at: book.folder) }
+            try await StorageIO.perform(on: Self.writes) { try FileManager.default.removeItem(at: book.folder) }
+            artworkVersion[book.id] = nil
             states[book.id] = nil
             volumes.removeAll { $0.id == book.id }
         } catch { issue = error.localizedDescription }
@@ -92,6 +108,7 @@ enum LocalImport {
                 if fm.fileExists(atPath: stateURL.path) {
                     reading = try JSONDecoder().decode(LocalReading.self, from: Data(contentsOf: stateURL))
                 }
+                reading.customCover = fm.fileExists(atPath: url.appendingPathComponent("custom.jpg").path)
                 reading.page = min(book.pages - 1, max(0, reading.page))
                 books.append((book,reading))
             } catch { partial = true }

@@ -133,3 +133,4 @@ swift test --package-path .
 
 swiftc Hehe/LocalVolume.swift Hehe/LocalBookText.swift Tests/LocalVolumeTests.swift -o "$temp/local-volume"
 "$temp/local-volume"
+python3 Tests/test-local-library.py

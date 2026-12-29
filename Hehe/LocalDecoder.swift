@@ -103,6 +103,19 @@ enum LocalDecoder {
         return book
     }
 
+    static func customCover(_ data: Data?, folder: URL) throws {
+        let target = folder.appendingPathComponent("custom.jpg")
+        guard let data else {
+            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+            return
+        }
+        guard data.count <= LocalFiles.maxPage,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = thumbnail(source, side: 1000),
+              let jpeg = image.jpegData(compressionQuality: 0.9) else { throw LocalIssue.invalid }
+        try jpeg.write(to: target, options: .atomic)
+    }
+
     static func cover(_ image: UIImage, _ stage: URL) {
         try? image.jpegData(compressionQuality: 0.85)?.write(to: stage.appendingPathComponent("cover.jpg"), options: .atomic)
     }

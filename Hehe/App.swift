@@ -2555,7 +2555,7 @@ struct SettingsView: View {
     /// Внутри только действия, пояснение — подписью под карточкой
     private var backupBlock: some View {
         section("Резервная копия",
-                footer: "Прогресс, избранное, история и настройки. Скачанные главы и видео профиля не входят в копию. Перед удалением приложения экспортируй её. Восстановление существующих данных требует подтверждения и перезапуска.") {
+                footer: "Прогресс, избранное, история и настройки. Скачанные главы, «Мои файлы» с заметками и видео профиля не входят в копию. Перед удалением приложения экспортируй её. Восстановление существующих данных требует подтверждения и перезапуска.") {
             HStack(spacing: 12) {
                 iconBadge("folder.fill")
                 rowText("Файл копии",
@@ -2938,6 +2938,7 @@ struct RootView: View {
     @State private var widgetDestination: WidgetDestination?
     @State private var connectRequest: ContinuityRecord?
     @State private var showConnectResume = false
+    @State private var showLocalFiles = false
     @State private var showUniversalSearch = false
     @State private var pendingUniversalTitle: UniversalTitle?
 
@@ -3053,7 +3054,22 @@ struct RootView: View {
             widgetDestination = WidgetDestination(target: .title(item.anime, resume: true))
             EcosystemSync.shared.acknowledgeResume(record)
         }
+        .sheet(isPresented: $showLocalFiles) {
+            NavigationStack {
+                LocalShelf()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Готово") { showLocalFiles = false }
+                        }
+                    }
+            }
+        }
         .onOpenURL { url in
+            if url.isFileURL {
+                showLocalFiles = true
+                LocalBooks.shared.add([url])
+                return
+            }
             if url.scheme == "yume-connect" {
                 guard EcosystemSync.shared.canPublishConnect, let route = ConnectResumeRoute(url),
                       let record = ConnectPublisher.shared.resolve(route) else {

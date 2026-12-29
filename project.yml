@@ -30,6 +30,40 @@ targets:
       path: AppInfo.plist
       properties:
         YumeAppGroup: "$(YUME_APP_GROUP)"
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Yume Books
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.adobe.pdf
+              - org.idpf.epub-container
+              - public.zip-archive
+              - public.plain-text
+              - public.html
+              - public.xhtml
+              - com.rarlab.rar-archive
+              - org.7-zip.7-zip-archive
+              - com.yume.comic
+              - com.yume.fictionbook
+              - com.yume.kindle
+              - com.yume.djvu
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.yume.comic
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [cbz, cbr, cb7]
+          - UTTypeIdentifier: com.yume.fictionbook
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [fb2]
+          - UTTypeIdentifier: com.yume.kindle
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [mobi, azw3]
+          - UTTypeIdentifier: com.yume.djvu
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [djvu, djv]
         CFBundleURLTypes:
           - CFBundleURLName: com.example.hehe.widgets
             CFBundleURLSchemes: [yume-widget]
@@ -54,7 +88,7 @@ targets:
         YUME_APP_GROUP: group.com.example.hehe.widgets
         CODE_SIGN_ENTITLEMENTS: YumeWidgets.entitlements
         MARKETING_VERSION: "3.0"
-        CURRENT_PROJECT_VERSION: "301"
+        CURRENT_PROJECT_VERSION: "302"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
@@ -87,7 +121,7 @@ targets:
         YUME_APP_GROUP: group.com.example.hehe.widgets
         CODE_SIGN_ENTITLEMENTS: YumeWidgets.entitlements
         MARKETING_VERSION: "3.0"
-        CURRENT_PROJECT_VERSION: "301"
+        CURRENT_PROJECT_VERSION: "302"
         SWIFT_VERSION: "5.0"
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
