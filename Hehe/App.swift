@@ -2766,11 +2766,11 @@ struct UpdateMark: View {
     var body: some View {
         Image(systemName: isNew ? "sparkles" : "plus")
             .font(.system(size: 11, weight: .heavy))
-            .foregroundStyle(.white)
+            .foregroundStyle(isNew ? Theme.onAccent : Color.white)
             .frame(width: 24, height: 24)
             .background {
                 if isNew {
-                    Circle().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    Circle().fill(LinearGradient(colors: [Theme.accent, Theme.actionEnd], startPoint: .topLeading, endPoint: .bottomTrailing))
                 } else {
                     Circle().fill(Color.black.opacity(0.55))
                 }
@@ -5979,6 +5979,8 @@ private struct ProfileContent: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject private var folderStyles = FolderStyles.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaqueProfile
+    @Environment(\.colorSchemeContrast) private var profileContrast
     /// Основной цвет обложки (или аватарки): им подкрашены фон страницы и обводка аватарки
     @State private var tint: Color?
     @State private var viewer: ProfileImageViewer.Item?
@@ -5995,7 +5997,7 @@ private struct ProfileContent: View {
     @ObservedObject private var readStore = ReadStore.shared
     @ObservedObject private var favMeta = FavMetaStore.shared
     private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 160 : 110), spacing: 14, alignment: .top)]
+        [GridItem(.adaptive(minimum: YumeDesign.catalogMinimum(accessibility: dynamicTypeSize.isAccessibilitySize)), spacing: YumeDesign.gridGap, alignment: .top)]
     }
 
     /// Папка «Прочитано/Просмотрено», если она есть
@@ -6234,8 +6236,8 @@ private struct ProfileContent: View {
     }
 
     private var cardFill: AnyShapeStyle {
-        // светлая тема: белое стекло плотнее, тёмная — как было
-        scheme == .dark ? AnyShapeStyle(Theme.card) : AnyShapeStyle(Color.white.opacity(0.72))
+        if opaqueProfile || profileContrast == .increased { return AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground)) }
+        return scheme == .dark ? AnyShapeStyle(Theme.card) : AnyShapeStyle(Color.white.opacity(0.72))
     }
 
     private func folderIcon(_ name: String) -> String {

@@ -27,7 +27,7 @@ struct TitleHero: View {
     private var poster: some View {
         RemoteImage(url: cover, maxPixel: 700)
             .frame(width: 128, height: 192)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: YumeDesign.panelRadius, style: .continuous))
             .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
             .onTapGesture(count: 2) { openCover() }
             .contextMenu {
@@ -78,7 +78,7 @@ struct TitleHero: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Последнее место").font(.caption).foregroundStyle(.secondary)
                     Text(label).font(.subheadline.weight(.medium)).monospacedDigit()
-                    if let fraction = position.fraction {
+                    if let fraction = YumeDesign.progress(position.fraction) {
                         ProgressView(value: fraction).tint(Theme.accent)
                             .accessibilityLabel("Позиция в главе или серии")
                     }

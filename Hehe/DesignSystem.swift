@@ -4,7 +4,7 @@ import UIKit
 // MARK: - Тема и общие элементы дизайна
 
 enum Theme {
-    static let defaultAccentHex = "A87AFF"
+    static let defaultAccentHex = YumeDesign.normalizedAccent(nil)
     /// Акцентный цвет берётся из настроек и меняется на лету.
     private static var darkLabel = false
     private static var cachedActionEnd = Color(hex: defaultAccentHex)
@@ -25,7 +25,7 @@ enum Theme {
 
     private static func refresh() {
         _ = observer
-        let hex = UserDefaults.standard.string(forKey: "accent.hex") ?? defaultAccentHex
+        let hex = YumeDesign.normalizedAccent(UserDefaults.standard.string(forKey: "accent.hex"))
         guard dirty || hex != cachedHex else { return }
         dirty = false
         if hex != cachedHex {
@@ -282,7 +282,7 @@ private struct ControlSurface<S: Shape>: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
 
     @ViewBuilder func body(content: Content) -> some View {
-        if opaque {
+        if opaque || contrast == .increased {
             content.background(Color(uiColor: .secondarySystemBackground), in: shape)
                 .overlay(shape.stroke(Color.primary.opacity(contrast == .increased ? 0.45 : 0.16),
                                       lineWidth: 1).allowsHitTesting(false))
@@ -308,7 +308,37 @@ extension View {
             .glassShape(Circle())
     }
 
-    func yumePanel() -> some View {
-        background(Theme.card, in: RoundedRectangle(cornerRadius: YumeDesign.panelRadius, style: .continuous))
+    func yumePanel() -> some View { modifier(YumePanelSurface()) }
+    func yumeAdaptivePicker() -> some View { modifier(YumeAdaptivePickerStyle()) }
+    func yumeCardTitleLimit() -> some View { modifier(YumeCardTitleLimit()) }
+}
+
+private struct YumePanelSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: YumeDesign.panelRadius, style: .continuous)
+        content.background(opaque || contrast == .increased
+            ? Color(uiColor: .secondarySystemGroupedBackground) : Theme.card, in: shape)
+            .overlay {
+                shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.35 : 0.08), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+private struct YumeAdaptivePickerStyle: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var type
+    @ViewBuilder func body(content: Content) -> some View {
+        if type >= .xxLarge { content.pickerStyle(.menu) }
+        else { content.pickerStyle(.segmented) }
+    }
+}
+
+private struct YumeCardTitleLimit: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var type
+    @ViewBuilder func body(content: Content) -> some View {
+        if type.isAccessibilitySize { content.lineLimit(nil) }
+        else { content.lineLimit(2, reservesSpace: true) }
     }
 }

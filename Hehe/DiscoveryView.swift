@@ -113,7 +113,7 @@ struct DiscoveryPanel: View {
                 }
                 .buttonStyle(.bordered).tint(Theme.accent)
             }
-            .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 22))
+            .padding(14).yumePanel()
             .padding(.horizontal, 14)
         }
         .task(id: auth.sessionStamp.generation) {
@@ -164,13 +164,13 @@ private struct DiscoveryFullView: View {
                     Text("Новое").tag(0)
                     Text("В планах").tag(1)
                     Text("Скрытые").tag(2)
-                }.pickerStyle(.segmented)
+                }.yumeAdaptivePicker()
                 if mode == 0 {
                     Picker("Характер подборки", selection: $discoveryMode) {
                         Text("Баланс").tag(DiscoveryMode.balanced)
                         Text("По вкусу").tag(DiscoveryMode.familiar)
-                        Text("Новое").tag(DiscoveryMode.explore)
-                    }.pickerStyle(.segmented)
+                        Text("Исследовать").tag(DiscoveryMode.explore)
+                    }.yumeAdaptivePicker()
                 }
                 if mode != 2 {
                     if !site.isBook {

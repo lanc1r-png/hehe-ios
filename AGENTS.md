@@ -485,3 +485,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-29 · Yume 3.0 · 09–11
 - ecosystem3/09-11-intelligence-offline-engines: shared explainable discovery modes, bounded offline work and portable media position policies; integrate existing native interfaces; regression tests in YumeCore. No external AI, server, media transfer or release merge. Build and device acceptance pending.
+
+## 2026-12-29 · Yume 3.0 · 12 Design
+- ecosystem3/12-design on 09–11. Shared semantic design tokens, accent contrast, accessibility surface policy and adaptive sizing. Native iOS tabs and Mac split navigation retained; no data/schema or reader image layout changes. Prior Mac CI 52488130852 passed, iOS 52487339220 job cancelled (not diagnosed compile error). See YUME_3_DESIGN.md. New CI and visual acceptance pending; no merge or release.

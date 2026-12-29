@@ -15,7 +15,7 @@ struct SettingsPlatformDock: View {
     private var accent: Color {
         guard let id = pending else { return Theme.accent }
         let hex = UserDefaults.standard.string(forKey: "accent.hex." + id) ?? PlatformSwitcher.defaultHex(id)
-        return Color(hex: hex)
+        return Color(hex: YumeDesign.normalizedAccent(hex))
     }
 
     private func choose(_ item: SettingsPlatform) {
@@ -41,7 +41,8 @@ struct SettingsPlatformDock: View {
                 Text(item.name)
                     .font(.caption.weight(active ? .bold : .medium))
                     .foregroundStyle(active ? Color.primary : Color.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
@@ -73,12 +74,12 @@ struct SettingsPlatformDock: View {
                 choose(SettingsPlatform.all[target])
             })
         }
-        .frame(height: 60).padding(5).glassCapsule()
+        .frame(height: type >= .xLarge ? 75 : 64).padding(5).glassCapsule()
     }
 
     var body: some View {
         Group {
-            if type.isAccessibilitySize {
+            if type >= .xxLarge {
                 Menu {
                     ForEach(SettingsPlatform.all) { item in
                         Button { choose(item) } label: {

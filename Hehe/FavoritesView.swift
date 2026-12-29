@@ -32,7 +32,7 @@ struct FavoritesView: View {
     @State private var namesTick = 0
     private let book = LibSite.current.isBook
     private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 160 : 110), spacing: 14, alignment: .top)]
+        [GridItem(.adaptive(minimum: YumeDesign.catalogMinimum(accessibility: dynamicTypeSize.isAccessibilitySize)), spacing: YumeDesign.gridGap, alignment: .top)]
     }
 
     private var sort: FavSort { FavSort(rawValue: sortRaw) ?? .added }
@@ -290,7 +290,7 @@ struct FavoritesView: View {
                         Text("Библиотека").tag(false)
                         Text("Коллекции").tag(true)
                     }
-                    .pickerStyle(.segmented)
+                    .yumeAdaptivePicker()
                     .padding(.horizontal, 14)
                     if showCollections {
                         LibraryCollectionsPanel(site: librarySite, favorites: libraryItems, history: visibleHistory,

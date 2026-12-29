@@ -26,14 +26,14 @@ swiftc Hehe/ReaderBookGeometry.swift Tests/ReaderBookGeometryTests.swift -o "$te
 "$temp/reader-book-geometry-tests"
 swiftc Hehe/ReaderCommentSelection.swift Tests/ReaderCommentSelectionTests.swift -o "$temp/reader-comment-tests"
 "$temp/reader-comment-tests"
-swiftc Hehe/ReaderChromePolicy.swift Tests/ReaderChromePolicyTests.swift -o "$temp/reader-chrome-tests"
+swiftc CorePackage/Sources/YumeCore/DesignTokens.swift Hehe/ReaderChromePolicy.swift Tests/ReaderChromePolicyTests.swift -o "$temp/reader-chrome-tests"
 "$temp/reader-chrome-tests"
 swiftc Hehe/MangaReaderPreferences.swift Hehe/ReaderSettingsPresentation.swift Tests/ReaderSettingsPresentationTests.swift -o "$temp/reader-settings-tests"
 "$temp/reader-settings-tests"
 swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/ReadingPosition.swift Hehe/MangaReaderPreferences.swift Hehe/ReaderStripGeometry.swift \
     Hehe/ReaderAdvancedLayout.swift Hehe/ReaderPagerState.swift Hehe/ReaderResourcePolicy.swift \
     Hehe/ReaderImageFetchPolicy.swift Hehe/ReaderBookGeometry.swift Hehe/ReaderCommentSelection.swift \
-    Hehe/ReaderChromePolicy.swift Hehe/ReaderSettingsPresentation.swift Tests/ReaderEngine21IntegrationTests.swift -o "$temp/reader-21-integration-tests"
+    CorePackage/Sources/YumeCore/DesignTokens.swift Hehe/ReaderChromePolicy.swift Hehe/ReaderSettingsPresentation.swift Tests/ReaderEngine21IntegrationTests.swift -o "$temp/reader-21-integration-tests"
 "$temp/reader-21-integration-tests"
 swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/AnimePlaybackPolicy.swift Tests/AnimePlaybackPolicyTests.swift -o "$temp/anime-playback-tests"
 "$temp/anime-playback-tests"
@@ -106,7 +106,7 @@ swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift CorePackage/Sour
 swiftc CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift Hehe/ReadingPosition.swift Hehe/ReadPosStore.swift Hehe/SessionContextPolicy.swift Tests/ReleaseContinuityTests.swift -o "$temp/release-continuity"
 "$temp/release-continuity"
 
-swiftc Hehe/DesignPolicy.swift Tests/DesignPolicyTests.swift -o "$temp/design-policy"
+swiftc CorePackage/Sources/YumeCore/DesignTokens.swift Hehe/DesignPolicy.swift Tests/DesignPolicyTests.swift -o "$temp/design-policy"
 "$temp/design-policy"
 swiftc Hehe/HomeFeedPolicy.swift Tests/HomeFeedTests.swift -o "$temp/home-tests"
 "$temp/home-tests"

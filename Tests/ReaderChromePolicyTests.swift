@@ -12,7 +12,7 @@ struct ReaderChromePolicyTests {
                 for highContrast in [false, true] {
                     let p = ReaderChromePolicy(nativeGlass: native, reduceTransparency: reduce,
                                                increasedContrast: highContrast)
-                    if reduce {
+                    if reduce || highContrast {
                         precondition(p.surface == .opaque && p.legacyNeutralOpacity == 0)
                     } else if native {
                         precondition(p.surface == .liquidGlass && p.legacyNeutralOpacity == 0)
