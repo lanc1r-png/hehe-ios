@@ -1,20 +1,26 @@
 import SwiftUI
 
+/// The labels stay visible. Only the icon tile gets the active Liquid Glass
+/// highlight, leaving the search field visually distinct.
 struct SettingsPlatformDock: View {
     let platform: String
+    @Binding var pending: String?
     let onSelect: (SettingsPlatform) -> Void
     @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var pending: String?
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     @Namespace private var highlight
 
     private var selected: String { pending ?? platform }
-    private var accent: Color {
-        guard let id = pending else { return Theme.accent }
-        let hex = UserDefaults.standard.string(forKey: "accent.hex." + id) ?? PlatformSwitcher.defaultHex(id)
+
+    private func accent(_ item: SettingsPlatform) -> Color {
+        let saved = UserDefaults.standard.string(forKey: "accent.hex." + item.id)
+        let hex = SettingsPlatform.accentHex(for: item.id, current: platform,
+                                            currentHex: UserDefaults.standard.string(forKey: "accent.hex"),
+                                            savedHex: saved)
         return Color(hex: YumeDesign.normalizedAccent(hex))
     }
 
@@ -32,26 +38,35 @@ struct SettingsPlatformDock: View {
 
     private func button(_ item: SettingsPlatform) -> some View {
         let active = item.id == selected
+        let color = accent(item)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return Button { choose(item) } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: 5) {
                 Image(systemName: item.symbol)
-                    .font(.system(size: 22, weight: .medium))
-                    .frame(height: 25)
-                    .foregroundStyle(active ? accent.settingsInk(dark: scheme == .dark, increased: contrast == .increased) : Color.secondary)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(color.settingsInk(dark: scheme == .dark, increased: contrast == .increased))
+                    .frame(width: 46, height: 46)
+                    .background {
+                        ZStack {
+                            shape.fill(color.opacity(active ? 0.18 : 0.07))
+                            if active {
+                                shape.fill(Color.clear)
+                                    .glassShape(shape)
+                                    .overlay(shape.fill(color.opacity(opaque ? 0.20 : 0.14)))
+                                    .overlay(shape.strokeBorder(color.opacity(contrast == .increased ? 0.9 : 0.48),
+                                                               lineWidth: contrast == .increased ? 2 : 1))
+                                    .matchedGeometryEffect(id: "selection", in: highlight)
+                            }
+                        }.allowsHitTesting(false)
+                    }
                 Text(item.name)
                     .font(.caption.weight(active ? .bold : .medium))
                     .foregroundStyle(active ? Color.primary : Color.secondary)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                if active {
-                    Capsule().fill(accent.opacity(contrast == .increased ? 0.25 : 0.16))
-                        .overlay(Capsule().strokeBorder(accent.opacity(contrast == .increased ? 0.9 : 0.36), lineWidth: 1))
-                        .matchedGeometryEffect(id: "selection", in: highlight)
-                }
-            }
+            .frame(maxWidth: .infinity, minHeight: 68)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -61,25 +76,37 @@ struct SettingsPlatformDock: View {
     }
 
     private var strip: some View {
-        GeometryReader { geo in
-            HStack(spacing: 0) {
-                ForEach(SettingsPlatform.all) { item in button(item) }
-            }
-            .contentShape(Rectangle())
-            .simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { value in
-                guard let step = SettingsPlatform.swipe(x: Double(value.translation.width),
-                    y: Double(value.translation.height), width: Double(geo.size.width), rtl: direction == .rightToLeft),
-                    let index = SettingsPlatform.all.firstIndex(where: { $0.id == selected }) else { return }
-                let target = min(SettingsPlatform.all.count - 1, max(0, index + step))
-                choose(SettingsPlatform.all[target])
-            })
+        HStack(spacing: 4) {
+            ForEach(SettingsPlatform.all) { item in button(item) }
         }
-        .frame(height: type >= .xLarge ? 75 : 64).padding(5).glassCapsule()
+        .contentShape(Rectangle())
+        .background {
+            GeometryReader { geo in
+                Color.clear.preference(key: DockWidth.self, value: geo.size.width)
+            }.allowsHitTesting(false)
+        }
+        .onPreferenceChange(DockWidth.self) { width = $0 }
+        .simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { value in
+            guard let step = SettingsPlatform.swipe(x: Double(value.translation.width),
+                y: Double(value.translation.height), width: Double(width), rtl: direction == .rightToLeft),
+                let index = SettingsPlatform.all.firstIndex(where: { $0.id == selected }) else { return }
+            let target = min(SettingsPlatform.all.count - 1, max(0, index + step))
+            choose(SettingsPlatform.all[target])
+        })
+    }
+
+    @State private var width: CGFloat = 0
+    private struct DockWidth: PreferenceKey {
+        static let defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
     }
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Платформа").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                .padding(.leading, 8).accessibilityAddTraits(.isHeader)
             if type >= .xxLarge {
+                // All four labels remain available in the accessible picker.
                 Menu {
                     ForEach(SettingsPlatform.all) { item in
                         Button { choose(item) } label: {
@@ -87,16 +114,20 @@ struct SettingsPlatformDock: View {
                         }
                     }
                 } label: {
-                    Label(SettingsPlatform.all.first { $0.id == selected }?.name ?? "Платформа",
-                          systemImage: "chevron.up.chevron.down")
-                        .padding(.horizontal, 18).frame(minHeight: 52).glassCapsule()
+                    HStack {
+                        Text(SettingsPlatform.all.first { $0.id == selected }?.name ?? "Платформа")
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                    }
+                    .padding(.horizontal, 16).frame(minHeight: 52)
+                    .glassShape(RoundedRectangle(cornerRadius: 16))
                 }.accessibilityHint("Выбрать платформу")
             } else {
                 strip
             }
         }
         .task(id: pending) {
-            // The root tab view is recreated on a platform change. Animate first, then commit once.
+            // Root tabs are recreated once when the platform really changes.
             guard let id = pending, let item = SettingsPlatform.all.first(where: { $0.id == id }) else { return }
             do { try await Task.sleep(nanoseconds: 280_000_000) } catch { return }
             guard !Task.isCancelled, pending == id, platform == LibSite.current.key else { return }

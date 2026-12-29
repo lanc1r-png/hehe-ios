@@ -195,12 +195,7 @@ final class PlatformSwitcher: ObservableObject {
 
     /// Цвет раздела по умолчанию (свой выбор в настройках запоминается отдельно для каждого раздела)
     static func defaultHex(_ id: String) -> String {
-        switch id {
-        case "ranobe": return "5BD16A"
-        case "manga": return "4F9DFF"
-        case "hentai": return "FF6FA8"
-        default: return Theme.defaultAccentHex
-        }
+        SettingsPlatform.defaultAccentHex(id)
     }
 
     static func applyAccent(_ hex: String, platform: String) {
@@ -1231,7 +1226,6 @@ struct FavCard: View {
     let anime: Anime
     let status: ListStatus?
     let book: Bool
-    var newCount: Int = 0
     var subtitle: String? = nil
     var progress: Double? = nil
     /// Открыта вкладка этого же статуса: значок ничего не сообщает, делаем его незаметным
@@ -1293,19 +1287,6 @@ struct FavCard: View {
                     .position(x: geo.size.width - 22, y: geo.size.width * 1.5 - 22)
                     }
                 }
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if newCount > 0 {
-                Text("+\(newCount)")
-                    .font(.caption2.weight(.heavy))
-                    .foregroundStyle(Theme.onAccent)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Theme.accent, in: Capsule())
-                    .overlay(Capsule().stroke(Color.white.opacity(0.5), lineWidth: 0.8))
-                    .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
-                    .padding(7)
-                    .allowsHitTesting(false)
             }
         }
     }
@@ -1695,9 +1676,24 @@ struct AnySiteLogView: View {
 
 struct SettingsView: View {
     @Environment(\.accessibilityReduceTransparency) private var opaqueSettings
+    @Environment(\.colorSchemeContrast) private var settingsContrast
     @Environment(\.dynamicTypeSize) private var settingsType
     @Environment(\.accessibilityReduceMotion) private var reduceSettingsMotion
     @State private var settingQuery = ""
+    @State private var previewPlatform: String?
+    @AppStorage("reader.font") private var novelFontSize = 18.0
+    @AppStorage("reader.lh") private var novelLineGap = 0.4
+    @AppStorage("reader.theme") private var novelTheme = "dark"
+    @AppStorage("reader.serif") private var novelSerif = true
+    @AppStorage("reader.family") private var novelFamily = ""
+    @AppStorage("reader.bold") private var novelBold = false
+
+    private var settingsAccent: Color {
+        let id = previewPlatform ?? platform
+        let hex = SettingsPlatform.accentHex(for: id, current: platform, currentHex: accentHex,
+                                            savedHex: UserDefaults.standard.string(forKey: "accent.hex." + id))
+        return Color(hex: YumeDesign.normalizedAccent(hex))
+    }
     @State private var backupBytes: Int?
     @State private var backupPending = false
     @State private var backupBlocked = false
@@ -1898,7 +1894,12 @@ struct SettingsView: View {
             return appTheme == "dark" ? "Тёмная" : appTheme == "light" ? "Светлая" : "Системная"
         case .reader:
             let mode = platform == "ranobe" ? novelMode : mangaMode
+            if platform == "ranobe" {
+                return (mode == "scroll" ? "Лента" : "Страницы") + " · \(Int(novelFontSize.isFinite ? min(34, max(12, novelFontSize)) : 18)) пт"
+            }
             return mode == "pages" ? "Страницы" : mode == "scroll" ? "Лента" : "Авто"
+        case .player: return autoNext ? "Автопереход" : nil
+        case .feel: return haptics ? "Вибрация вкл." : "Вибрация выкл."
         case .backup: return backupStatus?.label
         case .data: return cacheBytes.map { "Кэш · " + fmtBytes($0) }
         case .about: return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -1911,21 +1912,26 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
     private func settingsGroup(_ group: SettingsGroup, rows: [SettingsCategory]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(group.rawValue)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0) {
-                ForEach(rows, id: \.self) { category in
-                    if category != rows.first { Divider().padding(.leading, 56) }
-                    SettingsCategoryRow(category: category, value: settingValue(category),
-                                        valueColor: category == .backup ? backupTint : .secondary)
+        if group == .ecosystem {
+            SettingsEcosystemOverview()
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(group.title(platform: platform))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .accessibilityAddTraits(.isHeader)
+                VStack(spacing: 0) {
+                    ForEach(rows, id: \.self) { category in
+                        if category != rows.first { Divider().padding(.leading, 56) }
+                        SettingsCategoryRow(category: category, value: settingValue(category),
+                                            displayTitle: category.title(platform: platform), valueColor: category == .backup ? backupTint : .secondary)
+                    }
                 }
+                .modifier(SettingsSurface())
             }
-            .modifier(SettingsSurface())
         }
     }
 
@@ -1937,7 +1943,7 @@ struct SettingsView: View {
                 .onChange(of: offWifi) { _ in DownloadManager.shared.refreshScheduling() }
         case .prefetch: toggleRow("arrow.down.to.line", option.rawValue, "3 следующие главы при чтении", $offPrefetch)
         case .haptics:
-            toggleRow("hand.tap.fill", option.rawValue, nil, $haptics)
+            toggleRow("hand.tap.fill", option.rawValue, nil, $haptics, feedback: false)
                 .onChange(of: haptics) { if $0 { Haptics.bump() } }
         case .awake: toggleRow("sun.max.fill", option.rawValue, nil, $keepAwake)
         case .tap: toggleRow("hand.point.up.left.fill", option.rawValue, nil, $tapZones)
@@ -1946,6 +1952,12 @@ struct SettingsView: View {
         case .kodik: toggleRow("bolt.fill", option.rawValue, nil, $kodikDirect)
         case .resume: toggleRow("gobackward", option.rawValue, nil, $resume)
         case .next: toggleRow("forward.end.fill", option.rawValue, nil, $autoNext)
+        case .readerMode: readerModeControl
+        case .pageAnimation: readerAnimationControl
+        case .fontSize: novelFontControl
+        case .fontFamily: novelFamilyControl
+        case .lineGap: novelSpacingControl
+        case .readerTheme: novelThemeControl
         }
     }
 
@@ -1955,14 +1967,30 @@ struct SettingsView: View {
         let searching = !settingQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 16) {
             if !searching { hero.transition(.opacity) }
-            SettingsSearchField(query: $settingQuery).padding(.bottom, -6)
+            SettingsSearchField(query: $settingQuery)
             if searching {
                 if matches.isEmpty && shortcuts.isEmpty { Text("На этой платформе ничего не найдено").foregroundStyle(.secondary) }
                 if !shortcuts.isEmpty {
-                    listCard {
-                        ForEach(shortcuts, id: \.self) { option in
-                            if option != shortcuts.first { rowDivider }
-                            quickControl(option)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Найденные параметры").font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary).padding(.horizontal, 12)
+                            .accessibilityAddTraits(.isHeader)
+                        listCard {
+                            ForEach(shortcuts, id: \.self) { option in
+                                if option != shortcuts.first { rowDivider }
+                                VStack(alignment: .leading, spacing: 0) {
+                                    NavigationLink(value: option.category) {
+                                        HStack {
+                                            Text(SettingsGroup.group(for: option.category).title(platform: platform)
+                                                 + " › " + option.category.title(platform: platform))
+                                                .font(.caption).foregroundStyle(.secondary)
+                                            Spacer(minLength: 4)
+                                            Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(.secondary)
+                                        }.frame(minHeight: 44).contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
+                                    quickControl(option)
+                                }
+                            }
                         }
                     }
                 }
@@ -2018,10 +2046,10 @@ struct SettingsView: View {
             .frame(width: 54, height: 54)
             .clipShape(Circle())
             .background {
-                if !opaqueSettings {
-                    RadialGradient(colors: [Theme.accent.opacity(0.34), .clear], center: .center,
-                                   startRadius: 20, endRadius: 40)
-                        .frame(width: 80, height: 80)
+                if !opaqueSettings && settingsContrast != .increased {
+                    RadialGradient(colors: [settingsAccent.opacity(0.13), .clear], center: .center,
+                                   startRadius: 22, endRadius: 35)
+                        .frame(width: 70, height: 70)
                 }
             }
             .accessibilityHidden(true)
@@ -2076,8 +2104,13 @@ struct SettingsView: View {
         }
     }
 
-    private func toggleRow(_ icon: String, _ title: String, _ subtitle: String? = nil, _ on: Binding<Bool>) -> some View {
-        Toggle(isOn: on) {
+    private func toggleRow(_ icon: String, _ title: String, _ subtitle: String? = nil,
+                           _ on: Binding<Bool>, feedback: Bool = true) -> some View {
+        Toggle(isOn: Binding(get: { on.wrappedValue }, set: { value in
+            guard on.wrappedValue != value else { return }
+            on.wrappedValue = value
+            if feedback { Haptics.select() }
+        })) {
             HStack(spacing: 12) {
                 iconBadge(icon).accessibilityHidden(true)
                 rowText(title, subtitle)
@@ -2130,7 +2163,11 @@ struct SettingsView: View {
     private func segRow(_ title: String, _ sel: Binding<String>, _ options: [(String, String)]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
-            let picker = Picker(title, selection: sel) {
+            let picker = Picker(title, selection: Binding(get: { sel.wrappedValue }, set: { value in
+                guard sel.wrappedValue != value else { return }
+                sel.wrappedValue = value
+                Haptics.select()
+            })) {
                 ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
             }
             if settingsType.isAccessibilitySize || options.contains(where: { $0.1.count > 16 }) {
@@ -2168,7 +2205,7 @@ struct SettingsView: View {
     }
 
     private var platformSwitch: some View {
-        SettingsPlatformDock(platform: platform) { item in
+        SettingsPlatformDock(platform: platform, pending: $previewPlatform) { item in
             PlatformSwitcher.shared.switchTo(item.id, title: item.name, site: item.service,
                                              icon: item.symbol, fromDock: true)
         }
@@ -2244,28 +2281,125 @@ struct SettingsView: View {
 
     private var feelBlock: some View {
         section("Отклик") {
-            toggleRow("hand.tap.fill", "Вибрация", "при нажатиях", $haptics)
+            toggleRow("hand.tap.fill", "Вибрация", "при нажатиях", $haptics, feedback: false)
                 .onChange(of: haptics) { on in if on { Haptics.bump() } }
             rowDivider
             toggleRow("sun.max.fill", "Не гасить экран", "пока читаешь или смотришь", $keepAwake)
         }
     }
 
+    @ViewBuilder private var readerModeControl: some View {
+        if platform == "ranobe" {
+            segRow("Режим чтения", $novelMode, [("pages", "Страницы"), ("scroll", "Прокрутка")])
+        } else {
+            segRow("Режим чтения", $mangaMode, [("auto", "Авто"), ("pages", "Страницы"), ("scroll", "Лента")])
+        }
+    }
+
+    private var readerAnimationControl: some View {
+        segRow("Анимация листания", platform == "ranobe" ? $novelAnim : $mangaAnim,
+               [("slide", "Сдвиг"), ("fade", "Плавно"), ("book", "Как в книге")])
+    }
+
+    private var novelFontChoice: Binding<String> {
+        Binding(get: { novelFamily.isEmpty ? (novelSerif ? "orig" : "sans") : novelFamily },
+                set: { value in
+                    switch value {
+                    case "orig": novelSerif = true; novelFamily = ""
+                    case "sans": novelSerif = false; novelFamily = ""
+                    default: novelFamily = value
+                    }
+                    Haptics.select()
+                })
+    }
+
+    private var novelFamilyControl: some View {
+        Picker("Шрифт", selection: novelFontChoice) {
+            Text("Исходный").tag("orig")
+            Text("Без засечек").tag("sans")
+            Text("Georgia").tag("Georgia")
+            Text("Palatino").tag("Palatino-Roman")
+            Text("Iowan Old Style").tag("IowanOldStyle-Roman")
+            Text("Charter").tag("Charter-Roman")
+            Text("Avenir Next").tag("AvenirNext-Regular")
+            if !novelFamily.isEmpty && !["Georgia", "Palatino-Roman", "IowanOldStyle-Roman",
+                                         "Charter-Roman", "AvenirNext-Regular"].contains(novelFamily) {
+                Text(novelFamily).tag(novelFamily)
+            }
+        }.pickerStyle(.menu).frame(minHeight: 44)
+    }
+
+    private func boundedReaderValue(_ value: Binding<Double>, range: ClosedRange<Double>, fallback: Double) -> Binding<Double> {
+        Binding(get: { value.wrappedValue.isFinite ? min(range.upperBound, max(range.lowerBound, value.wrappedValue)) : fallback },
+                set: { value.wrappedValue = min(range.upperBound, max(range.lowerBound, $0)) })
+    }
+
+    private var novelFontControl: some View {
+        let size = boundedReaderValue($novelFontSize, range: 12...34, fallback: 18)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Размер шрифта")
+                Spacer()
+                Text("\(Int(size.wrappedValue)) пт").monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: size, in: 12...34, step: 1) { editing in if !editing { Haptics.select() } }
+                .accessibilityLabel("Размер шрифта")
+                .accessibilityValue("\(Int(size.wrappedValue)) пунктов")
+        }.padding(.vertical, 10)
+    }
+
+    private var novelSpacingControl: some View {
+        let gap = boundedReaderValue($novelLineGap, range: 0.15...0.9, fallback: 0.4)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Межстрочный интервал").fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Text("\(Int((gap.wrappedValue * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: gap, in: 0.15...0.9, step: 0.05) { editing in if !editing { Haptics.select() } }
+                .accessibilityLabel("Межстрочный интервал")
+                .accessibilityValue("\(Int((gap.wrappedValue * 100).rounded())) процентов")
+        }.padding(.vertical, 10)
+    }
+
+    private var novelThemeControl: some View {
+        Picker("Тема чтения", selection: $novelTheme) {
+            ForEach([("auto", "Как на устройстве"), ("ambient", "Как вокруг"), ("light", "Светлая"),
+                     ("dark", "Тёмная"), ("black", "AMOLED"), ("sepia", "Покой"), ("quiet", "Тишина"),
+                     ("paper", "Бумага"), ("accent", "Акцент"), ("focus", "Фокус")], id: \.0) { item in
+                Text(item.1).tag(item.0)
+            }
+        }.pickerStyle(.menu).frame(minHeight: 44)
+            .onChange(of: novelTheme) { _ in Haptics.select() }
+    }
+
     private var ranobeBlock: some View {
-        section("Чтение ранобэ",
-                footer: "В режиме «Страницы» глава режется на страницы по размеру экрана. Шрифт и тему можно менять в самой читалке.") {
-            segRow("Режим", $novelMode, [("pages", "Страницы"), ("scroll", "Прокрутка")])
-            rowDivider
-            segRow("Листание", $novelAnim, [("slide", "Сдвиг"), ("fade", "Плавно"), ("book", "Как в книге")])
+        VStack(alignment: .leading, spacing: 16) {
+            section("Чтение ранобэ", footer: "Эти параметры используются и в читалке.") {
+                readerModeControl
+                rowDivider
+                readerAnimationControl
+            }
+            section("Текст и оформление") {
+                novelFamilyControl
+                rowDivider
+                novelFontControl
+                rowDivider
+                novelSpacingControl
+                rowDivider
+                novelThemeControl
+                rowDivider
+                toggleRow("bold", "Жирный шрифт", nil, $novelBold)
+            }
         }
     }
 
     private var mangaBlock: some View {
         section("Чтение манги",
                 footer: "Режим можно поменять для каждого тайтла прямо в читалке, он запомнится.") {
-            segRow("Режим по умолчанию", $mangaMode, [("auto", "Авто"), ("pages", "Страницы"), ("scroll", "Лента")])
+            readerModeControl
             rowDivider
-            segRow("Листание", $mangaAnim, [("slide", "Сдвиг"), ("fade", "Плавно"), ("book", "Как в книге")])
+            readerAnimationControl
             rowDivider
             toggleRow("hand.point.up.left.fill", "Тап по краям", "листает страницы", $tapZones)
             rowDivider
@@ -2275,7 +2409,7 @@ struct SettingsView: View {
 
     private var playbackBlock: some View {
         section("Воспроизведение",
-                footer: "Kodik открывается в веб-плеере: выбери качество и нажми «на весь экран» — включится родной плеер iOS.") {
+                footer: "Качество и дорожки выбираются в самом плеере, если источник их предоставляет. В веб-плеере Kodik можно включить полноэкранный режим для перехода в родной плеер iOS.") {
             toggleRow("play.rectangle.fill", "Родной плеер iOS", "на весь экран", $autoNative)
             rowDivider
             toggleRow("bolt.fill", "Kodik без веб-плеера", "сразу родной плеер", $kodikDirect)
@@ -2556,7 +2690,7 @@ struct SettingsView: View {
                 .padding(16)
             }
             .background(SettingsBackdrop())
-            .navigationTitle(category.rawValue)
+            .navigationTitle(category.title(platform: platform))
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Выйти", role: .destructive) { auth.signOut() }
@@ -2598,6 +2732,7 @@ struct SettingsView: View {
             .background(SettingsBackdrop())
             .navigationTitle("Настройки")
             .settingsTitleStyle()
+            .environment(\.settingsPreviewAccent, settingsAccent)
             .toolbar(.visible, for: .navigationBar)
             .navigationDestination(for: SettingsCategory.self) { category in destination(category) }
             .task {

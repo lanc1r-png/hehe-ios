@@ -66,7 +66,18 @@ struct EcosystemHubView: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Состояние экосистемы").font(.headline).accessibilityAddTraits(.isHeader)
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.triangle.2.circlepath").font(.title2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 44, height: 44)
+                    .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Экосистема Yume").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    Text("Синхронизация и интеграции").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
             channel("Yume Sync", symbol: "arrow.triangle.2.circlepath", status: syncStatus,
                     detail: sync.enabled ? (sync.libraryEnabled ? "Прогресс и библиотека" : "Только прогресс") : "Общая личная папка",
                     last: sync.readableScope ? sync.lastSuccess : nil)
@@ -98,8 +109,10 @@ struct EcosystemHubView: View {
 
     private func channel(_ title: String, symbol: String, status: HubChannelStatus, detail: String, last: Date?) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol).font(.title2).foregroundStyle(.secondary)
-                .frame(width: 32).accessibilityHidden(true)
+            Image(systemName: symbol).font(.title2).foregroundStyle(Color.accentColor)
+                .frame(width: 36, height: 36)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.subheadline.weight(.semibold))
                 SwiftUI.Label(status.title, systemImage: statusSymbol(status)).font(.subheadline.weight(.medium))
@@ -127,7 +140,8 @@ struct EcosystemHubView: View {
             Text("Устройства").font(.headline).accessibilityAddTraits(.isHeader)
             HStack(alignment: .top, spacing: 10) {
                 #if os(iOS)
-                Image(systemName: "iphone")
+                Image(systemName: "iphone").foregroundStyle(Color.accentColor).frame(width: 32, height: 32)
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
                 #else
                 Image(systemName: "laptopcomputer")
                 #endif
@@ -152,7 +166,10 @@ struct EcosystemHubView: View {
                 }
                 ForEach(sync.deviceFiles) { device in
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "doc.text").foregroundStyle(.secondary).accessibilityHidden(true)
+                        Image(systemName: "rectangle.on.rectangle").foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                            .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Устройство " + device.shortID).font(.subheadline.weight(.semibold))
                             Text("Записей прогресса: \(device.progressCount)" + (device.includesLibrary ? " · библиотека" : ""))
