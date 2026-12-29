@@ -5,7 +5,7 @@ struct SettingsSurface: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 21, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: YumeDesign.panelRadius, style: .continuous)
         content
             .background(scheme == .dark ? Color(hex: "1C1C22") : Color(uiColor: .secondarySystemGroupedBackground), in: shape)
             .overlay {
@@ -19,10 +19,11 @@ struct SettingsSurface: ViewModifier {
 struct SettingsBackdrop: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
         ZStack(alignment: .top) {
             (scheme == .dark ? Color(hex: "101014") : Color(uiColor: .systemGroupedBackground))
-            if !opaque {
+            if !opaque && contrast != .increased {
                 LinearGradient(colors: [Theme.accent.opacity(scheme == .dark ? 0.15 : 0.08), .clear],
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: 270)

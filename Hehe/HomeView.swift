@@ -149,6 +149,7 @@ final class FreshInfo {
 struct PosterCard: View {
     private static let inactive = CardValue<FreshInfo.Info>()
     let anime: Anime
+    @Environment(\.dynamicTypeSize) private var type
     var width: CGFloat = 124
     /// Необязательная пометка в правом верхнем углу («Новое» и т. п.)
     var mark: String? = nil
@@ -185,7 +186,7 @@ struct PosterCard: View {
         VStack(alignment: .leading, spacing: 6) {
             RemoteImage(url: width > 140 ? anime.posterURL : anime.imageURL, maxPixel: width > 140 ? 720 : 480)
                 .frame(width: width, height: width * 1.5)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .clipShape(RoundedRectangle(cornerRadius: YumeDesign.posterRadius))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.chip, lineWidth: 1))
                 .overlay(alignment: .topTrailing) {
                     if let mark { UpdateMark(text: mark) }
@@ -195,14 +196,14 @@ struct PosterCard: View {
                 }
             Text(anime.cardTitle)
                 .font(width > 140 ? .subheadline.weight(.medium) : .footnote.weight(.semibold))
-                .lineLimit(2)
+                .lineLimit(type.isAccessibilitySize ? nil : 2)
                 .multilineTextAlignment(.leading)
                 .frame(width: width, alignment: .leading)
             if !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(type.isAccessibilitySize ? nil : 1)
                     .frame(width: width, alignment: .leading)
             }
         }
@@ -422,116 +423,69 @@ struct BlurredCover: View {
 @MainActor
 struct TodayHero: View {
     let anime: Anime
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var type
     @ObservedObject private var fresh: CardValue<FreshInfo.Info>
 
     init(anime: Anime) {
         self.anime = anime
         self.fresh = FreshInfo.shared.slot(anime)
     }
-    /// Строка в пустом месте карточки: описание, а без него — тип, сколько глав и когда обновлялось
-    private var blurb: String {
-        if let s = anime.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
-        var parts: [String] = []
-        if let t = anime.type?.title, !t.isEmpty { parts.append(t) }
-        let book = LibSite.current.isBook
-        if let f = fresh.value {
-            if let n = f.count, n > 0 { parts.append(book ? "\(n) гл." : "\(n) эп.") }
-            if let d = f.date { parts.append("обновлено " + ChapterAge.ago(d)) }
-        } else if !book, let n = anime.episodesCount, n > 0 { parts.append("\(n) эп.") }
+
+    private var metadata: String {
+        let genres = (anime.genres ?? []).map(\.title).filter { !$0.isEmpty }.prefix(2)
+        var parts = Array(genres)
+        if let n = fresh.value?.count, n > 0 { parts.append(LibSite.current.isBook ? "\(n) гл." : "\(n) эп.") }
+        if parts.isEmpty { parts = [anime.type?.title, anime.status?.title].compactMap { $0 }.filter { !$0.isEmpty } }
         return parts.joined(separator: " · ")
     }
-    private var todayMeta: String {
-        let g = (anime.genres ?? []).map { $0.title }.filter { !$0.isEmpty }.prefix(2)
-        if !g.isEmpty { return g.joined(separator: " · ") }
-        return [anime.status?.title, LibSite.current.isBook ? nil : anime.episodesCount.map { "\($0) эп." }]
-            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+
+    private var poster: some View {
+        RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 600)
+            .frame(width: 104, height: 156)
+            .clipShape(RoundedRectangle(cornerRadius: YumeDesign.posterRadius, style: .continuous))
+            .accessibilityHidden(true)
     }
-    /// Доминантный цвет обложки — им окрашена карточка (как в Apple Music)
-    @State private var tint: Color?
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Выбор дня", systemImage: "sparkles")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(anime.cardTitle)
+                .font(.title3.bold())
+                .foregroundStyle(.primary)
+                .lineLimit(type.isAccessibilitySize ? nil : 3)
+                .fixedSize(horizontal: false, vertical: true)
+            if let rating = anime.rateAvg { RatingBadge(text: rating) }
+            if !metadata.isEmpty {
+                Text(metadata).font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let summary = anime.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                Text(summary.noHyphens).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(type.isAccessibilitySize ? 4 : 2)
+            }
+            Label("Подробнее", systemImage: "arrow.forward")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.onAccent)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Theme.accent, in: Capsule())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     var body: some View {
-        let dark = scheme == .dark
-        let c = tint ?? Theme.accent
-        // светлая тема: светлая пастельная карточка с тёмным текстом; тёмная — насыщенная с белым
-        let pastel = Color(uiColor: Theme.mix(UIColor(c), .white, 0.78))
-        let fg: Color = dark ? .white : .primary
-        ZStack {
-            BlurredCover(url: anime.posterURL ?? anime.imageURL, radius: 30, scale: 1.5)
-            if dark {
-                LinearGradient(colors: [c.opacity(0.55), c.opacity(0.8)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .allowsHitTesting(false)
-                LinearGradient(colors: [.black.opacity(0), .black.opacity(0.35)], startPoint: .top, endPoint: .bottom)
-                    .allowsHitTesting(false)
-            } else {
-                LinearGradient(colors: [pastel.opacity(0.86), pastel.opacity(0.94)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .allowsHitTesting(false)
-            }
-            HStack(spacing: 16) {
-                // обложка целиком, без обрезки
-                RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 600)
-                    .frame(width: 108, height: 162)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 0.6))
-                    .shadow(color: .black.opacity(0.5), radius: 12, y: 6)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "sparkles")
-                        Text("ВЫБОР ДНЯ").tracking(1.2)
-                    }
-                    .font(.caption2.weight(.heavy))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing),
-                                in: Capsule())
-                    Text(anime.cardTitle)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(fg)
-                        .lineLimit(4)
-                        .minimumScaleFactor(0.8)
-                        .multilineTextAlignment(.leading)
-                    HStack(spacing: 8) {
-                        if let r = anime.rateAvg { RatingBadge(text: r) }
-                        // вместо типа (он и так в заголовке экрана) — жанры, а если их нет — статус выпуска
-                        if !todayMeta.isEmpty { Text(todayMeta).foregroundStyle(fg.opacity(0.75)).lineLimit(1) }
-                    }
-                    .font(.footnote.weight(.semibold))
-                    if !blurb.isEmpty {
-                        Text(blurb.noHyphens)
-                            .font(.caption)
-                            .foregroundStyle(fg.opacity(0.7))
-                            .lineLimit(3)
-                            .multilineTextAlignment(.leading)
-                    }
-                    Spacer(minLength: 0)
-                    HStack(spacing: 8) {
-                        // ▶ и для чтения: книга — это значок статуса «Читаю»
-                        Image(systemName: LibSite.current.isBook ? "book.fill" : "play.fill")
-                        Text(LibSite.current.isBook ? "Читать" : "Смотреть")
-                    }
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18).padding(.vertical, 9)
-                    .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing), in: Capsule())
-
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 162)
-            }
+        let layout = type >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+        layout { poster; details }
             .padding(14)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 190)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.6))
-        .shadow(color: c.opacity(dark ? 0.15 : 0.08), radius: 8, y: 4)
-        .padding(.horizontal, 14)
-        .task(id: anime.id) {
-            async let t = CoverTint.color(anime.posterURL ?? anime.imageURL)
-            await FreshInfo.shared.load(anime)
-            tint = await t
-        }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .yumePanel()
+            .contentShape(RoundedRectangle(cornerRadius: YumeDesign.panelRadius))
+            .padding(.horizontal, YumeDesign.gutter)
+            .accessibilityElement(children: .combine)
+            .task(id: anime.id) { await FreshInfo.shared.load(anime) }
     }
 }
 
@@ -540,6 +494,7 @@ struct ContinueHero: View {
     let item: HistoryItem
     @ObservedObject private var progress = ProgressStore.shared
     let newCount: Int
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         let book = LibSite.current.isBook
@@ -547,14 +502,14 @@ struct ContinueHero: View {
         let rp = book ? ReadPosStore.shared.get(item.anime.readKey) : nil
         let here = rp.flatMap { $0.c == item.episodeID ? $0 : nil }
         let frac: Double? = {
-            if let p, p.duration > 0, p.position > 5 { return min(p.position / p.duration, 1) }
+            if let p, p.duration > 0, p.position > 5 { return YumeDesign.progress(p.position / p.duration) }
             // манга: известно число страниц — полоска сразу; ранобэ — только с 1%, чтобы не было «0%»
-            if let r = here, let total = r.n, total > 0 { return Double(min(r.p + 1, total)) / Double(total) }
-            if let r = here, r.pct > 0 { return Double(min(r.pct, 100)) / 100 }
+            if let r = here, let total = r.n, total > 0 { return Double(max(0, min(r.p, total - 1)) + 1) / Double(total) }
+            if let r = here, r.pct > 0 { return YumeDesign.progress(Double(r.pct) / 100) }
             return nil
         }()
         let progressText: String? = {
-            if let r = here, let total = r.n, total > 0 { return "стр. \(min(r.p + 1, total)) из \(total)" }
+            if let r = here, let total = r.n, total > 0 { return "стр. \(max(0, min(r.p, total - 1)) + 1) из \(total)" }
             return frac.map { "\(Int($0 * 100))%" }
         }()
         HStack(spacing: 10) {
@@ -565,29 +520,20 @@ struct ContinueHero: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.anime.displayTitle)
                     .font(.headline)
-                    .lineLimit(2)
+                    .lineLimit(type.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
                 Text(item.episodeTitle)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(Theme.accent)
-                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(type.isAccessibilitySize ? nil : 1)
                 if newCount > 0 {
                     Text("+\(newCount) " + (book ? "гл." : "сер.")).font(.caption.bold())
                 }
                 if let frac {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(progressText ?? "").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(Theme.accent)
+                        Text(progressText ?? "").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
                             .lineLimit(1)
-                        // тонкая полоска прогресса цветом акцента, во всю ширину текста
-                        GeometryReader { g in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.primary.opacity(0.12))
-                                Capsule()
-                                    .fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing))
-                                    .frame(width: max(4, g.size.width * frac))
-                            }
-                        }
-                        .frame(height: 4)
+                        ProgressView(value: frac).tint(Theme.accent).accessibilityLabel("Прогресс")
                     }
                 }
             }
@@ -609,6 +555,7 @@ struct ContinueHero: View {
 struct WideCard: View {
     let anime: Anime
     var mark: String? = nil
+    @Environment(\.dynamicTypeSize) private var type
     @ObservedObject private var fresh: CardValue<FreshInfo.Info>
 
     init(anime: Anime, mark: String? = nil) {
@@ -631,13 +578,13 @@ struct WideCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(anime.cardTitle)
                     .font(.subheadline.weight(.bold))
-                    .lineLimit(3)
+                    .lineLimit(type.isAccessibilitySize ? nil : 3)
                     .multilineTextAlignment(.leading)
                 if let t = anime.type?.title {
                     Text(t).font(.caption).foregroundStyle(.secondary)
                 }
                 if !meta.isEmpty {
-                    Text(meta).font(.caption).foregroundStyle(Theme.accent).lineLimit(2)
+                    Text(meta).font(.caption).foregroundStyle(.secondary).lineLimit(type.isAccessibilitySize ? nil : 2)
                 }
                 Spacer(minLength: 0)
                 HStack(spacing: 6) {
@@ -648,16 +595,17 @@ struct WideCard: View {
                             .lineLimit(1)
                             .fixedSize()
                             .padding(.horizontal, 8).padding(.vertical, 5)
-                            .foregroundStyle(.white)
-                            .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing), in: Capsule())
+                            .foregroundStyle(Theme.onAccent)
+                            .background(LinearGradient(colors: [Theme.accent, Theme.actionEnd], startPoint: .leading, endPoint: .trailing), in: Capsule())
                     }
                 }
             }
             Spacer(minLength: 0)
         }
         .padding(12)
-        .frame(width: 290, height: 162)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .frame(width: type.isAccessibilitySize ? 310 : 290)
+        .frame(minHeight: 162)
+        .yumePanel()
         .task(id: anime.id) { await FreshInfo.shared.load(anime) }
     }
 }
@@ -680,11 +628,11 @@ struct HomeView: View {
                             .overlay(alignment: .topLeading) {
                                 Text("\(i + 1)")
                                     .font(.system(size: 15, weight: .heavy, design: .rounded))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(i < 3 ? Theme.onAccent : Color.white)
                                     .frame(minWidth: 28, minHeight: 28)
                                     .background {
                                         if i < 3 {
-                                            Circle().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .top, endPoint: .bottom))
+                                            Circle().fill(LinearGradient(colors: [Theme.accent, Theme.actionEnd], startPoint: .top, endPoint: .bottom))
                                         } else {
                                             Circle().fill(Color.black.opacity(0.7))
                                         }
@@ -716,6 +664,8 @@ struct HomeView: View {
     @ObservedObject private var meta = FavMetaStore.shared
     @State private var showUpdates = false
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("discovery.mode.v3") private var discoveryMode: DiscoveryMode = .balanced
 
     private struct Shelves {
         let updates: [Anime]
@@ -744,14 +694,16 @@ struct HomeView: View {
         let updates = feed.take(changed, limit: 10, id: \.id)
         var seen = feed.used
         let solid = vm.top.filter { ($0.rateVotes ?? 0) >= 300 }.prefix(10)
-        let pool = (Array(vm.popular.prefix(15)) + solid).filter { seen.insert($0.id).inserted }
+        let pool = (Array(vm.popular.prefix(15)) + solid).filter {
+            !collections.personal($0.id, site: LibSite.current).hiddenFromRecommendations && seen.insert($0.id).inserted
+        }
         let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 1
         let pick: Anime? = pool.isEmpty ? nil : feed.take([pool[day % pool.count]], limit: 1, id: \.id).first
         let recommendations: [Int]
         if !LibSite.current.isHentai, privacy.rules.hiddenIDs(site: LibSite.current.key).isEmpty,
            !privacy.rules.hides("recommendations") {
             let matches = discovery.matches(vm.popular + vm.top + vm.fresh + vm.newest)
-            recommendations = DiscoveryPolicy.shelf(matches, reserved: feed.used, limit: 3).map(\.id)
+            recommendations = DiscoveryPolicy.arrange(matches, reserved: feed.used, mode: discoveryMode, limit: 3).map(\.id)
             _ = feed.take(recommendations, limit: 3, id: { $0 })
         } else { recommendations = [] }
         let popular = feed.take(vm.popular, limit: 5, id: \.id)
@@ -881,7 +833,7 @@ struct HomeView: View {
                                                     .buttonStyle(.pressable)
                                                 Button {
                                                     Haptics.tap()
-                                                    withAnimation(.easeInOut(duration: 0.25)) { history.remove(h.anime.id) }
+                                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { history.remove(h.anime.id) }
                                                 } label: {
                                                     Image(systemName: "xmark")
                                                         .font(.system(size: 11, weight: .bold))
@@ -896,7 +848,7 @@ struct HomeView: View {
                                                 .buttonStyle(.plain)
                                             }
                                             .frame(width: w)
-                                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                                            .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.9)))
                                             .contextMenu {
                                                 Button(role: .destructive) { history.remove(h.anime.id) } label: {
                                                     Label("Убрать из списка", systemImage: "trash")
@@ -909,7 +861,7 @@ struct HomeView: View {
                             }
                             .confirmationDialog("Очистить список?", isPresented: $confirmClear, titleVisibility: .visible) {
                                 Button("Очистить всё", role: .destructive) {
-                                    withAnimation { history.clear() }
+                                    withAnimation(reduceMotion ? nil : .default) { history.clear() }
                                 }
                                 Button("Отмена", role: .cancel) {}
                             }
@@ -964,16 +916,7 @@ struct HomeView: View {
                 .yumeTabEdges()
 
             }
-            .background {
-                ZStack(alignment: .top) {
-                    AppBackground()
-                    if let pick = feed.pick {
-                        CoverTintLayer(url: pick.posterURL ?? pick.imageURL, strength: 0.3)
-                            .frame(height: 560)
-                            .ignoresSafeArea()
-                    }
-                }
-            }
+            .background(AppBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0) }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0) }

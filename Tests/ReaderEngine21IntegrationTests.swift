@@ -96,7 +96,7 @@ struct ReaderEngine21IntegrationTests {
                                                 precondition(!generation.matches(fresh))
 
                                                 let chrome = ReaderChromePolicy(nativeGlass: true, reduceTransparency: reduceTransparency, increasedContrast: true)
-                                                precondition(chrome.surface == (reduceTransparency ? .opaque : .liquidGlass))
+                                                precondition(chrome.surface == .opaque)
                                                 for resource in [ReaderResourcePolicy.normal,
                                                     ReaderResourcePolicy(lowPower: true, thermal: .nominal, memoryWarning: false),
                                                     ReaderResourcePolicy(lowPower: false, thermal: .serious, memoryWarning: false),

@@ -1,14 +1,17 @@
 import Foundation
+#if canImport(YumeCore)
+import YumeCore
+#endif
 
 /// Pure policy, independent of SwiftUI/UIKit. Glass rendering remains system-owned.
 struct ReaderChromePolicy {
-    enum Surface: Equatable { case liquidGlass, material, opaque }
+    typealias Surface = YumeDesignTokens.Surface
 
     let surface: Surface
     let increasedContrast: Bool
 
     init(nativeGlass: Bool, reduceTransparency: Bool, increasedContrast: Bool) {
-        surface = reduceTransparency ? .opaque : (nativeGlass ? .liquidGlass : .material)
+        surface = YumeDesignTokens.surface(nativeGlass: nativeGlass, reduceTransparency: reduceTransparency, increasedContrast: increasedContrast)
         self.increasedContrast = increasedContrast
     }
 

@@ -1027,7 +1027,7 @@ struct PlayerScreen: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
-        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .yumePanel()
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -1038,7 +1038,7 @@ struct PlayerScreen: View {
                 .font(.body.weight(.semibold))
                 .frame(width: 44, height: 44)
                 .foregroundStyle(.primary)
-                .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                .glassShape(RoundedRectangle(cornerRadius: YumeDesign.posterRadius, style: .continuous))
         }
         .buttonStyle(.pressable)
         .disabled(ep == nil)

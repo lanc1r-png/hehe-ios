@@ -441,7 +441,7 @@ struct CatalogView: View {
     @State private var rolling = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 160 : 110), spacing: 14, alignment: .top)]
+        [GridItem(.adaptive(minimum: YumeDesign.catalogMinimum(accessibility: dynamicTypeSize.isAccessibilitySize)), spacing: YumeDesign.gridGap, alignment: .top)]
     }
 
     private func roll() {
@@ -710,6 +710,7 @@ struct CatalogView: View {
 
 struct AnimeCard: View {
     let anime: Anime
+    @Environment(\.dynamicTypeSize) private var type
     /// Статус, если тайтл есть в твоих списках (значок слева сверху)
     var status: ListStatus? = nil
     /// Пометка в правом верхнем углу («НОВОЕ» / «НОВАЯ ГЛАВА») — только в списке по последним обновлениям
@@ -723,7 +724,7 @@ struct AnimeCard: View {
         VStack(alignment: .leading, spacing: 8) {
             RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 520)
                 .aspectRatio(2/3, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: YumeDesign.posterRadius, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
                 .overlay(alignment: .topTrailing) {
                     if let mark { UpdateMark(text: mark) }
@@ -734,7 +735,7 @@ struct AnimeCard: View {
                 .overlay(alignment: .bottomLeading) {
                     if showRating, let r = anime.rateAvg { RatingBadge(text: r, compact: true).padding(7) }
                 }
-            if let progress {
+            if let progress = YumeDesign.progress(progress) {
                 // тонкая полоска прогресса под обложкой
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
@@ -753,7 +754,7 @@ struct AnimeCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(anime.cardTitle)
                     .font(.footnote.weight(.semibold))
-                    .lineLimit(2, reservesSpace: true)
+                    .yumeCardTitleLimit()
                     .multilineTextAlignment(.leading)
                 if let libraryStatus {
                     Text(libraryStatus).font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -762,7 +763,7 @@ struct AnimeCard: View {
                     Text(subtitle)
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(type.isAccessibilitySize ? nil : 2)
                 }
             }
         }
