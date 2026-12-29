@@ -471,3 +471,8 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-28 · Library & Discovery 2.0 · 07
 - library2/07-smart-downloads on library2/06-offline-reliability (#106, e750eccd; job 161437303442 cancelled before compilation). DownloadManager/QueuePolicy, FavUpdater, App, DownloadCenterView, OfflineTitleView, tests and LIBRARY_DISCOVERY_2.md. Trip reserve, real size preview, explicit title keep, safe completed cleanup, active-source opt-in subscriptions in existing scanner, cache separation. Local Python/runner static checks passed; Swift and release build pending. No merge or final IPA; 08 only on authorization.
+
+## 2026-12-29 · Yume 3.0 · 00–02
+- Branch ecosystem3/00-02-foundation based on library2/08-backup-final (d4a1344a, verified CI 52263187920). Draft PR intended; no merge. YUME_3_FOUNDATION.md records baseline and QA, App.swift retries chapter-wide comments, WatchProgressStore uses common Swift package and guards persistence, project.yml and tests/runner updated. Existing library2 fixes retained. Swift/Xcode unavailable locally; new CI and devices pending. Next stage 03 after acceptance.
+
+- 00–02 follow-up: extract shared SmartNetworkPolicy unchanged (including iOS-only background slot helper) with direct-source regression runner. Scheduler and transport remain platform-specific; no change to rate limits or cache behavior. CI pending.

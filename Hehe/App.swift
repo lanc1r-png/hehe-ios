@@ -3502,7 +3502,7 @@ final class CommentsViewModel: ObservableObject {
         sort = s
         if s == .popular {
             var n = 0
-            while !finished && n < 4 { await loadMore(); n += 1 }
+            while !finished && n < 4 { await loadMore(); n += 1; if error != nil || Task.isCancelled { break } }
         }
     }
 
@@ -3615,11 +3615,9 @@ final class CommentsViewModel: ObservableObject {
             if items.isEmpty { debug = "Сервер вернул пустой список комментариев." }
         } catch {
             guard generation.matches(ticket), !Task.isCancelled else { return }
-            finished = true
-            if items.isEmpty {
-                self.error = error.localizedDescription
-                debug = APIError.diagnostic(error)
-            }
+            // A temporary connection failure must never mark the list exhausted.
+            self.error = error.localizedDescription
+            if items.isEmpty { debug = APIError.diagnostic(error) }
         }
     }
 
@@ -3633,6 +3631,7 @@ final class CommentsViewModel: ObservableObject {
                 continue
             }
             await loadMore(); n += 1
+            if error != nil || Task.isCancelled { return }
         }
     }
 
@@ -3918,12 +3917,14 @@ struct CommentsList: View {
             ForEach(filter.map { vm.sorted.filter($0) } ?? vm.sorted) { c in
                 CommentRow(c: c, vm: vm, episodeStyle: episodeStyle)
                     .onAppear {
-                        if showsChapterStatus && c.id == vm.items.last?.id { Task { await vm.loadMore() } }
+                        if showsChapterStatus && vm.error == nil && c.id == vm.items.last?.id { Task { await vm.loadMore() } }
                     }
             }
             if showsChapterStatus && vm.isLoading { ProgressView().padding() }
             if showsChapterStatus, let e = vm.error {
                 Text(e).font(.footnote).foregroundStyle(.red).padding(.top, 30)
+                Button("Повторить") { Task { await vm.loadMore() } }
+                    .frame(minHeight: 44).disabled(vm.isLoading)
             }
             if showsChapterStatus && vm.items.isEmpty && !vm.isLoading {
                 if vm.error == nil {
