@@ -35,6 +35,7 @@ final class IntelligenceOfflineMediaTests: XCTestCase {
         XCTAssertEqual(MediaContinuityPolicy.page(index: 99, count: 3), 2)
         XCTAssertEqual(MediaContinuityPolicy.fraction(.nan), 0)
         XCTAssertEqual(MediaContinuityPolicy.resume(95, duration: 100), 0)
+        XCTAssertEqual(MediaContinuityPolicy.resume(92, duration: 100), 92)
         XCTAssertEqual(MediaContinuityPolicy.resume(35, duration: 100), 35)
         XCTAssertFalse(MediaContinuityPolicy.validProgress(position: 0, duration: 120))
     }

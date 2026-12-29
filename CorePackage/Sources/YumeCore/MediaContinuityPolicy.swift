@@ -17,7 +17,7 @@ public enum MediaContinuityPolicy {
     }
     public static func resume(_ saved: Double, duration: Double) -> Double {
         guard let value = position(saved, duration: duration), value > 1 else { return 0 }
-        if duration.isFinite && duration > 0 && value / duration >= 0.92 { return 0 }
+        if duration.isFinite && duration > 0 && value / duration > 0.92 { return 0 }
         return value
     }
     public static func validProgress(position: Double, duration: Double) -> Bool {
