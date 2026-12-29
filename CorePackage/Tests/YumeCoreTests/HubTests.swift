@@ -15,7 +15,7 @@ final class HubTests: XCTestCase {
         XCTAssertEqual(status(enabled: false, busy: true), .working)
         XCTAssertEqual(status(enabled: false, failed: true), .cleanupRequired)
         XCTAssertEqual(status(permitted: false, failed: true, last: now), .paused)
-        XCTAssertEqual(status(failed: true, media: true, last: now), .failed)
+        XCTAssertEqual(status(media: true, failed: true, last: now), .failed)
         XCTAssertEqual(status(media: true), .mediaDeferred)
         XCTAssertEqual(status(), .awaitingCheck)
         XCTAssertEqual(status(last: now), .ready)
