@@ -1,0 +1,32 @@
+"""Integration contracts between the local store, UI, app routes and XcodeGen."""
+from pathlib import Path
+import re
+root = Path(__file__).resolve().parents[1]
+def read(file):
+    return (root / file).read_text(encoding="utf-8")
+
+project = read("project.yml")
+app, ext = project.split("\n  DownloadActivityExtension:\n")
+assert app.count("CFBundleDocumentTypes:") == 1
+assert app.index("yume-widget") < app.index("yume-connect")
+for package in ["SwiftSoup", "libmobi-swift", "libarchive-for-swift", "djvu-swift"]:
+    assert "- package: " + package in app and package not in ext
+    assert re.search(r"\n  " + re.escape(package) + r":\n    url: https://github.com/\S+\n    revision: [a-f0-9]{40}\n", app)
+model = read("Hehe/LocalVolume.swift")
+decoder = read("Hehe/LocalDecoder.swift")
+for suffix in re.findall(r'"([a-z0-9]+)"', model.split("static let formats =")[1].splitlines()[0]):
+    assert '"' + suffix + '"' in decoder, suffix
+shelf = read("Hehe/LocalShelf.swift")
+assert '.contextMenu { actions(book) }' in shelf and 'Menu { actions(book) }' in shelf
+assert ".photosPicker(" in shelf and "replaceCover(nil" in shelf
+assert "LocalShelf()" in read("Hehe/SavedDownloadsView.swift")
+assert "LocalBooks.shared.add([url])" in read("Hehe/App.swift")
+assert "LocalBooks.shared.load()" in read("Hehe/OfflineLibraryShortcut.swift")
+assert "LocalBooks" not in read("Hehe/EcosystemSync.swift")
+archive = read("Hehe/LocalArchive.swift")
+assert "LocalFiles.safePath" in archive and "archive_read_extract(" not in archive
+assert "appendingPathComponent(key)" not in archive
+for path in (root / "Hehe").glob("Local*.swift"):
+    for api in ("URLSession.", "WKWebView(", "EcosystemSync.shared", "ConnectPublisher.shared"):
+        assert api not in path.read_text(), (path,api)
+print("Local Library integration checks passed")

@@ -20,6 +20,7 @@ struct OfflineLibraryShortcut: View {
         }
         .padding(.horizontal, YumeDesign.gutter)
         .task {
+            await LocalBooks.shared.load()
             await OfflineStore.prepare(manga: true)
             await OfflineStore.prepare(manga: false)
             guard !Task.isCancelled else { return }
@@ -29,6 +30,7 @@ struct OfflineLibraryShortcut: View {
 }
 
 private struct OfflineShortcutContent: View {
+    @ObservedObject private var library = LocalBooks.shared
     @ObservedObject var manga: OfflineStore
     @ObservedObject var ranobe: OfflineStore
     @ObservedObject private var privacy = PrivacyStore.shared
@@ -40,16 +42,19 @@ private struct OfflineShortcutContent: View {
             return !keys.contains { privacy.rules.hidden(entry.novel.id, site: $0) }
         } + ranobe.entries.values.filter { !privacy.rules.hidden($0.novel.id, site: "ranobe") }
         let chapters = local.reduce(0) { $0 + $1.files.count }
-        if showWhenEmpty || !local.isEmpty || manga.writeBlocked || ranobe.writeBlocked {
+        let imports = privacy.rules.enabled ? 0 : library.volumes.count
+        let chapterInfo = local.isEmpty ? "Скачанные" : "\(local.count) тайтлов · \(chapters) глав"
+        let fileInfo = imports == 0 ? "Мои файлы" : "Мои файлы (\(imports))"
+        if showWhenEmpty || imports > 0 || !local.isEmpty || manga.writeBlocked || ranobe.writeBlocked {
             NavigationLink {
                 SavedDownloadsView(scope: .all)
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "arrow.down.circle.fill")
+                    Image(systemName: "books.vertical.fill")
                         .font(.title2).foregroundStyle(Theme.accent)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Офлайн-библиотека").font(.headline).foregroundStyle(.primary)
-                        Text(local.isEmpty ? "Скачанные главы" : "\(local.count) тайтлов · \(chapters) глав")
+                        Text(chapterInfo + " · " + fileInfo)
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()

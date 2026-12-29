@@ -77,7 +77,30 @@ struct SavedDownloadsView: View {
         confirm = !pending.isEmpty
     }
 
+    @State private var mine = false
+
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("Библиотека", selection: $mine) {
+                Text("Скачанные").tag(false)
+                Text("Мои файлы").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, YumeDesign.gutter).padding(.vertical, 8)
+            .onChange(of: mine) { _ in
+                Haptics.select()
+                editing = false
+                selection = []
+            }
+            if mine { LocalShelf() }
+            else { downloads }
+        }
+        .background(AppBackground())
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+    }
+
+    private var downloads: some View {
         List {
             Section {
                 if scope == .all {
@@ -108,7 +131,7 @@ struct SavedDownloadsView: View {
                 Text((scope != .ranobe && manga.writeBlocked) || (scope != .manga && ranobe.writeBlocked)
                      ? "Часть индекса недоступна. Не удаляйте приложение или файлы для исправления."
                      : !query.isEmpty ? "Ничего не найдено."
-                     : "Здесь появятся скачанные главы. Их можно открыть без интернета.")
+                     : "Здесь появятся главы, скачанные в Yume. Чтобы добавить свою книгу или архив, открой «Мои файлы».")
                     .foregroundStyle(.secondary)
             } else {
                 if activeScope != .ranobe { titleSection("Манга", storage: .manga) }
