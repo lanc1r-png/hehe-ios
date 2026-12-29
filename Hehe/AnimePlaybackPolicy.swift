@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(YumeCore)
+import YumeCore
+#endif
 
 /// Public media URLs first: AirPlay receivers do not necessarily receive
 /// application-supplied request headers. Legacy header options remain a local
@@ -17,9 +20,7 @@ enum AnimePlaybackPolicy {
 
     /// Unready items report zero or invalid time; do not overwrite a saved resume point.
     static func validProgress(position: Double, duration: Double) -> Bool {
-        guard position.isFinite, position > 1 else { return false }
-        // Streams may not advertise duration until they are playing.
-        return !duration.isFinite || duration >= 0
+        MediaContinuityPolicy.validProgress(position: position, duration: duration)
     }
 
     static func normalizedDuration(_ duration: Double, previous: Double?) -> Double {

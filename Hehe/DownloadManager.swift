@@ -1,6 +1,7 @@
 import SwiftUI
 import Network
 import ImageIO
+import YumeCore
 
 // MARK: - Ранобэ: очередь загрузок
 final class BackgroundBox {
@@ -549,14 +550,17 @@ final class DownloadManager: ObservableObject {
         while !Task.isCancelled, !paused, canDownload,
               let job = jobs.first(where: { $0.state == .queued }) {
             let limit = OfflineStore.limitBytes
-            var hasRoom = limit <= 0 || OfflineStore.usedBytes < limit
-            if !hasRoom && OfflineStore.purgeMode && !job.repair {
-                hasRoom = await purgeRead(target: Int(Double(limit) * 0.9))
+            let available = OfflineWorkPolicy.availableBytes(at: job.store.root)
+            var hasRoom = OfflineWorkPolicy.hasRoom(used: OfflineStore.usedBytes, limit: limit, available: available)
+            if limit > 0 && OfflineStore.usedBytes >= limit && OfflineStore.purgeMode && !job.repair {
+                _ = await purgeRead(target: Int(Double(limit) * 0.9))
+                hasRoom = OfflineWorkPolicy.hasRoom(used: OfflineStore.usedBytes, limit: limit,
+                                                     available: OfflineWorkPolicy.availableBytes(at: job.store.root))
                 guard !Task.isCancelled, !paused, canDownload else { break }
                 guard jobs.first(where: { $0.state == .queued })?.id == job.id else { continue }
             }
             if !hasRoom {
-                notice = "Достигнут лимит места (\(fmtBytes(limit))). Очередь сохранена."
+                notice = "Недостаточно места или достигнут лимит. Очередь сохранена."
                 paused = true
                 defaults.set(true, forKey: "off.queuePaused")
                 break
@@ -631,9 +635,12 @@ final class DownloadManager: ObservableObject {
                 raw = try await AnimelibAPI.shared.rawData(NovelService.chapterPath(slug: slug),
                                                            query: NovelService.chapterQuery(c), site: job.site, wifiOnly: Settings.bool("off.wifi", false))
                 break
-            } catch APIError.http(let code, let body) where code >= 500 {
+            } catch APIError.http(let code, let body) where OfflineWorkPolicy.retryHTTP(code) {
                 lastError = APIError.http(code, body)
-                if attempt < 2 { try await Task.sleep(nanoseconds: UInt64(3_000_000_000 * (attempt + 1))) }
+                if attempt < 2 { try await Task.sleep(nanoseconds: OfflineWorkPolicy.delay(attempt: attempt)) }
+            } catch let error as URLError where OfflineWorkPolicy.retryNetwork(error) {
+                lastError = error
+                if attempt < 2 { try await Task.sleep(nanoseconds: OfflineWorkPolicy.delay(attempt: attempt)) }
             }
         }
         guard let raw, let root = J.obj(raw) as? [String: Any],
