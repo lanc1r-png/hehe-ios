@@ -21,6 +21,8 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.example.hehe.widgets
             CFBundleURLSchemes: [yume-widget]
+          - CFBundleURLName: com.example.hehe.connect
+            CFBundleURLSchemes: [yume-connect]
     dependencies:
       - package: YumeCore
       - target: DownloadActivityExtension

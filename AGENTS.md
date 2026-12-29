@@ -488,3 +488,6 @@ Yume (lanc1r-png/hehe-ios) — нативный клиент iPhone для ан�
 
 ## 2026-12-29 · Yume 3.0 · 12 Design
 - ecosystem3/12-design on 09–11. Shared semantic design tokens, accent contrast, accessibility surface policy and adaptive sizing. Native iOS tabs and Mac split navigation retained; no data/schema or reader image layout changes. Prior Mac CI 52488130852 passed, iOS 52487339220 job cancelled (not diagnosed compile error). See YUME_3_DESIGN.md. New CI and visual acceptance pending; no merge or release.
+
+## 2026-12-29 · Yume 3.0 · 13 Connect
+- ecosystem3/13-connect on Stage 12. Separate opt-in bounded read-only Connect scope with atomic file publication/revoke, validated confirmed native resume routes, Nino Desktop consumer and read-only Telegram command adapter. SwiftPM tests and Python command tests. No cloud bridge deployment, provider mutations, push or final release. See YUME_3_CONNECT.md; only device/CI verification remains for local integration.

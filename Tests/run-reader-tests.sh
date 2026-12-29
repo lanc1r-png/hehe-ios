@@ -127,3 +127,6 @@ swiftc Hehe/LibraryUpdatePolicy.swift Tests/LibraryUpdatePolicyTests.swift -o "$
 
 # Shared Foundation-only package
 swift test --package-path .
+
+# Read-only Nino Telegram Connect adapter contract
+(cd Tools/YumeConnect && python3 -m unittest -v)

@@ -1876,6 +1876,7 @@ struct SettingsView: View {
             backupWarning.disabled(preparingBackup)
             backupBlock
             EcosystemSettingsPanel()
+            ConnectSettingsPanel()
             ContinuitySettingsView()
         case .widgets: WidgetSettingsPanel()
         case .privacy: PrivacyPanel()
@@ -2801,6 +2802,8 @@ struct RootView: View {
     @ObservedObject private var auth = AuthStore.shared
     @State private var newBadge = 0
     @State private var widgetDestination: WidgetDestination?
+    @State private var connectRequest: ContinuityRecord?
+    @State private var showConnectResume = false
     @State private var showUniversalSearch = false
     @State private var pendingUniversalTitle: UniversalTitle?
 
@@ -2926,7 +2929,25 @@ struct RootView: View {
             widgetDestination = WidgetDestination(target: .title(item.anime, resume: true))
             EcosystemSync.shared.acknowledgeResume(record)
         }
-        .onOpenURL { openWidget($0) }
+        .onOpenURL { url in
+            if url.scheme == "yume-connect" {
+                guard EcosystemSync.shared.canPublishConnect, let route = ConnectResumeRoute(url),
+                      let record = ConnectPublisher.shared.resolve(route) else {
+                    router.toast = "Позиция Connect недоступна на этом устройстве."
+                    return
+                }
+                connectRequest = record
+                showConnectResume = true
+                return
+            }
+            openWidget(url)
+        }
+        .confirmationDialog("Продолжить в Yume?", isPresented: $showConnectResume, titleVisibility: .visible, presenting: connectRequest) { record in
+            Button("Продолжить") { EcosystemSync.shared.openConnect(record); connectRequest = nil }
+            Button("Отмена", role: .cancel) { connectRequest = nil }
+        } message: { record in
+            Text(record.title + " · " + record.partLabel)
+        }
         .onChange(of: router.universalSearchRequest) { _ in showUniversalSearch = true }
         .sheet(isPresented: $showUniversalSearch, onDismiss: finishUniversalSearch) {
             UniversalSearchView { hit in
