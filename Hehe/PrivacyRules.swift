@@ -30,11 +30,15 @@ enum SettingsCategory: String, CaseIterable {
     case profile = "Оформление профиля", activity = "Моя активность", about = "О приложении", privacy = "Приватность"
     case developer = "Для разработчика", account = "Аккаунт и сброс"
 
-    private var keywords: String {
+    private func keywords(platform: String) -> String {
         switch self {
         case .platform: return "оформление тема светлая тёмная системная акцент цвет платформа аниме манга ранобэ"
         case .feel: return "вибрация не гасить экран"
-        case .reader: return "манги манга ранобэ ридер режим страницы лента прокрутка листание сдвиг плавно как в книге тап по краям фон под страницу"
+        case .reader:
+            let common = "ридер режим страницы лента прокрутка листание сдвиг плавно как в книге"
+            return platform == "ranobe"
+                ? common + " ранобэ размер шрифта шрифт гарнитура интервал между строками тема чтения сепия"
+                : common + " манги манга тап по краям фон под страницу"
         case .player: return "видео родной плеер iOS Kodik автопереход с места остановки серия"
         case .downloads: return "центр загрузок скачанное скачать удалить загрузки офлайн лимит места докачивать вперёд wifi wi-fi удалять прочитанное"
         case .data: return "кэш кеш картинок очистить обложки хранилище"
@@ -56,7 +60,7 @@ enum SettingsCategory: String, CaseIterable {
         return allCases.filter { category in
             if category == .player && platform != "anime" { return false }
             if [.reader, .downloads].contains(category) && platform == "anime" { return false }
-            let index = category.rawValue + " " + category.keywords
+            let index = category.rawValue + " " + category.keywords(platform: platform)
             return terms.allSatisfy { index.localizedStandardContains(String($0)) }
         }
     }

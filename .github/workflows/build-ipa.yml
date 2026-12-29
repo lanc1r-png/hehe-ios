@@ -16,6 +16,7 @@ jobs:
         run: |
           python3 Tests/test-verify-ipa.py
           python3 Tests/test-release-size.py
+          python3 Tests/test-quiet-updates.py
       - name: Reader regression tests
         run: bash Tests/run-reader-tests.sh
       - name: Generate Xcode project

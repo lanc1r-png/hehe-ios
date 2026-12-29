@@ -1,4 +1,5 @@
 import SwiftUI
+import YumeCore
 
 struct SettingsSurface: ViewModifier {
     @Environment(\.colorScheme) private var scheme
@@ -16,7 +17,19 @@ struct SettingsSurface: ViewModifier {
     }
 }
 
+private struct SettingsPreviewAccentKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
+extension EnvironmentValues {
+    var settingsPreviewAccent: Color? {
+        get { self[SettingsPreviewAccentKey.self] }
+        set { self[SettingsPreviewAccentKey.self] = newValue }
+    }
+}
+
 struct SettingsBackdrop: View {
+    @Environment(\.settingsPreviewAccent) private var previewAccent
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.colorSchemeContrast) private var contrast
@@ -24,7 +37,7 @@ struct SettingsBackdrop: View {
         ZStack(alignment: .top) {
             (scheme == .dark ? Color(hex: "101014") : Color(uiColor: .systemGroupedBackground))
             if !opaque && contrast != .increased {
-                LinearGradient(colors: [Theme.accent.opacity(scheme == .dark ? 0.15 : 0.08), .clear],
+                LinearGradient(colors: [(previewAccent ?? Theme.accent).opacity(scheme == .dark ? 0.15 : 0.08), .clear],
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: 270)
             }
@@ -35,11 +48,12 @@ struct SettingsBackdrop: View {
 struct SettingsCategoryRow: View {
     let category: SettingsCategory
     let value: String?
+    var displayTitle: String? = nil
     var valueColor: Color = .secondary
     @Environment(\.dynamicTypeSize) private var type
 
     private var title: some View {
-        Text(category.rawValue).font(.body).foregroundStyle(.primary)
+        Text(displayTitle ?? category.rawValue).font(.body).foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -75,7 +89,7 @@ struct SettingsCategoryRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(category.rawValue)
+        .accessibilityLabel(displayTitle ?? category.rawValue)
         .accessibilityValue(value ?? "")
     }
 }
@@ -128,11 +142,12 @@ extension Color {
 
 struct SettingsIcon: View {
     let name: String
+    @Environment(\.settingsPreviewAccent) private var previewAccent
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .body) private var glyph: CGFloat = 17
     var body: some View {
-        let accent = Theme.accent
+        let accent = previewAccent ?? Theme.accent
         Image(systemName: name)
             .font(.system(size: min(20, glyph), weight: .semibold))
             .foregroundStyle(accent.settingsInk(dark: scheme == .dark, increased: contrast == .increased))
@@ -143,11 +158,87 @@ struct SettingsIcon: View {
 }
 
 extension View {
-    @ViewBuilder func settingsTitleStyle() -> some View {
-        if #available(iOS 17.0, *) {
-            self.toolbarTitleDisplayMode(.inlineLarge)
-        } else {
-            self.navigationBarTitleDisplayMode(.large)
+    func settingsTitleStyle() -> some View {
+        // The native navigation bar collapses the large title during scrolling.
+        // On iOS 26 it uses its own Liquid Glass scroll-edge appearance.
+        navigationBarTitleDisplayMode(.large)
+            .toolbarBackground(.automatic, for: .navigationBar)
+    }
+}
+
+/// Read-only preview of the same sync state as the ecosystem hub. The transport
+/// knows remote file IDs, not device names, model, presence or connection status.
+@MainActor
+struct SettingsEcosystemOverview: View {
+    @ObservedObject private var sync = EcosystemSync.shared
+    @ObservedObject private var auth = AuthStore.shared
+    @Environment(\.settingsPreviewAccent) private var previewAccent
+    @Environment(\.dynamicTypeSize) private var type
+
+    private var accent: Color { previewAccent ?? Theme.accent }
+
+    private func device(_ title: String, detail: String, icon: String) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: icon).font(.title2.weight(.medium))
+                .foregroundStyle(accent)
+                .accessibilityHidden(true)
+            Text(title).font(.subheadline.weight(.semibold))
+            Text(detail).font(.caption).foregroundStyle(.secondary)
         }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity)
+    }
+
+    var body: some View {
+        NavigationLink(value: SettingsCategory.ecosystem) {
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                let permitted = sync.readableScope
+                let status = HubChannelStatus.resolve(configured: sync.enabled, enabled: sync.enabled,
+                    permitted: permitted, busy: sync.busy, mediaActive: sync.mediaActive,
+                    failed: sync.hubFailed, lastSuccess: sync.lastSuccess, now: context.date)
+                let scanned = permitted && sync.deviceScanAt != nil
+                let remoteCount = scanned ? sync.deviceFiles.count : 0
+                VStack(alignment: .leading, spacing: 13) {
+                    HStack(spacing: 12) {
+                        SettingsIcon(name: "arrow.triangle.2.circlepath")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Экосистема Yume").font(.headline)
+                            Text("Синхронизация и интеграции").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary).accessibilityHidden(true)
+                    }
+                    Divider()
+                    let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        device("Этот iPhone", detail: "Текущее устройство", icon: "iphone")
+                        Image(systemName: "arrow.left.arrow.right").foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        device("Другие устройства", detail: scanned ? "Найдено файлов: \(remoteCount)" : "Не проверены",
+                               icon: "rectangle.on.rectangle")
+                    }
+                    Divider()
+                    VStack(alignment: .leading, spacing: 4) {
+                        SwiftUI.Label(status.title, systemImage: status == .ready ? "checkmark.circle" :
+                              status == .failed ? "exclamationmark.triangle" : "clock")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(status == .failed ? Color.orange : Color.primary)
+                        if permitted, let last = sync.lastSuccess {
+                            Text("Последний обмен · " + last.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .foregroundStyle(.primary)
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(SettingsSurface())
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Открыть настройки синхронизации, подключения и диагностики")
     }
 }
