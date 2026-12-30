@@ -131,6 +131,6 @@ swift test --package-path .
 # Read-only Nino Telegram Connect adapter contract
 (cd Tools/YumeConnect && python3 -m unittest -v)
 
-swiftc Hehe/LocalVolume.swift Hehe/LocalBookText.swift Hehe/LocalTextLayout.swift Hehe/LocalPDFCropPolicy.swift Hehe/LocalPDFReflowPolicy.swift Tests/LocalVolumeTests.swift -o "$temp/local-volume"
+swiftc Hehe/LocalVolume.swift Hehe/LocalBookText.swift Hehe/LocalTextLayout.swift Hehe/LocalPDFCropPolicy.swift Hehe/LocalPDFReflowPolicy.swift Hehe/LocalSearchRanges.swift Tests/LocalVolumeTests.swift -o "$temp/local-volume"
 "$temp/local-volume"
 python3 Tests/test-local-library.py

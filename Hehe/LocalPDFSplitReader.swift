@@ -45,7 +45,7 @@ struct LocalPDFSplitReader: View {
                     Spacer()
                     Button { move(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                         .disabled(loading || (page == book.pages - 1 && shown >= pieces.count - 1)).accessibilityLabel("Следующий фрагмент")
-                }.padding(.horizontal, 12).background(.ultraThinMaterial)
+                }.padding(.horizontal, 12).liquidGlass(Capsule()).padding(.horizontal, 10).padding(.bottom, 4)
                 if book.pages > 1 {
                     Slider(value: Binding(get: { slider ?? Double(page) }, set: { slider = $0 }),
                            in: 0...Double(book.pages - 1), step: 1) { moving in

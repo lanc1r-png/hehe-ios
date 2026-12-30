@@ -51,7 +51,7 @@ struct LocalReader: View {
                     Text("\(Int(slider ?? Double(page)) + 1) / \(book.pages)").font(.caption.monospacedDigit())
                     Button { turn(1) } label: { Image(systemName: state.rtl ? "chevron.left" : "chevron.right").frame(width: 44, height: 44) }
                         .disabled((page / step + 1) * step >= book.pages).accessibilityLabel("Вперёд")
-                }.padding(.horizontal, 6).background(.ultraThinMaterial)
+                }.padding(.horizontal, 6).liquidGlass(Capsule()).padding(.horizontal, 12).padding(.bottom, 4)
             }
             .navigationTitle(state.title ?? book.title).navigationBarTitleDisplayMode(.inline)
             .toolbar {

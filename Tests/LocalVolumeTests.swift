@@ -78,5 +78,14 @@ import CoreGraphics
         }
         let fixed = LocalVolume(title: "PDF", format: "pdf", kind: .pdf, pages: 15)
         precondition(LocalNovelSection.sections(for: fixed).map(\.start) == [0,6,12])
+        let source = "А👩‍🔬Б. Тест; тест. Финал."
+        let matches = LocalSearchRanges.find(query: "ТЕСТ", in: source, limit: 10)
+        precondition(matches.count == 2)
+        precondition((source as NSString).substring(with: matches[0]) == "Тест")
+        precondition(LocalSearchRanges.context(matches[0], in: source).contains("👩‍🔬"))
+        precondition(LocalSearchRanges.find(query: "тест", in: source, limit: 1).count == 1)
+        state.migratedLegacyMarks = [1]
+        let migrated = try JSONDecoder().decode(LocalReading.self, from: JSONEncoder().encode(state))
+        precondition(migrated.migratedLegacyMarks == [1] && migrated.notes[1] == "Заметка")
     }
 }

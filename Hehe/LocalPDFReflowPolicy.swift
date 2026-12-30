@@ -89,16 +89,31 @@ enum LocalPDFReflowPolicy {
         var result = [ClosedRange<CGFloat>]()
         var start: CGFloat = 0
         while start < 0.999 && result.count < 16 {
-            if start + h >= 0.99 { result.append(start...1); break }
+            if 1 - start <= h * 1.12 { result.append(start...1); break }
             let ideal = start + h
             let low = max(Int((start + h * 0.72) * CGFloat(count)), 1)
             let high = min(count - 2, Int((start + h * 1.08) * CGFloat(count)))
             var cut = ideal
             var clean = false
             if low <= high {
-                let choices = (low...high).filter { rowInk[$0 - 1] + rowInk[$0] + rowInk[$0 + 1] == 0 }
-                if let best = choices.min(by: { abs(CGFloat($0) / CGFloat(count) - ideal) < abs(CGFloat($1) / CGFloat(count) - ideal) }) {
-                    cut = CGFloat(best) / CGFloat(count); clean = true
+                var best: Int? = nil
+                var distance: CGFloat = .greatestFiniteMagnitude
+                let rows = CGFloat(count)
+                let rowsToCheck: ClosedRange<Int> = low...high
+                for row in rowsToCheck {
+                    if rowInk[row - 1] != 0 { continue }
+                    if rowInk[row] != 0 { continue }
+                    if rowInk[row + 1] != 0 { continue }
+                    let fraction: CGFloat = CGFloat(row) / rows
+                    let difference: CGFloat = abs(fraction - ideal)
+                    if difference < distance {
+                        best = row
+                        distance = difference
+                    }
+                }
+                if let bestRow = best {
+                    cut = CGFloat(bestRow) / rows
+                    clean = true
                 }
             }
             let end = min(1, cut + (clean ? 0 : 0.035))

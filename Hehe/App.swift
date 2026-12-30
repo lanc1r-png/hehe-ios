@@ -11307,7 +11307,7 @@ struct NovelReaderSettings: View {
 
                     sectionTitle("Глава")
                     card {
-                        actionRow("Поиск по главе", "magnifyingglass", enabled: canSearch) {
+                        actionRow(allowsDownload ? "Поиск по главе" : "Поиск по книге", "magnifyingglass", enabled: canSearch) {
                             showCustom = false
                             onSearch()
                         }
@@ -11371,6 +11371,8 @@ struct NovelReaderView: View {
     let novel: Anime?
     private let localBook: LocalVolume?
     private let localSections: [LocalNovelSection]
+    private let localStart: LocalNovelStart?
+    @State private var readerSlider: Double?
     private var titleKey: Int { novel?.id ?? 0 }
     private var displayTitle: String {
         if let book = localBook { return LocalBooks.shared.state(book).title ?? book.title }
@@ -11433,6 +11435,7 @@ struct NovelReaderView: View {
         self.novel = novel
         self.localBook = nil
         self.localSections = []
+        self.localStart = nil
         _bms = StateObject(wrappedValue: BookmarkStore.shared)
         _hls = StateObject(wrappedValue: HighlightStore.shared)
         self.chapters = chapters
@@ -11441,9 +11444,10 @@ struct NovelReaderView: View {
         _index = State(initialValue: min(max(start, 0), max(chapters.count - 1, 0)))
     }
 
-    init(localBook book: LocalVolume) {
+    init(localBook book: LocalVolume, start: LocalNovelStart? = nil) {
         novel = nil
         localBook = book
+        localStart = start
         offlineOnly = true
         offlineOrder = []
         let sections = LocalNovelSection.sections(for: book)
@@ -11452,7 +11456,8 @@ struct NovelReaderView: View {
             NovelChapter(id: section.start, volume: "1", number: String(index + 1), name: section.label)
         }
         let saved = LocalBooks.shared.state(book)
-        _index = State(initialValue: LocalNovelSection.index(containing: saved.page, in: sections))
+        _index = State(initialValue: start.flatMap { value in sections.firstIndex { $0.start == value.section } } ?? LocalNovelSection.index(containing: saved.page, in: sections))
+        _requestedAnchor = State(initialValue: start?.anchor)
         _bms = StateObject(wrappedValue: BookmarkStore(localURL: book.folder.appendingPathComponent("text-bookmarks.json")))
         _hls = StateObject(wrappedValue: HighlightStore(localURL: book.folder.appendingPathComponent("text-highlights.json")))
     }
@@ -11515,7 +11520,7 @@ struct NovelReaderView: View {
     private func turn(_ delta: Int) {
         let n = pageIndex + delta
         guard n >= 0, n <= pages.count else { return }
-        withAnimation(.easeOut(duration: 0.2)) { pageIndex = n }
+        withAnimation(reduceReaderMotion ? nil : .easeOut(duration: 0.2)) { pageIndex = n }
     }
 
     private func handleTap(_ x: CGFloat) {
@@ -11535,25 +11540,7 @@ struct NovelReaderView: View {
     }
 
     private func sourceMap(_ list: [ReaderBlock], title: String) -> [NovelSourceSpan] {
-        // Keep UTF-16 offsets identical to NovelPaginator, including the title
-        // and inserted line breaks. Images have their own source block IDs.
-        var start = title.isEmpty ? 0 : (title + "\n").utf16.count
-        return list.map { block in
-            let length: Int
-            let illustration: Bool
-            switch block {
-            case .paragraph(_, let t), .heading(_, let t), .quote(_, let t):
-                length = (t + "\n").utf16.count; illustration = false
-            case .rich(_, let t):
-                length = (String(t.characters) + "\n").utf16.count; illustration = false
-            case .rule:
-                length = "* * *\n".utf16.count; illustration = false
-            case .image:
-                length = 0; illustration = true
-            }
-            defer { start += length }
-            return NovelSourceSpan(blockID: block.id, start: start, length: length, illustration: illustration)
-        }
+        LocalNovelIndex.spans(list, title: title)
     }
 
     private var pageSpans: [NovelPageSpan] {
@@ -11657,6 +11644,7 @@ struct NovelReaderView: View {
         pages = []
         sourceSpans = []
         pendingSel = nil
+        readerSlider = nil
         pageIndex = 0
         index = target
     }
@@ -11711,12 +11699,53 @@ struct NovelReaderView: View {
         return nil
     }
 
+    private var localMarkAnchor: NovelReadingAnchor {
+        let anchor = mode == "pages" ? NovelAnchorPolicy.anchor(at: pageIndex, pages: pageSpans) : readingAnchor
+        if anchor == .start, let first = sourceSpans.first {
+            return first.illustration ? .illustration(first.blockID) : .block(first.blockID)
+        }
+        return anchor
+    }
+
     private var currentBookmark: Bookmark? {
+        if isLocal && chapterReady {
+            let anchor = localMarkAnchor
+            if let exact = bms.forTitle(titleKey).first(where: { $0.chapterID == chapterID && $0.novelSourceAnchor == anchor }) { return exact }
+            if mode == "scroll" {
+                let fields = NovelAnchorPolicy.legacyFields(for: anchor, blocks: sourceSpans)
+                if let span = sourceSpans.first(where: { $0.blockID == fields.block }), !span.illustration {
+                    return bms.forTitle(titleKey).first { $0.isText && $0.chapterID == chapterID && $0.position >= span.start && $0.position < span.start + span.length }
+                }
+                return nil
+            }
+        }
         guard let r = pageRange(pageIndex) else { return nil }
+        if isLocal { return bms.forTitle(titleKey).first { $0.isText && $0.chapterID == chapterID && $0.position >= r.0 && $0.position < r.1 } }
         return bms.find(titleKey: titleKey, chapterID: chapterID, from: r.0, to: r.1)
     }
 
     private func toggleBookmark() {
+        if isLocal {
+            guard chapterReady, !paginating else { return }
+            if let existing = currentBookmark { bms.remove(existing.id); Haptics.tap(); return }
+            let anchor = localMarkAnchor
+            guard anchor != .end else { return }
+            let fields = NovelAnchorPolicy.legacyFields(for: anchor, blocks: sourceSpans)
+            let block = blocks.first { $0.id == fields.block }
+            let picture = sourceSpans.first { $0.blockID == fields.block }?.illustration == true
+            let snippet: String
+            if mode == "pages", pages.indices.contains(pageIndex), !pages[pageIndex].plainText.isEmpty {
+                snippet = String(pages[pageIndex].plainText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+            } else {
+                snippet = block.flatMap(LocalNovelIndex.text).map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120)) } ?? "Иллюстрация"
+            }
+            var mark = Bookmark(titleKey: titleKey, chapterID: chapterID, chapterLabel: chapterLabel,
+                                position: fields.offset, isText: !picture, snippet: snippet, note: "", created: Date())
+            mark.novelSourceAnchor = anchor
+            bms.add(mark)
+            Haptics.success()
+            return
+        }
         guard let r = pageRange(pageIndex), case .text(_, let t) = pages[pageIndex] else {
             Haptics.tap()
             return
@@ -11733,8 +11762,11 @@ struct NovelReaderView: View {
     }
 
     private func jumpTo(offset: Int, chapterID cid: Int) {
+        jumpTo(anchor: .textOffset(max(0, offset)), chapterID: cid)
+    }
+
+    private func jumpTo(anchor: NovelReadingAnchor, chapterID cid: Int) {
         guard let ci = chapters.firstIndex(where: { $0.id == cid }) else { return }
-        let anchor = NovelReadingAnchor.textOffset(max(0, offset))
         if ci == index {
             setMode("pages", anchor: anchor)
         } else {
@@ -11861,11 +11893,18 @@ struct NovelReaderView: View {
                     Text(e).font(.footnote).foregroundStyle(.orange).padding(24)
                 } else if !pages.isEmpty {
                     let count = pages.count + 1
-                    switch reduceReaderMotion ? "slide" : novelAnim {
+                    switch reduceReaderMotion ? "instant" : novelAnim {
+                    case "instant":
+                        pageContent(pageIndex, margins: m)
+                            .id(pageIndex)
+                            .gesture(DragGesture(minimumDistance: 30).onEnded { v in
+                                if abs(v.translation.width) > abs(v.translation.height) { turn(v.translation.width < 0 ? 1 : -1) }
+                            })
                     case "book":
                         BookPager(count: count, current: $pageIndex, backColor: UIColor(bg)) { i in
                             AnyView(pageContent(i, margins: m))
                         }
+                        .id(paginationRevision)
                     case "fade":
                         ZStack {
                             pageContent(pageIndex, margins: m)
@@ -12006,6 +12045,43 @@ struct NovelReaderView: View {
         }
     }
 
+    private var localProgressBar: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 5) {
+                Button {
+                    if mode == "pages" && pageIndex > 0 { turn(-1) }
+                    else { changeChapter(index - 1, explicitSelection: true) }
+                } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                    .disabled(index == 0 && (mode != "pages" || pageIndex == 0))
+                    .accessibilityLabel("Назад")
+                if mode == "pages" && pages.count > 1 {
+                    Slider(value: Binding(get: { min(Double(max(0, pages.count - 1)), max(0, readerSlider ?? Double(pageIndex))) }, set: { readerSlider = $0 }),
+                           in: 0...Double(pages.count - 1), step: 1) { moving in
+                        if !moving, let readerSlider {
+                            pageIndex = min(pages.count - 1, max(0, Int(readerSlider)))
+                            self.readerSlider = nil
+                        }
+                    }.accessibilityLabel("Страница раздела")
+                    Text("\(min(Int(readerSlider ?? Double(pageIndex)) + 1, pages.count)) / \(pages.count)")
+                        .font(.caption.monospacedDigit())
+                } else {
+                    Button { listPresented = true } label: {
+                        Text(chapters.indices.contains(index) ? localSections[index].label : "Содержание")
+                            .font(.caption.weight(.medium)).lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                }
+                Button {
+                    if mode == "pages" && pageIndex < pages.count - 1 { turn(1) }
+                    else if index < chapters.count - 1 { changeChapter(index + 1, explicitSelection: true) }
+                    else { turn(1) }
+                } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
+                    .disabled(index >= chapters.count - 1 && (mode != "pages" || pageIndex >= pages.count))
+                    .accessibilityLabel("Вперёд")
+            }.padding(.horizontal, 6).liquidGlass(Capsule())
+
+        }.foregroundStyle(fg).padding(.horizontal, 12).padding(.bottom, 4)
+    }
+
     var body: some View {
         NavigationStack {
             Group {
@@ -12027,6 +12103,7 @@ struct NovelReaderView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if !chromeHidden {
+                if isLocal { localProgressBar } else {
                 HStack {
                     Button { Haptics.tap(); changeChapter(index - 1) } label: {
                         Image(systemName: "chevron.left").frame(width: 44, height: 44)
@@ -12049,6 +12126,7 @@ struct NovelReaderView: View {
                 .padding(.horizontal, 24).padding(.bottom, 4)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+                }
             }
             .toolbar(chromeHidden ? .hidden : .visible, for: .navigationBar)
             .onChange(of: pageIndex) { _ in persistPos() }
@@ -12058,9 +12136,21 @@ struct NovelReaderView: View {
             .toolbarColorScheme(readerThemeIsDark(activeTheme) ? .dark : .light, for: .navigationBar)
             .modifier(ReaderBarBackground())
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { dismiss() } }
+                ToolbarItem(placement: .topBarLeading) {
+                    if isLocal { Button { dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel("Закрыть") }
+                    else { Button("Закрыть") { dismiss() } }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
-                    if mode == "pages" {
+                    if isLocal {
+                        Menu {
+                            Button { listPresented = true } label: { Label("Содержание", systemImage: "list.bullet") }
+                            Button { showSearch = true } label: { Label("Поиск по книге", systemImage: "magnifyingglass") }
+                            Button { showBookmarks = true } label: { Label("Закладки и заметки", systemImage: "bookmark.circle") }
+                        } label: { Image(systemName: "list.bullet") }.accessibilityLabel("Навигация по книге")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if mode == "pages" || isLocal {
                         Button { toggleBookmark() } label: {
                             Image(systemName: currentBookmark == nil ? "bookmark" : "bookmark.fill")
                         }.accessibilityLabel(currentBookmark == nil ? "Добавить закладку" : "Удалить закладку")
@@ -12099,7 +12189,8 @@ struct NovelReaderView: View {
                         }
                         Section("Ранее сохранённые закладки и заметки") {
                             let saved = LocalBooks.shared.state(book)
-                            ForEach(saved.bookmarks.union(saved.notes.keys).sorted(), id: \.self) { p in
+                            let marks = saved.bookmarks.union(saved.notes.keys)
+                            ForEach((isAdaptivePDF ? marks : marks.subtracting(saved.migratedLegacyMarks ?? [])).sorted(), id: \.self) { p in
                                 Button {
                                     listPresented = false
                                     let target = LocalNovelSection.index(containing: p, in: localSections)
@@ -12131,7 +12222,7 @@ struct NovelReaderView: View {
                                 bold: $bold, theme: $theme, margin: $margin, justify: $justify,
                                 indent: $indentOn, dim: $dimV, warm: $warmV, mode: modeBinding, anim: $novelAnim,
                                 activeTheme: activeTheme,
-                                canSearch: mode == "pages",
+                                canSearch: isLocal || mode == "pages",
                                 downloaded: !isLocal && chapters.indices.contains(index) && store.isDownloaded(titleKey, chapters[index].id),
                                 allowsDownload: !isLocal,
                                 onSearch: {
@@ -12153,13 +12244,30 @@ struct NovelReaderView: View {
                                 })
         }
         .sheet(isPresented: $showBookmarks) {
-            BookmarksSheet(titleKey: titleKey, titleName: displayTitle, showHighlights: true,
-                           onBookmark: { jumpTo(offset: $0.position, chapterID: $0.chapterID) },
-                           onHighlight: { jumpTo(offset: $0.start, chapterID: $0.chapterID) },
-                           bms: bms, hls: hls)
+            if let book = localBook {
+                LocalMarksSheet(book: book, bms: bms, hls: hls,
+                                onBookmark: { jumpTo(anchor: $0.novelSourceAnchor ?? .textOffset($0.position), chapterID: $0.chapterID) },
+                                onHighlight: { jumpTo(offset: $0.start, chapterID: $0.chapterID) },
+                                onSourcePage: { p in
+                    let target = LocalNovelSection.index(containing: p, in: localSections)
+                    guard localSections.indices.contains(target) else { return }
+                    let anchor: NovelReadingAnchor = isAdaptivePDF ? .block(LocalPDFBlockID.make(page: p, ordinal: 0))
+                        : (book.illustrations?.contains(p) == true ? .illustration(p) : .block(p))
+                    jumpTo(anchor: anchor, chapterID: localSections[target].start)
+                })
+            } else {
+                BookmarksSheet(titleKey: titleKey, titleName: displayTitle, showHighlights: true,
+                               onBookmark: { jumpTo(offset: $0.position, chapterID: $0.chapterID) },
+                               onHighlight: { jumpTo(offset: $0.start, chapterID: $0.chapterID) },
+                               bms: bms, hls: hls)
+            }
         }
         .sheet(isPresented: $showSearch) {
-            ChapterSearchSheet(pages: pages) { p in withAnimation { pageIndex = p } }
+            if let book = localBook {
+                LocalBookSearchSheet(book: book) { hit in jumpTo(offset: hit.offset, chapterID: hit.section) }
+            } else {
+                ChapterSearchSheet(pages: pages) { p in withAnimation { pageIndex = p } }
+            }
         }
         .sheet(item: $noteFor) { r in
             NoteSheet(title: r.title, initial: r.initial, onSave: r.save)
@@ -12182,7 +12290,10 @@ struct NovelReaderView: View {
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true)
-            if let book = localBook { LocalBooks.shared.edit(book) { $0.opened = Date() } }
+            if let book = localBook {
+                LocalBooks.shared.edit(book) { $0.opened = Date() }
+                if localStart != nil { mode = "pages" }
+            }
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active { persistPos(); ReadPosStore.shared.flush() }
@@ -12320,19 +12431,54 @@ final class BookmarkStore: ObservableObject {
     }
 
     func add(_ b: Bookmark) {
-        items.append(b)
-        save()
+        var next = items
+        next.append(b)
+        replace(next)
     }
 
     func remove(_ id: UUID) {
-        items.removeAll { $0.id == id }
-        save()
+        replace(items.filter { $0.id != id })
     }
 
     func setNote(_ id: UUID, _ note: String) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
-        items[i].note = note
+        var next = items
+        next[i].note = note
+        replace(next)
+    }
+
+    @discardableResult
+    private func replace(_ next: [Bookmark]) -> Bool {
+        if let localURL {
+            do {
+                try LocalFiles.save(next, at: localURL)
+                items = next
+                return true
+            } catch {
+                LocalBooks.shared.issue = "Не удалось сохранить закладки: " + error.localizedDescription
+                return false
+            }
+        }
+        items = next
         save()
+        return true
+    }
+
+    /// The caller records migrated indices only after the new file is committed.
+    func importLegacy(_ marks: [Bookmark]) -> Bool {
+        guard localURL != nil else { return false }
+        var next = items
+        for mark in marks {
+            if let source = mark.legacySourcePage, next.contains(where: { $0.legacySourcePage == source }) { continue }
+            next.append(mark)
+        }
+        return replace(next)
+    }
+
+    func reloadLocal() {
+        guard let localURL else { return }
+        if let data = try? Data(contentsOf: localURL),
+           let values = try? JSONDecoder().decode([Bookmark].self, from: data) { items = values }
     }
 
     private func save() {
@@ -12417,28 +12563,53 @@ final class HighlightStore: ObservableObject {
         if let i = items.firstIndex(where: {
             $0.titleKey == titleKey && $0.chapterID == chapterID && $0.start == range.location && $0.length == range.length
         }) {
-            if let c = color { items[i].color = c }
-            if let n = note { items[i].note = n }
-            save()
+            var next = items
+            if let c = color { next[i].color = c }
+            if let n = note { next[i].note = n }
+            if replace(next) { return next[i] }
             return items[i]
         }
         let h = Highlight(titleKey: titleKey, chapterID: chapterID, chapterLabel: label,
                           start: range.location, length: range.length, color: color ?? 0,
                           note: note ?? "", snippet: String(snippet.prefix(160)), created: Date())
-        items.append(h)
-        save()
+        var next = items
+        next.append(h)
+        _ = replace(next)
         return h
     }
 
     func remove(_ id: UUID) {
-        items.removeAll { $0.id == id }
-        save()
+        _ = replace(items.filter { $0.id != id })
     }
 
     func setNote(_ id: UUID, _ note: String) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
-        items[i].note = note
+        var next = items
+        next[i].note = note
+        _ = replace(next)
+    }
+
+    @discardableResult
+    private func replace(_ next: [Highlight]) -> Bool {
+        if let localURL {
+            do {
+                try LocalFiles.save(next, at: localURL)
+                items = next
+                return true
+            } catch {
+                LocalBooks.shared.issue = "Не удалось сохранить выделения: " + error.localizedDescription
+                return false
+            }
+        }
+        items = next
         save()
+        return true
+    }
+
+    func reloadLocal() {
+        guard let localURL else { return }
+        if let data = try? Data(contentsOf: localURL),
+           let values = try? JSONDecoder().decode([Highlight].self, from: data) { items = values }
     }
 
     private func save() {

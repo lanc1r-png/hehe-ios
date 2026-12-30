@@ -63,5 +63,7 @@ struct Bookmark: Codable, Identifiable {
     let created: Date
     var mangaFraction: Double? = nil
     var mangaSourcePage: Int? = nil
+    var novelSourceAnchor: NovelReadingAnchor? = nil
+    var legacySourcePage: Int? = nil
 }
 

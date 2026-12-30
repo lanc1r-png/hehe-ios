@@ -41,6 +41,7 @@ struct LocalReading: Codable, Equatable, Sendable {
     var pdfMargin: Double?
     var pdfReadMode: String?
     var pdfSlice: Int?
+    var migratedLegacyMarks: Set<Int>?
 }
 
 struct LocalNovelSection: Equatable {

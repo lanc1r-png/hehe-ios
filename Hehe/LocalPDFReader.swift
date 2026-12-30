@@ -12,6 +12,12 @@ struct LocalPDFReader: View {
     @State private var curl = false
     @State private var adaptive = false
     @State private var split = false
+    @State private var marks = false
+    @State private var fullSearch = false
+    @State private var adaptiveStart: LocalNovelStart?
+    @State private var didRestoreMode = false
+    @StateObject private var textBookmarks: BookmarkStore
+    @StateObject private var textHighlights: HighlightStore
     @State private var notePage = 0
     @State private var note = ""
     @State private var slider: Double?
@@ -19,6 +25,11 @@ struct LocalPDFReader: View {
     @State private var jumpID = UUID()
     @State private var crops = [Int: CGRect]()
     @State private var scanning = false
+    init(book: LocalVolume) {
+        self.book = book
+        _textBookmarks = StateObject(wrappedValue: BookmarkStore(localURL: book.folder.appendingPathComponent("text-bookmarks.json")))
+        _textHighlights = StateObject(wrappedValue: HighlightStore(localURL: book.folder.appendingPathComponent("text-highlights.json")))
+    }
     private var state: LocalReading { library.state(book) }
     private var page: Int { state.page }
     private var source: URL { book.folder.appendingPathComponent("source.pdf") }
@@ -27,7 +38,7 @@ struct LocalPDFReader: View {
     private var margin: Double { min(15, max(0, state.pdfMargin ?? 5)) }
     private var binding: Binding<Int> {
         Binding(get: { page }, set: { value in
-            if (0..<book.pages).contains(value), value != page {
+            if !adaptive && !split && !curl, (0..<book.pages).contains(value), value != page {
                 library.edit(book) {
                     $0.page = value
                     $0.novelSection = nil
@@ -48,16 +59,16 @@ struct LocalPDFReader: View {
                 HStack(spacing: 8) {
                     Label("Оригинал", systemImage: "doc").font(.caption.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .liquidGlass(Capsule())
                     Button { split = true } label: {
                         Label("Фрагменты", systemImage: "rectangle.split.1x2").font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    Button { adaptive = true } label: {
+                    Button { adaptiveStart = nil; adaptive = true } label: {
                         Label("Текст", systemImage: "textformat").font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                }.buttonStyle(.plain).padding(.horizontal, 8)
+                }.buttonStyle(.plain).padding(.horizontal, 8).padding(.vertical, 3)
                 LocalNativePDF(url: source, page: binding, scrolling: state.mode == "scroll",
                                spread: state.spread && state.mode != "scroll", rtl: state.rtl,
                                fit: fit, crop: crop, margin: margin, crops: crops,
@@ -81,7 +92,7 @@ struct LocalPDFReader: View {
                     Text("\(Int(slider ?? Double(page)) + 1) / \(book.pages)").font(.caption.monospacedDigit())
                     Button { go(page + (state.spread && state.mode != "scroll" ? 2 : 1)) } label: { Image(systemName: state.rtl ? "chevron.left" : "chevron.right").frame(width: 44, height: 44) }
                         .disabled(page >= book.pages - 1).accessibilityLabel("Следующая страница")
-                }.padding(.horizontal, 8).background(.ultraThinMaterial)
+                }.padding(.horizontal, 8).liquidGlass(Capsule()).padding(.horizontal, 10).padding(.bottom, 4)
             }
             .navigationTitle(state.title ?? book.title).navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -100,6 +111,17 @@ struct LocalPDFReader: View {
                 }
             }
             .sheet(isPresented: $outline) { contents }
+            .sheet(isPresented: $marks, onDismiss: openPendingText) {
+                LocalMarksSheet(book: book, bms: textBookmarks, hls: textHighlights,
+                                onBookmark: { mark in adaptiveStart = LocalNovelStart(section: mark.chapterID, anchor: mark.novelSourceAnchor ?? .textOffset(mark.position)); marks = false },
+                                onHighlight: { mark in adaptiveStart = LocalNovelStart(section: mark.chapterID, anchor: .textOffset(mark.start)); marks = false },
+                                onSourcePage: { go($0); marks = false })
+            }
+            .sheet(isPresented: $fullSearch, onDismiss: openPendingText) {
+                LocalBookSearchSheet(book: book) { hit in
+                    adaptiveStart = LocalNovelStart(section: hit.section, anchor: .textOffset(hit.offset)); fullSearch = false
+                }
+            }
             .sheet(isPresented: $search) {
                 LocalPDFSearch(url: source) { hit in
                     search = false
@@ -124,19 +146,37 @@ struct LocalPDFReader: View {
                 }
             }
             .fullScreenCover(isPresented: $curl) { LocalReader(book: book, forceFixedLayout: true) }
-            .fullScreenCover(isPresented: $adaptive) {
-                NovelReaderView(localBook: book)
+            .fullScreenCover(isPresented: $adaptive, onDismiss: {
+                textBookmarks.reloadLocal(); textHighlights.reloadLocal()
+                adaptiveStart = nil
+                library.edit(book) { $0.pdfReadMode = "native" }
+            }) {
+                NovelReaderView(localBook: book, start: adaptiveStart)
             }
-            .fullScreenCover(isPresented: $split) {
+            .fullScreenCover(isPresented: $split, onDismiss: {
+                library.edit(book) { $0.pdfReadMode = "native" }
+            }) {
                 LocalPDFSplitReader(book: book)
             }
             .task(id: "\(crop)-\(page)") { await analyze() }
-            .onAppear { library.edit(book) { $0.opened = Date() } }
+            .onAppear {
+                library.edit(book) { $0.opened = Date() }
+                if !didRestoreMode {
+                    didRestoreMode = true
+                    if state.pdfReadMode == "adaptive" { adaptive = true }
+                    else if state.pdfReadMode == "split" { split = true }
+                }
+            }
         }.tint(Theme.accent)
+    }
+    private func openPendingText() {
+        if adaptiveStart != nil { adaptive = true }
     }
     private var options: some View {
         Menu {
-            Button { adaptive = true } label: { Label("Адаптивное чтение · OCR", systemImage: "textformat.size") }
+            Button { adaptiveStart = nil; adaptive = true } label: { Label("Адаптивное чтение · OCR", systemImage: "textformat.size") }
+            Button { adaptiveStart = nil; fullSearch = true } label: { Label("Поиск по тексту и OCR", systemImage: "magnifyingglass") }
+            Button { adaptiveStart = nil; textBookmarks.reloadLocal(); textHighlights.reloadLocal(); marks = true } label: { Label("Все закладки и заметки", systemImage: "bookmark.circle") }
             Button { split = true } label: { Label("Разделение страниц", systemImage: "rectangle.split.1x2") }
             Divider()
             Picker("Масштаб", selection: Binding(get: { fit }, set: { value in library.edit(book) { $0.pdfFit = value } })) {
