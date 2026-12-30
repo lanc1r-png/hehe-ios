@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 @main struct LocalVolumeTests {
     static func main() throws {
@@ -62,5 +63,20 @@ import Foundation
         let edge = LocalPDFCropPolicy.fractions(width: 400, height: 600, left: 0, right: 350, top: 0, bottom: 540)
         precondition(edge.width == 0 && edge.height == 0)
         precondition(LocalPDFCropPolicy.fractions(width: 0, height: 0, left: 0, right: 0, top: 0, bottom: 0) == .zero)
+        let lines = [
+            LocalPDFLine(text: "Первый текст", rect: CGRect(x: 0.1, y: 0.8, width: 0.7, height: 0.03)),
+            LocalPDFLine(text: "продолжается.", rect: CGRect(x: 0.1, y: 0.76, width: 0.7, height: 0.03)),
+            LocalPDFLine(text: "Новый абзац.", rect: CGRect(x: 0.1, y: 0.65, width: 0.7, height: 0.03))
+        ]
+        let paragraphs = LocalPDFReflowPolicy.paragraphs(lines.reversed().map { $0 })
+        precondition(paragraphs.map(\.text) == ["Первый текст продолжается.", "Новый абзац."])
+        precondition(LocalPDFBlockID.page(LocalPDFBlockID.make(page: 109, ordinal: 24)) == 109)
+        for ink in [[Int](repeating: 0, count: 100), [Int](repeating: 5, count: 100)] {
+            let slices = LocalPDFReflowPolicy.slices(rowInk: ink, preferredHeight: 0.38)
+            precondition(slices.count > 1 && slices.first?.lowerBound == 0 && slices.last?.upperBound == 1)
+            precondition(zip(slices, slices.dropFirst()).allSatisfy { $0.0.upperBound >= $0.1.lowerBound })
+        }
+        let fixed = LocalVolume(title: "PDF", format: "pdf", kind: .pdf, pages: 15)
+        precondition(LocalNovelSection.sections(for: fixed).map(\.start) == [0,6,12])
     }
 }

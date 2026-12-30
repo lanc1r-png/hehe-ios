@@ -10,6 +10,8 @@ struct LocalPDFReader: View {
     @State private var search = false
     @State private var writing = false
     @State private var curl = false
+    @State private var adaptive = false
+    @State private var split = false
     @State private var notePage = 0
     @State private var note = ""
     @State private var slider: Double?
@@ -25,7 +27,14 @@ struct LocalPDFReader: View {
     private var margin: Double { min(15, max(0, state.pdfMargin ?? 5)) }
     private var binding: Binding<Int> {
         Binding(get: { page }, set: { value in
-            if (0..<book.pages).contains(value), value != page { library.edit(book) { $0.page = value } }
+            if (0..<book.pages).contains(value), value != page {
+                library.edit(book) {
+                    $0.page = value
+                    $0.novelSection = nil
+                    $0.novelAnchorData = nil
+                    $0.pdfSlice = nil
+                }
+            }
         })
     }
     private func go(_ value: Int) {
@@ -36,6 +45,19 @@ struct LocalPDFReader: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Label("Оригинал", systemImage: "doc").font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    Button { split = true } label: {
+                        Label("Фрагменты", systemImage: "rectangle.split.1x2").font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    Button { adaptive = true } label: {
+                        Label("Текст", systemImage: "textformat").font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                }.buttonStyle(.plain).padding(.horizontal, 8)
                 LocalNativePDF(url: source, page: binding, scrolling: state.mode == "scroll",
                                spread: state.spread && state.mode != "scroll", rtl: state.rtl,
                                fit: fit, crop: crop, margin: margin, crops: crops,
@@ -102,12 +124,21 @@ struct LocalPDFReader: View {
                 }
             }
             .fullScreenCover(isPresented: $curl) { LocalReader(book: book, forceFixedLayout: true) }
+            .fullScreenCover(isPresented: $adaptive) {
+                NovelReaderView(localBook: book)
+            }
+            .fullScreenCover(isPresented: $split) {
+                LocalPDFSplitReader(book: book)
+            }
             .task(id: "\(crop)-\(page)") { await analyze() }
             .onAppear { library.edit(book) { $0.opened = Date() } }
         }.tint(Theme.accent)
     }
     private var options: some View {
         Menu {
+            Button { adaptive = true } label: { Label("Адаптивное чтение · OCR", systemImage: "textformat.size") }
+            Button { split = true } label: { Label("Разделение страниц", systemImage: "rectangle.split.1x2") }
+            Divider()
             Picker("Масштаб", selection: Binding(get: { fit }, set: { value in library.edit(book) { $0.pdfFit = value } })) {
                 Text("По ширине").tag("width")
                 Text("Вся страница").tag("page")

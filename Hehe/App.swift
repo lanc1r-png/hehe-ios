@@ -11377,6 +11377,7 @@ struct NovelReaderView: View {
         return novel?.displayTitle ?? ""
     }
     private var isLocal: Bool { localBook != nil }
+    private var isAdaptivePDF: Bool { localBook?.kind == .pdf }
     let chapters: [NovelChapter]
     private let offlineOnly: Bool
     private let offlineOrder: [Int]
@@ -11605,12 +11606,19 @@ struct NovelReaderView: View {
         if let book = localBook {
             guard localSections.indices.contains(index) else { return }
             let section = localSections[index]
-            let source = readingAnchor == .end ? section.end - 1 : max(section.start, fields.block)
+            let source: Int
+            if readingAnchor == .end { source = section.end - 1 }
+            else if readingAnchor == .start { source = section.start }
+            else {
+                let blockPage = isAdaptivePDF ? LocalPDFBlockID.page(fields.block) : fields.block
+                source = max(section.start, blockPage)
+            }
             let data = try? JSONEncoder().encode(readingAnchor)
             LocalBooks.shared.edit(book) { state in
                 state.page = min(section.end - 1, source)
                 state.novelSection = section.start
                 state.novelAnchorData = data
+                if isAdaptivePDF { state.pdfReadMode = "adaptive" }
             }
         } else {
             ReadPosStore.shared.set(titleKey, ReadPos(c: chapterID, p: fields.offset, b: fields.block,
@@ -11841,7 +11849,14 @@ struct NovelReaderView: View {
             ZStack {
                 bg
                 if loading || paginating {
-                    ProgressView()
+                    if isAdaptivePDF && loading {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text("Подготовка страниц PDF…").font(.subheadline)
+                            Text("Извлечение текста и локальное OCR").font(.caption).foregroundStyle(.secondary)
+                            Button("Закрыть") { dismiss() }.padding(8)
+                        }.foregroundStyle(fg)
+                    } else { ProgressView() }
                 } else if let e = error {
                     Text(e).font(.footnote).foregroundStyle(.orange).padding(24)
                 } else if !pages.isEmpty {
@@ -11923,7 +11938,12 @@ struct NovelReaderView: View {
                                 .font(.caption)
                                 .opacity(0.55)
                         }
-                        if loading { ProgressView().frame(maxWidth: .infinity).padding(.top, 40) }
+                        if loading {
+                            VStack(spacing: 8) {
+                                ProgressView()
+                                if isAdaptivePDF { Text("Подготовка PDF и OCR…").font(.caption) }
+                            }.frame(maxWidth: .infinity).padding(.top, 40)
+                        }
                         ForEach(blocks) { b in blockView(b).novelScrollFrame(.block(b.id)) }
                         if let e = error {
                             Text(e).font(.footnote).foregroundStyle(.orange)
@@ -12083,7 +12103,9 @@ struct NovelReaderView: View {
                                 Button {
                                     listPresented = false
                                     let target = LocalNovelSection.index(containing: p, in: localSections)
-                                    let anchor: NovelReadingAnchor = book.illustrations?.contains(p) == true ? .illustration(p) : .block(p)
+                                    let anchor: NovelReadingAnchor
+                                    if isAdaptivePDF { anchor = .block(LocalPDFBlockID.make(page: p, ordinal: 0)) }
+                                    else { anchor = book.illustrations?.contains(p) == true ? .illustration(p) : .block(p) }
                                     if target == index { setMode("pages", anchor: anchor) }
                                     else { changeChapter(target, anchor: anchor, explicitSelection: true); mode = "pages" }
                                 } label: {
@@ -12191,7 +12213,8 @@ struct NovelReaderView: View {
                let anchor = try? JSONDecoder().decode(NovelReadingAnchor.self, from: data) {
                 storedAnchor = anchor
             } else if localSections.indices.contains(index), (localSections[index].start..<localSections[index].end).contains(saved.page) {
-                storedAnchor = book.illustrations?.contains(saved.page) == true ? .illustration(saved.page) : .block(saved.page)
+                if isAdaptivePDF { storedAnchor = .block(LocalPDFBlockID.make(page: saved.page, ordinal: 0)) }
+                else { storedAnchor = book.illustrations?.contains(saved.page) == true ? .illustration(saved.page) : .block(saved.page) }
             } else { storedAnchor = nil }
         } else {
             storedAnchor = ReadPosStore.shared.get(titleKey).flatMap { $0.c == ch.id ? NovelAnchorPolicy.legacy($0) : nil }
@@ -12215,8 +12238,12 @@ struct NovelReaderView: View {
             if let book = localBook {
                 guard localSections.indices.contains(index) else { throw LocalIssue.missing }
                 let section = localSections[index]
-                result = try await StorageIO.perform(on: LocalDecoder.renderQueue) {
-                    try LocalNovelContent.blocks(book: book, section: section)
+                if isAdaptivePDF {
+                    result = try await LocalPDFReflow.blocks(book: book, section: section)
+                } else {
+                    result = try await StorageIO.perform(on: LocalDecoder.renderQueue) {
+                        try LocalNovelContent.blocks(book: book, section: section)
+                    }
                 }
             } else if let local = await store.blocks(novel: titleKey, chapter: ch.id, localOnly: offlineOnly) {
                 result = local

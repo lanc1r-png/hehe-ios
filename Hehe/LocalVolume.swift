@@ -39,6 +39,8 @@ struct LocalReading: Codable, Equatable, Sendable {
     var pdfFit: String?
     var pdfCrop: String?
     var pdfMargin: Double?
+    var pdfReadMode: String?
+    var pdfSlice: Int?
 }
 
 struct LocalNovelSection: Equatable {
@@ -56,7 +58,7 @@ struct LocalNovelSection: Equatable {
         for (start, end) in zip(boundaries, boundaries.dropFirst()) {
             var p = start
             while p < end {
-                let cap = min(end, p + max(1, limit ?? (book.textLayoutVersion == 2 ? 160 : 48)))
+                let cap = min(end, p + max(1, limit ?? (book.kind == .pdf ? 6 : (book.textLayoutVersion == 2 ? 160 : 48))))
                 var next = p
                 var characters = 0
                 while next < cap {

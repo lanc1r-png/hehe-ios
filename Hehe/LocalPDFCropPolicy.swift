@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 enum LocalPDFCropPolicy {
     /// Symmetric crop, with a protective padding and a maximum 18% per edge.
