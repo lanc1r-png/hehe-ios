@@ -10675,7 +10675,7 @@ enum NovelPaginator {
         }
 
         let body = font(fontSize, serif: serif)
-        add(title + "\n", font(fontSize + 6, serif: serif, bold: true), style(spacing: fontSize))
+        if !title.isEmpty { add(title + "\n", font(fontSize + 6, serif: serif, bold: true), style(spacing: fontSize)) }
         for b in blocks {
             if Task.isCancelled { return [] }
             switch b {
@@ -10864,6 +10864,20 @@ func readerPalette(_ id: String) -> (bg: UIColor, fg: UIColor) {
     }
 }
 
+func readerTextColor(_ value: String, fallback: UIColor) -> UIColor {
+    guard value.count == 6, let rgb = UInt32(value, radix: 16) else { return fallback }
+    return UIColor(red: CGFloat((rgb >> 16) & 255) / 255,
+                   green: CGFloat((rgb >> 8) & 255) / 255,
+                   blue: CGFloat(rgb & 255) / 255, alpha: 1)
+}
+
+func readerColorHex(_ color: UIColor) -> String {
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return "" }
+    func byte(_ c: CGFloat) -> Int { Int((min(1, max(0, c)) * 255).rounded()) }
+    return String(format: "%02X%02X%02X", byte(r), byte(g), byte(b))
+}
+
 func readerThemeIsDark(_ id: String) -> Bool { id == "dark" || id == "black" || id == "quiet" }
 
 /// Панель «Темы и настройки» в стиле Apple Books.
@@ -10884,6 +10898,7 @@ struct NovelReaderSettings: View {
     let activeTheme: String
     let canSearch: Bool
     let downloaded: Bool
+    var allowsDownload = true
     let onSearch: () -> Void
     let onBookmarks: () -> Void
     let onDownload: () -> Void
@@ -10894,6 +10909,8 @@ struct NovelReaderSettings: View {
         var dim = 0.0, warm = 0.0
     }
 
+    @AppStorage("reader.textColor") private var textColor = ""
+    @State private var savedTextColor = ""
     @State private var lg = 0.4
     @State private var mg = 24.0
     @State private var brightness = Double(UIScreen.main.brightness)
@@ -10964,6 +10981,7 @@ struct NovelReaderSettings: View {
                 snap = Snap(fs: fontSize, lg: lineGap, serif: serif, family: family, bold: bold, margin: margin,
                             justify: justify, indent: indent, theme: theme, mode: mode, anim: anim,
                             dim: dim, warm: warm)
+                savedTextColor = textColor
                 showCustom = true
             } label: {
                 Label("Настроить", systemImage: "gearshape")
@@ -11004,6 +11022,7 @@ struct NovelReaderSettings: View {
         return Button {
             Haptics.select()
             theme = t.id
+            textColor = ""
         } label: {
             VStack(spacing: 4) {
                 Text("Aa").font(.system(size: 40, weight: t.bold ? .bold : .regular, design: t.serif ? .serif : .default))
@@ -11164,13 +11183,13 @@ struct NovelReaderSettings: View {
         fontSize = snap.fs; lineGap = snap.lg; serif = snap.serif; family = snap.family; bold = snap.bold
         margin = snap.margin; justify = snap.justify; indent = snap.indent; theme = snap.theme
         mode = snap.mode; anim = snap.anim; dim = snap.dim; warm = snap.warm
-        lg = snap.lg; mg = snap.margin
+        lg = snap.lg; mg = snap.margin; textColor = savedTextColor
     }
 
     private func reset() {
         fontSize = 18; lineGap = 0.4; serif = true; family = ""; bold = false
         margin = 24; justify = false; indent = false; theme = "auto"
-        dim = 0; warm = 0
+        dim = 0; warm = 0; textColor = ""
         lg = 0.4; mg = 24
     }
 
@@ -11202,7 +11221,7 @@ struct NovelReaderSettings: View {
                         Text("Жизнь — странная штука, однако: никогда не знаешь, чего от нее ждать… Достаточно подружиться с одной красавицей, как все твои лучшие друзья в одночасье")
                             .font(previewFont(min(CGFloat(fontSize), 24)))
                             .lineSpacing(min(CGFloat(fontSize), 24) * CGFloat(lg))
-                            .foregroundStyle(Color(p.fg))
+                            .foregroundStyle(Color(readerTextColor(textColor, fallback: p.fg)))
                             .padding(14)
                             .frame(maxWidth: .infinity, minHeight: 150, maxHeight: 150, alignment: .topLeading)
                             .background(Color(p.bg), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -11228,6 +11247,14 @@ struct NovelReaderSettings: View {
                         }
                         Divider().padding(.leading, 40)
                         toggleRow("Жирный шрифт", icon: "bold", $bold)
+                        Divider()
+                        ColorPicker("Цвет текста", selection: Binding(
+                            get: { Color(readerTextColor(textColor, fallback: p.fg)) },
+                            set: { textColor = readerColorHex(UIColor($0)) }
+                        ), supportsOpacity: false).frame(minHeight: 54)
+                        if !textColor.isEmpty {
+                            Button("Цвет по умолчанию") { textColor = "" }.frame(minHeight: 44)
+                        }
                     }
 
                     sectionTitle("Универсальный доступ и макет")
@@ -11289,12 +11316,14 @@ struct NovelReaderSettings: View {
                             showCustom = false
                             onBookmarks()
                         }
-                        Divider().padding(.leading, 40)
-                        actionRow(downloaded ? "Удалить главу с телефона" : "Скачать главу",
-                                  downloaded ? "trash" : "arrow.down.circle",
-                                  tint: downloaded ? .red : .primary) {
-                            onDownload()
-                            Haptics.tap()
+                        if allowsDownload {
+                            Divider().padding(.leading, 40)
+                            actionRow(downloaded ? "Удалить главу с телефона" : "Скачать главу",
+                                      downloaded ? "trash" : "arrow.down.circle",
+                                      tint: downloaded ? .red : .primary) {
+                                onDownload()
+                                Haptics.tap()
+                            }
                         }
                     }
 
@@ -11339,7 +11368,15 @@ private extension View {
 struct NovelReaderView: View {
     @State private var listPresented = false
     @Environment(\.accessibilityReduceMotion) private var reduceReaderMotion
-    let novel: Anime
+    let novel: Anime?
+    private let localBook: LocalVolume?
+    private let localSections: [LocalNovelSection]
+    private var titleKey: Int { novel?.id ?? 0 }
+    private var displayTitle: String {
+        if let book = localBook { return LocalBooks.shared.state(book).title ?? book.title }
+        return novel?.displayTitle ?? ""
+    }
+    private var isLocal: Bool { localBook != nil }
     let chapters: [NovelChapter]
     private let offlineOnly: Bool
     private let offlineOrder: [Int]
@@ -11350,6 +11387,7 @@ struct NovelReaderView: View {
     @State private var debug = ""
     @AppStorage("reader.font") private var fontSize = 18.0
     @AppStorage("reader.theme") private var theme = "dark"
+    @AppStorage("reader.textColor") private var textColor = ""
     @AppStorage("reader.serif") private var serif = true
     @AppStorage("reader.family") private var family = ""
     @AppStorage("reader.bold") private var bold = false
@@ -11379,8 +11417,8 @@ struct NovelReaderView: View {
     @State private var restoreTarget: NovelScrollTarget?
     @State private var restoreRevision = 0
     @State private var hlRev = 0
-    @ObservedObject private var bms = BookmarkStore.shared
-    @ObservedObject private var hls = HighlightStore.shared
+    @StateObject private var bms: BookmarkStore
+    @StateObject private var hls: HighlightStore
     @AppStorage("novel.anim") private var novelAnim = "book"
     @State private var pages: [NovelPage] = []
     @State private var pageIndex = 0
@@ -11392,10 +11430,30 @@ struct NovelReaderView: View {
 
     init(novel: Anime, chapters: [NovelChapter], start: Int, offlineOnly: Bool = false) {
         self.novel = novel
+        self.localBook = nil
+        self.localSections = []
+        _bms = StateObject(wrappedValue: BookmarkStore.shared)
+        _hls = StateObject(wrappedValue: HighlightStore.shared)
         self.chapters = chapters
         self.offlineOnly = offlineOnly
         self.offlineOrder = offlineOnly ? (OfflineStore.shared.entries[novel.id]?.chapters.map(\.id) ?? []) : []
         _index = State(initialValue: min(max(start, 0), max(chapters.count - 1, 0)))
+    }
+
+    init(localBook book: LocalVolume) {
+        novel = nil
+        localBook = book
+        offlineOnly = true
+        offlineOrder = []
+        let sections = LocalNovelSection.sections(for: book)
+        localSections = sections
+        chapters = sections.enumerated().map { index, section in
+            NovelChapter(id: section.start, volume: "1", number: String(index + 1), name: section.label)
+        }
+        let saved = LocalBooks.shared.state(book)
+        _index = State(initialValue: LocalNovelSection.index(containing: saved.page, in: sections))
+        _bms = StateObject(wrappedValue: BookmarkStore(localURL: book.folder.appendingPathComponent("text-bookmarks.json")))
+        _hls = StateObject(wrappedValue: HighlightStore(localURL: book.folder.appendingPathComponent("text-highlights.json")))
     }
 
     private var activeTheme: String {
@@ -11411,7 +11469,7 @@ struct NovelReaderView: View {
     }
 
     private var bg: Color { Color(readerPalette(activeTheme).bg) }
-    private var fg: Color { Color(readerPalette(activeTheme).fg) }
+    private var fg: Color { Color(fgUI) }
 
     private var readMinutes: Int {
         var n = 0
@@ -11436,7 +11494,7 @@ struct NovelReaderView: View {
     }
     private var bodyFont: Font { rf(fontSize) }
 
-    private var fgUI: UIColor { readerPalette(activeTheme).fg }
+    private var fgUI: UIColor { readerTextColor(textColor, fallback: readerPalette(activeTheme).fg) }
 
     private var windowInsets: UIEdgeInsets {
         let w = UIApplication.shared.connectedScenes
@@ -11478,7 +11536,7 @@ struct NovelReaderView: View {
     private func sourceMap(_ list: [ReaderBlock], title: String) -> [NovelSourceSpan] {
         // Keep UTF-16 offsets identical to NovelPaginator, including the title
         // and inserted line breaks. Images have their own source block IDs.
-        var start = (title + "\n").utf16.count
+        var start = title.isEmpty ? 0 : (title + "\n").utf16.count
         return list.map { block in
             let length: Int
             let illustration: Bool
@@ -11544,9 +11602,21 @@ struct NovelReaderView: View {
             let ordinal = sourceSpans.firstIndex(where: { $0.blockID == fields.block }) ?? 0
             pct = min(99, ordinal * 100 / max(sourceSpans.count, 1))
         }
-        ReadPosStore.shared.set(novel.id, ReadPos(c: chapterID, p: fields.offset, b: fields.block,
-                                                pct: pct, t: Int(Date().timeIntervalSince1970), novelAnchor: readingAnchor))
-        if readingAnchor == .end { OfflineReadCompletion.mark(title: novel.id, chapter: chapterID, site: .ranobe) }
+        if let book = localBook {
+            guard localSections.indices.contains(index) else { return }
+            let section = localSections[index]
+            let source = readingAnchor == .end ? section.end - 1 : max(section.start, fields.block)
+            let data = try? JSONEncoder().encode(readingAnchor)
+            LocalBooks.shared.edit(book) { state in
+                state.page = min(section.end - 1, source)
+                state.novelSection = section.start
+                state.novelAnchorData = data
+            }
+        } else {
+            ReadPosStore.shared.set(titleKey, ReadPos(c: chapterID, p: fields.offset, b: fields.block,
+                                                     pct: pct, t: Int(Date().timeIntervalSince1970), novelAnchor: readingAnchor))
+            if readingAnchor == .end { OfflineReadCompletion.mark(title: titleKey, chapter: chapterID, site: .ranobe) }
+        }
     }
 
     private var hasKnownNext: Bool {
@@ -11556,7 +11626,7 @@ struct NovelReaderView: View {
 
     private func canStep(to target: Int) -> Bool {
         guard chapters.indices.contains(index), chapters.indices.contains(target) else { return false }
-        return !offlineOnly || OfflineChapterPolicy.adjacent(from: chapters[index].id, to: chapters[target].id, order: offlineOrder)
+        return isLocal || !offlineOnly || OfflineChapterPolicy.adjacent(from: chapters[index].id, to: chapters[target].id, order: offlineOrder)
     }
 
     private func changeChapter(_ target: Int, anchor: NovelReadingAnchor? = nil, explicitSelection: Bool = false) {
@@ -11635,7 +11705,7 @@ struct NovelReaderView: View {
 
     private var currentBookmark: Bookmark? {
         guard let r = pageRange(pageIndex) else { return nil }
-        return bms.find(titleKey: novel.id, chapterID: chapterID, from: r.0, to: r.1)
+        return bms.find(titleKey: titleKey, chapterID: chapterID, from: r.0, to: r.1)
     }
 
     private func toggleBookmark() {
@@ -11649,7 +11719,7 @@ struct NovelReaderView: View {
             return
         }
         let snip = String(t.string.trimmingCharacters(in: .whitespacesAndNewlines).prefix(110))
-        bms.add(Bookmark(titleKey: novel.id, chapterID: chapterID, chapterLabel: chapterLabel,
+        bms.add(Bookmark(titleKey: titleKey, chapterID: chapterID, chapterLabel: chapterLabel,
                          position: r.0, isText: true, snippet: snip, note: "", created: Date()))
         Haptics.success()
     }
@@ -11672,22 +11742,22 @@ struct NovelReaderView: View {
     }
 
     private func applyHighlight(_ sel: ReaderSelection, color: Int) {
-        hls.set(titleKey: novel.id, chapterID: chapterID, label: chapterLabel,
+        hls.set(titleKey: titleKey, chapterID: chapterID, label: chapterLabel,
                 range: sel.range, snippet: sel.text, color: color, note: nil)
         hlRev += 1
         Haptics.success()
     }
 
     private func removeHighlight(_ sel: ReaderSelection) {
-        if let h = hls.exact(novel.id, chapterID, sel.range) {
+        if let h = hls.exact(titleKey, chapterID, sel.range) {
             hls.remove(h.id)
             hlRev += 1
         }
     }
 
     private func openNote(_ sel: ReaderSelection) {
-        let existing = hls.exact(novel.id, chapterID, sel.range)
-        let key = novel.id, cid = chapterID, label = chapterLabel
+        let existing = hls.exact(titleKey, chapterID, sel.range)
+        let key = titleKey, cid = chapterID, label = chapterLabel
         noteFor = NoteRequest(title: String(sel.text.prefix(140)), initial: existing?.note ?? "") { text in
             hls.set(titleKey: key, chapterID: cid, label: label, range: sel.range, snippet: sel.text,
                     color: existing?.color ?? 0, note: text)
@@ -11705,7 +11775,7 @@ struct NovelReaderView: View {
         let m = pageMargins()
         let size = textSize(full, m)
         let list = blocks
-        let title = chapters[index].title
+        let title = isLocal ? "" : chapters[index].title
         let fs = CGFloat(fontSize), sf = serif, lg = CGFloat(lineGap), col = fgUI
         let al: NSTextAlignment = justify ? .justified : .natural
         let ind: CGFloat = indentOn ? CGFloat(fontSize) * 1.4 : 0
@@ -11730,13 +11800,13 @@ struct NovelReaderView: View {
 
     private var endPage: some View {
         VStack(spacing: 16) {
-            Text(offlineOnly && !canStep(to: index + 1) && (hasKnownNext || index + 1 < chapters.count)
+            Text(offlineOnly && !isLocal && !canStep(to: index + 1) && (hasKnownNext || index + 1 < chapters.count)
                  ? "Следующая глава не скачана или порядок не подтверждён"
                  : index + 1 < chapters.count ? "Глава закончилась" : (offlineOnly ? "Это последняя скачанная глава" : "Это последняя глава"))
                 .font(.subheadline).opacity(0.7)
             if index + 1 < chapters.count {
                 Button { Haptics.tap(); changeChapter(index + 1) } label: {
-                    Text(offlineOnly && !canStep(to: index + 1) ? "Выбрать скачанную главу" : "Следующая глава")
+                    Text(offlineOnly && !isLocal && !canStep(to: index + 1) ? "Выбрать скачанную главу" : "Следующая глава")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -11757,7 +11827,7 @@ struct NovelReaderView: View {
         if i < pages.count {
             NovelPageCard(page: pages[i], number: i + 1, total: pages.count, bg: bg, fg: fg,
                           margins: m, onTap: handleTap,
-                          highlights: hls.forChapter(novel.id, chapterID),
+                          highlights: hls.forChapter(titleKey, chapterID),
                           onLongPress: { r, s in handleLong(r, s) })
         } else {
             endPage
@@ -11776,7 +11846,7 @@ struct NovelReaderView: View {
                     Text(e).font(.footnote).foregroundStyle(.orange).padding(24)
                 } else if !pages.isEmpty {
                     let count = pages.count + 1
-                    switch novelAnim {
+                    switch reduceReaderMotion ? "slide" : novelAnim {
                     case "book":
                         BookPager(count: count, current: $pageIndex, backColor: UIColor(bg)) { i in
                             AnyView(pageContent(i, margins: m))
@@ -11808,7 +11878,7 @@ struct NovelReaderView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .id("\(index)-\(novelAnim)-\(activeTheme)-\(hlRev)")
-            .task(id: "\(loadEpoch)-\(loading)-\(blocks.count)-\(fontSize)-\(serif)-\(family)-\(boldOn)-\(lineGap)-\(margin)-\(justify)-\(indentOn)-\(activeTheme)-\(Int(geo.size.width))x\(Int(geo.size.height))") {
+            .task(id: "\(loadEpoch)-\(loading)-\(blocks.count)-\(fontSize)-\(serif)-\(family)-\(boldOn)-\(lineGap)-\(margin)-\(justify)-\(indentOn)-\(activeTheme)-\(textColor)-\(Int(geo.size.width))x\(Int(geo.size.height))") {
                 await paginate(geo.size)
             }
         }
@@ -11844,7 +11914,7 @@ struct NovelReaderView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: fontSize * (0.5 + lineGap)) {
                         Color.clear.frame(height: 1).novelScrollFrame(.top)
-                        if chapters.indices.contains(index) {
+                        if !isLocal && chapters.indices.contains(index) {
                             Text(chapters[index].title)
                                 .font(rf(fontSize + 6, heavy: true))
                         }
@@ -11868,7 +11938,7 @@ struct NovelReaderView: View {
                             VStack(spacing: 0) {
                                 if index < chapters.count - 1 {
                                     Button { changeChapter(index + 1) } label: {
-                                        Text(offlineOnly && !canStep(to: index + 1) ? "Выбрать скачанную главу" : "Следующая глава")
+                                        Text(offlineOnly && !isLocal && !canStep(to: index + 1) ? "Выбрать скачанную главу" : "Следующая глава")
                                             .font(.subheadline.weight(.semibold))
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 12)
@@ -11876,7 +11946,7 @@ struct NovelReaderView: View {
                                     }
                                     .padding(.top, 16)
                                 }
-                                if offlineOnly && !canStep(to: index + 1) && (hasKnownNext || index + 1 < chapters.count) {
+                                if offlineOnly && !isLocal && !canStep(to: index + 1) && (hasKnownNext || index + 1 < chapters.count) {
                                     Text("Следующая глава не скачана или порядок не подтверждён")
                                         .font(.caption).foregroundStyle(.secondary).padding(.top, 12)
                                 }
@@ -11943,7 +12013,7 @@ struct NovelReaderView: View {
                     }.disabled(index <= 0).accessibilityLabel("Предыдущая глава")
                     Spacer()
                     Button { listPresented = true } label: {
-                        Label("\(index + 1) из \(chapters.count)", systemImage: "list.bullet")
+                        Label(isLocal && mode == "pages" && !pages.isEmpty ? "\(min(pageIndex + 1, pages.count)) / \(pages.count)" : "\(index + 1) из \(chapters.count)", systemImage: "list.bullet")
                             .font(.footnote.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
                     }
                     .accessibilityLabel("Список глав")
@@ -11963,7 +12033,7 @@ struct NovelReaderView: View {
             .toolbar(chromeHidden ? .hidden : .visible, for: .navigationBar)
             .onChange(of: pageIndex) { _ in persistPos() }
             .statusBarHidden(chromeHidden)
-            .navigationTitle(novel.displayTitle)
+            .navigationTitle(displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(readerThemeIsDark(activeTheme) ? .dark : .light, for: .navigationBar)
             .modifier(ReaderBarBackground())
@@ -11990,8 +12060,48 @@ struct NovelReaderView: View {
             .allowsHitTesting(false)
         }
         .sheet(isPresented: $listPresented) {
-            MangaChapterPicker(chapters: chapters, current: index, readKey: novel.id) { target in
-                changeChapter(target, explicitSelection: true)
+            if let book = localBook {
+                NavigationStack {
+                    List {
+                        Section("Содержание") {
+                            ForEach(localSections.indices, id: \.self) { target in
+                                Button {
+                                    listPresented = false
+                                    changeChapter(target, explicitSelection: true)
+                                } label: {
+                                    HStack {
+                                        Text(localSections[target].label)
+                                        Spacer()
+                                        if target == index { Image(systemName: "checkmark") }
+                                    }
+                                }
+                            }
+                        }
+                        Section("Ранее сохранённые закладки и заметки") {
+                            let saved = LocalBooks.shared.state(book)
+                            ForEach(saved.bookmarks.union(saved.notes.keys).sorted(), id: \.self) { p in
+                                Button {
+                                    listPresented = false
+                                    let target = LocalNovelSection.index(containing: p, in: localSections)
+                                    let anchor: NovelReadingAnchor = book.illustrations?.contains(p) == true ? .illustration(p) : .block(p)
+                                    if target == index { setMode("pages", anchor: anchor) }
+                                    else { changeChapter(target, anchor: anchor, explicitSelection: true); mode = "pages" }
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text("Исходный фрагмент \(p + 1)")
+                                        if let note = saved.notes[p] { Text(note).foregroundStyle(.secondary) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("Содержание")
+                    .toolbar { Button("Готово") { listPresented = false } }
+                }
+            } else {
+                MangaChapterPicker(chapters: chapters, current: index, readKey: titleKey) { target in
+                    changeChapter(target, explicitSelection: true)
+                }
             }
         }
         .sheet(isPresented: $showReaderSettings) {
@@ -12000,7 +12110,8 @@ struct NovelReaderView: View {
                                 indent: $indentOn, dim: $dimV, warm: $warmV, mode: modeBinding, anim: $novelAnim,
                                 activeTheme: activeTheme,
                                 canSearch: mode == "pages",
-                                downloaded: chapters.indices.contains(index) && store.isDownloaded(novel.id, chapters[index].id),
+                                downloaded: !isLocal && chapters.indices.contains(index) && store.isDownloaded(titleKey, chapters[index].id),
+                                allowsDownload: !isLocal,
                                 onSearch: {
                                     showReaderSettings = false
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { showSearch = true }
@@ -12010,19 +12121,20 @@ struct NovelReaderView: View {
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { showBookmarks = true }
                                 },
                                 onDownload: {
-                                    guard chapters.indices.contains(index) else { return }
+                                    guard let novel, !isLocal, chapters.indices.contains(index) else { return }
                                     let cur = chapters[index]
-                                    if store.isDownloaded(novel.id, cur.id) {
-                                        Task { await store.remove(novel: novel.id, chapter: cur.id) }
+                                    if store.isDownloaded(titleKey, cur.id) {
+                                        Task { await store.remove(novel: titleKey, chapter: cur.id) }
                                     } else {
                                         DownloadManager.shared.enqueue(novel: novel, all: chapters, targets: [cur], site: .ranobe)
                                     }
                                 })
         }
         .sheet(isPresented: $showBookmarks) {
-            BookmarksSheet(titleKey: novel.id, titleName: novel.displayTitle, showHighlights: true,
+            BookmarksSheet(titleKey: titleKey, titleName: displayTitle, showHighlights: true,
                            onBookmark: { jumpTo(offset: $0.position, chapterID: $0.chapterID) },
-                           onHighlight: { jumpTo(offset: $0.start, chapterID: $0.chapterID) })
+                           onHighlight: { jumpTo(offset: $0.start, chapterID: $0.chapterID) },
+                           bms: bms, hls: hls)
         }
         .sheet(isPresented: $showSearch) {
             ChapterSearchSheet(pages: pages) { p in withAnimation { pageIndex = p } }
@@ -12038,7 +12150,7 @@ struct NovelReaderView: View {
             Button("Выделить синим") { applyHighlight(sel, color: 2) }
             Button("Выделить розовым") { applyHighlight(sel, color: 3) }
             Button("Заметка…") { openNote(sel) }
-            if hls.exact(novel.id, chapterID, sel.range) != nil {
+            if hls.exact(titleKey, chapterID, sel.range) != nil {
                 Button("Убрать выделение", role: .destructive) { removeHighlight(sel) }
             }
             Button("Копировать текст") { UIPasteboard.general.string = sel.text }
@@ -12046,7 +12158,10 @@ struct NovelReaderView: View {
         } message: { sel in
             Text(String(sel.text.prefix(120)))
         }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true) }
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true)
+            if let book = localBook { LocalBooks.shared.edit(book) { $0.opened = Date() } }
+        }
         .onChange(of: scenePhase) { phase in
             if phase != .active { persistPos(); ReadPosStore.shared.flush() }
         }
@@ -12061,6 +12176,7 @@ struct NovelReaderView: View {
 
     private func scheduleHistory(_ ch: NovelChapter) {
         historyTask?.cancel()
+        guard let novel else { return }
         HistoryStore.novels.recordChapter(anime: novel, chapterID: ch.id, title: ch.title, site: .ranobe)
     }
 
@@ -12068,9 +12184,19 @@ struct NovelReaderView: View {
         guard !Task.isCancelled, chapters.indices.contains(index), !chapterReady else { return }
         let ch = chapters[index]
         let token = chapterToken
-        let startAnchor = requestedAnchor ?? chapterAnchors[ch.id]
-            ?? ReadPosStore.shared.get(novel.id).flatMap { $0.c == ch.id ? NovelAnchorPolicy.legacy($0) : nil }
-            ?? .start
+        let storedAnchor: NovelReadingAnchor?
+        if let book = localBook {
+            let saved = LocalBooks.shared.state(book)
+            if saved.novelSection == ch.id, let data = saved.novelAnchorData,
+               let anchor = try? JSONDecoder().decode(NovelReadingAnchor.self, from: data) {
+                storedAnchor = anchor
+            } else if localSections.indices.contains(index), (localSections[index].start..<localSections[index].end).contains(saved.page) {
+                storedAnchor = book.illustrations?.contains(saved.page) == true ? .illustration(saved.page) : .block(saved.page)
+            } else { storedAnchor = nil }
+        } else {
+            storedAnchor = ReadPosStore.shared.get(titleKey).flatMap { $0.c == ch.id ? NovelAnchorPolicy.legacy($0) : nil }
+        }
+        let startAnchor = requestedAnchor ?? chapterAnchors[ch.id] ?? storedAnchor ?? .start
         loading = true
         loadedChapterID = nil
         error = nil
@@ -12086,11 +12212,27 @@ struct NovelReaderView: View {
         sourceSpans = []
         do {
             let result: [ReaderBlock]
-            if let local = await store.blocks(novel: novel.id, chapter: ch.id, localOnly: offlineOnly) {
+            if let book = localBook {
+                guard localSections.indices.contains(index) else { throw LocalIssue.missing }
+                let section = localSections[index]
+                result = try await StorageIO.perform(on: LocalDecoder.renderQueue) {
+                    var blocks = [ReaderBlock]()
+                    for i in section.start..<section.end {
+                        let url = book.pageURL(i)
+                        if book.illustrations?.contains(i) == true {
+                            blocks.append(.image(i, url))
+                        } else {
+                            let text = try String(contentsOf: url, encoding: .utf8)
+                            blocks.append(.paragraph(i, text))
+                        }
+                    }
+                    return blocks
+                }
+            } else if let local = await store.blocks(novel: titleKey, chapter: ch.id, localOnly: offlineOnly) {
                 result = local
             } else if offlineOnly {
                 throw OfflineChapterPolicy.LocalError.unavailable
-            } else if let slug = novel.slugUrl {
+            } else if let slug = novel?.slugUrl {
                 try Task.checkCancellation()
                 result = try await NovelService.content(slug: slug, chapter: ch)
             } else {
@@ -12104,12 +12246,14 @@ struct NovelReaderView: View {
                 if let requestedAnchor { readingAnchor = requestedAnchor }
                 requestedAnchor = nil
                 blocks = result
-                sourceSpans = sourceMap(result, title: ch.title)
+                sourceSpans = sourceMap(result, title: isLocal ? "" : ch.title)
                 loadedChapterID = ch.id
-                ReadStore.shared.mark(novel.id, ch.id)
-                if !offlineOnly { SiteSync.view(novelID: novel.id, chapterID: ch.id) }
-                scheduleHistory(ch)
-                if !offlineOnly { DownloadManager.shared.prefetch(novel: novel, chapters: chapters, index: index) }
+                if let novel {
+                    ReadStore.shared.mark(titleKey, ch.id)
+                    if !offlineOnly { SiteSync.view(novelID: titleKey, chapterID: ch.id) }
+                    scheduleHistory(ch)
+                    if !offlineOnly { DownloadManager.shared.prefetch(novel: novel, chapters: chapters, index: index) }
+                }
                 if mode == "scroll" { requestScrollRestore() }
             }
         } catch {
@@ -12140,10 +12284,14 @@ final class BookmarkStore: ObservableObject {
     static let shared = BookmarkStore()
     @Published private(set) var items: [Bookmark] = []
     private let key = "bookmarks.v1"
+    private let localURL: URL?
 
-    init() {
-        if let d = UserDefaults.standard.data(forKey: key),
-           let v = try? JSONDecoder().decode([Bookmark].self, from: d) { items = v }
+    init(localURL: URL? = nil) {
+        self.localURL = localURL
+        let data: Data?
+        if let localURL { data = try? Data(contentsOf: localURL) }
+        else { data = UserDefaults.standard.data(forKey: key) }
+        if let data, let value = try? JSONDecoder().decode([Bookmark].self, from: data) { items = value }
     }
 
     func forTitle(_ k: Int) -> [Bookmark] {
@@ -12171,7 +12319,13 @@ final class BookmarkStore: ObservableObject {
     }
 
     private func save() {
-        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        guard let data = try? JSONEncoder().encode(items) else { return }
+        if let localURL {
+            do { try data.write(to: localURL, options: .atomic) }
+            catch { LocalBooks.shared.issue = "Не удалось сохранить отметки: " + error.localizedDescription }
+            return
+        }
+        UserDefaults.standard.set(data, forKey: key)
         EcosystemSync.shared.libraryChanged()
     }
     func importEcosystem(_ updates: [(UUID, Bookmark?)]) throws {
@@ -12218,10 +12372,14 @@ final class HighlightStore: ObservableObject {
     static let shared = HighlightStore()
     @Published private(set) var items: [Highlight] = []
     private let key = "highlights.v1"
+    private let localURL: URL?
 
-    init() {
-        if let d = UserDefaults.standard.data(forKey: key),
-           let v = try? JSONDecoder().decode([Highlight].self, from: d) { items = v }
+    init(localURL: URL? = nil) {
+        self.localURL = localURL
+        let data: Data?
+        if let localURL { data = try? Data(contentsOf: localURL) }
+        else { data = UserDefaults.standard.data(forKey: key) }
+        if let data, let value = try? JSONDecoder().decode([Highlight].self, from: data) { items = value }
     }
 
     func forChapter(_ k: Int, _ chapter: Int) -> [Highlight] {
@@ -12267,7 +12425,13 @@ final class HighlightStore: ObservableObject {
     }
 
     private func save() {
-        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        guard let data = try? JSONEncoder().encode(items) else { return }
+        if let localURL {
+            do { try data.write(to: localURL, options: .atomic) }
+            catch { LocalBooks.shared.issue = "Не удалось сохранить отметки: " + error.localizedDescription }
+            return
+        }
+        UserDefaults.standard.set(data, forKey: key)
     }
 }
 
@@ -12320,8 +12484,8 @@ struct BookmarksSheet: View {
     let showHighlights: Bool
     let onBookmark: (Bookmark) -> Void
     let onHighlight: (Highlight) -> Void
-    @ObservedObject private var bms = BookmarkStore.shared
-    @ObservedObject private var hls = HighlightStore.shared
+    @ObservedObject var bms = BookmarkStore.shared
+    @ObservedObject var hls = HighlightStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var noteFor: NoteRequest?
 

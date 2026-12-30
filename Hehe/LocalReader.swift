@@ -11,10 +11,9 @@ struct LocalReader: View {
     @State private var jump = UUID()
     @State private var slider: Double?
     @State private var zoom: Int?
-    @AppStorage("local.reader.size") private var fontSize = 19.0
     private var state: LocalReading { library.state(book) }
     private var page: Int { state.page }
-    private var step: Int { state.spread && state.mode != "scroll" && book.kind != .text ? 2 : 1 }
+    private var step: Int { state.spread && state.mode != "scroll" ? 2 : 1 }
     private var binding: Binding<Int> {
         Binding(get: { page / step }, set: { go($0 * step) })
     }
@@ -26,6 +25,14 @@ struct LocalReader: View {
     }
 
     var body: some View {
+        if book.kind == .text {
+            NovelReaderView(localBook: book)
+        } else {
+            fixedLayoutReader
+        }
+    }
+
+    private var fixedLayoutReader: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -118,7 +125,7 @@ struct LocalReader: View {
         } else if state.mode == "book" && !reduceMotion {
             BookPager(count: (book.pages + step - 1) / step, current: binding,
                       backColor: .systemBackground, rtl: state.rtl) { i in AnyView(spread(i)) }
-                .id("\(step)-\(state.rtl)-\(fontSize)")
+                .id("\(step)-\(state.rtl)")
         } else {
             spread(page / step).id(page / step)
                 .transition(.opacity).contentShape(Rectangle())
@@ -141,13 +148,8 @@ struct LocalReader: View {
     }
 
     @ViewBuilder private func item(_ i: Int, continuous: Bool) -> some View {
-        if book.kind == .text && book.illustrations?.contains(i) != true {
-            let text = LocalTextPage(url: book.pageURL(i), size: fontSize)
-            if continuous { text } else { ScrollView { text } }
-        } else {
-            LocalPage(book: book, index: i).onTapGesture { zoom = i }
-                .accessibilityLabel("Страница \(i + 1)").accessibilityHint("Увеличить")
-        }
+        LocalPage(book: book, index: i).onTapGesture { zoom = i }
+            .accessibilityLabel("Страница \(i + 1)").accessibilityHint("Увеличить")
     }
 
     private var options: some View {
@@ -160,15 +162,9 @@ struct LocalReader: View {
                 Text("Лента").tag("scroll")
                 if !reduceMotion { Text("Как в книге").tag("book") }
             }
-            if book.kind != .text {
-                Toggle("Справа налево", isOn: Binding(get: { state.rtl }, set: { v in library.edit(book) { $0.rtl = v } }))
-                if state.mode != "scroll" {
-                    Toggle("Развороты", isOn: Binding(get: { state.spread }, set: { v in library.edit(book) { $0.spread = v } }))
-                }
-            } else {
-                Picker("Размер текста", selection: $fontSize) {
-                    ForEach([16,19,22,26,32], id: \.self) { n in Text("\(n)").tag(Double(n)) }
-                }
+            Toggle("Справа налево", isOn: Binding(get: { state.rtl }, set: { v in library.edit(book) { $0.rtl = v } }))
+            if state.mode != "scroll" {
+                Toggle("Развороты", isOn: Binding(get: { state.spread }, set: { v in library.edit(book) { $0.spread = v } }))
             }
         } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("Настройки чтения")
     }
@@ -203,21 +199,6 @@ private struct LocalBounds: PreferenceKey {
     static var defaultValue: [Int: CGRect] = [:]
     static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
         value.merge(nextValue()) { _, new in new }
-    }
-}
-
-private struct LocalTextPage: View {
-    let url: URL
-    let size: Double
-    @State private var text = ""
-    var body: some View {
-        Text(text).font(.system(size: size, design: .serif)).lineSpacing(6)
-            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
-            .task(id: url) {
-                text = await StorageIO.run(on: LocalDecoder.renderQueue) {
-                    (try? String(contentsOf: url, encoding: .utf8)) ?? "Не удалось открыть текст"
-                }
-            }
     }
 }
 

@@ -31,5 +31,18 @@ import Foundation
         state.notes[1] = "Заметка"
         let decoded = try JSONDecoder().decode(LocalReading.self, from: JSONEncoder().encode(state))
         precondition(decoded == state)
+        precondition(decoded.novelSection == nil && decoded.novelAnchorData == nil)
+        let novel = LocalVolume(title: "Том", format: "epub", kind: .text, pages: 110,
+                               chapters: [.init(title: "Вторая глава", page: 65)])
+        let sections = LocalNovelSection.sections(for: novel)
+        precondition(sections.map(\.start) == [0,48,65])
+        precondition(sections.map(\.end) == [48,65,110])
+        precondition(sections[2].label == "Вторая глава")
+        precondition(LocalNovelSection.index(containing: 64, in: sections) == 1)
+        precondition(LocalNovelSection.index(containing: 65, in: sections) == 2)
+        state.novelSection = 65
+        state.novelAnchorData = Data([1,2,3])
+        let updated = try JSONDecoder().decode(LocalReading.self, from: JSONEncoder().encode(state))
+        precondition(updated == state)
     }
 }

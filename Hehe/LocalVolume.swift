@@ -32,6 +32,35 @@ struct LocalReading: Codable, Equatable, Sendable {
     var spread = false
     var title: String?
     var author: String?
+    var novelSection: Int?
+    var novelAnchorData: Data?
+}
+
+struct LocalNovelSection: Equatable {
+    let start: Int
+    let end: Int
+    let label: String
+    static func sections(for book: LocalVolume, limit: Int = 48) -> [Self] {
+        guard book.pages > 0 else { return [] }
+        var labels = [Int: String]()
+        for ch in book.chapters where (0..<book.pages).contains(ch.page) {
+            if labels[ch.page] == nil { labels[ch.page] = ch.title }
+        }
+        let boundaries = Set(labels.keys).union([0, book.pages]).sorted()
+        var result = [Self]()
+        for (start, end) in zip(boundaries, boundaries.dropFirst()) {
+            var p = start
+            while p < end {
+                let next = min(end, p + max(1, limit))
+                result.append(Self(start: p, end: next, label: labels[p] ?? "Часть \(result.count + 1)"))
+                p = next
+            }
+        }
+        return result
+    }
+    static func index(containing page: Int, in sections: [Self]) -> Int {
+        sections.firstIndex { $0.start <= page && page < $0.end } ?? 0
+    }
 }
 
 enum LocalIssue: LocalizedError {
