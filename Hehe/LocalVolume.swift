@@ -14,6 +14,8 @@ struct LocalVolume: Codable, Identifiable, Equatable, Sendable {
     var pages: Int
     var chapters: [Chapter] = []
     var illustrations: Set<Int>?
+    var textLayoutVersion: Int?
+    var textFragmentLengths: [Int: Int]?
     var added = Date()
     var bytes = 0
     var folder: URL { LocalFiles.root.appendingPathComponent(id.uuidString, isDirectory: true) }
@@ -34,13 +36,16 @@ struct LocalReading: Codable, Equatable, Sendable {
     var author: String?
     var novelSection: Int?
     var novelAnchorData: Data?
+    var pdfFit: String?
+    var pdfCrop: String?
+    var pdfMargin: Double?
 }
 
 struct LocalNovelSection: Equatable {
     let start: Int
     let end: Int
     let label: String
-    static func sections(for book: LocalVolume, limit: Int = 48) -> [Self] {
+    static func sections(for book: LocalVolume, limit: Int? = nil) -> [Self] {
         guard book.pages > 0 else { return [] }
         var labels = [Int: String]()
         for ch in book.chapters where (0..<book.pages).contains(ch.page) {
@@ -51,7 +56,15 @@ struct LocalNovelSection: Equatable {
         for (start, end) in zip(boundaries, boundaries.dropFirst()) {
             var p = start
             while p < end {
-                let next = min(end, p + max(1, limit))
+                let cap = min(end, p + max(1, limit ?? (book.textLayoutVersion == 2 ? 160 : 48)))
+                var next = p
+                var characters = 0
+                while next < cap {
+                    let length = book.textFragmentLengths?[next] ?? 1100
+                    if next > p && characters + length > 60_000 { break }
+                    characters += length
+                    next += 1
+                }
                 result.append(Self(start: p, end: next, label: labels[p] ?? "Часть \(result.count + 1)"))
                 p = next
             }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LocalReader: View {
     let book: LocalVolume
+    var forceFixedLayout = false
     @ObservedObject private var library = LocalBooks.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -27,6 +28,8 @@ struct LocalReader: View {
     var body: some View {
         if book.kind == .text {
             NovelReaderView(localBook: book)
+        } else if book.kind == .pdf && !forceFixedLayout {
+            LocalPDFReader(book: book)
         } else {
             fixedLayoutReader
         }

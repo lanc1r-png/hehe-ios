@@ -2,7 +2,7 @@ import UIKit
 import ImageIO
 import SwiftSoup
 
-/// Converts untrusted markup to plain, local pages. No WebView, external
+/// Converts untrusted markup into structured local text. No WebView, external
 /// resources, script execution or resolution of XML external entities.
 final class LocalDocument {
     private let stage: URL
@@ -10,7 +10,9 @@ final class LocalDocument {
     private var files = [String: URL]()
     private var binaries = [String: Element]()
     private var covered = false
-    private var pending = ""
+    private var pending = [LocalInlineRun]()
+    private var kind = LocalTextEntry.Kind.paragraph
+    private var layout = LocalTextLayout()
     private var heading = ""
     private var spent = 0
     private var output = 0
@@ -19,6 +21,7 @@ final class LocalDocument {
     private init(stage: URL, title: String, format: String) {
         self.stage = stage
         book = LocalVolume(title: title, format: format, kind: .text, pages: 0)
+        book.textFragmentLengths = [:]
     }
 
     static func read(_ source: URL, stage: URL, title: String, format: String) throws -> LocalVolume {
@@ -28,20 +31,29 @@ final class LocalDocument {
         case "fb2": try doc.fb2(source)
         case "txt":
             let value = try doc.readString(source)
-            for line in value.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }) {
-                if line.count < 150 {
-                    let prefix = line.lowercased().trimmingCharacters(in: .whitespaces)
-                    if ["глава ", "часть ", "том ", "chapter ", "volume ", "пролог", "эпилог"].contains(where: { prefix.hasPrefix($0) }) {
-                        try doc.flush()
-                        doc.heading = String(line)
-                    }
+            for line in value.components(separatedBy: .newlines) {
+                let text = line.trimmingCharacters(in: .whitespaces)
+                if text.isEmpty { try doc.flush(); continue }
+                let prefix = text.lowercased()
+                if text.count < 150, ["глава ", "часть ", "том ", "chapter ", "volume ", "пролог", "эпилог"].contains(where: { prefix.hasPrefix($0) }) {
+                    try doc.flush()
+                    doc.heading = text
+                    doc.kind = .heading
+                    doc.pending.append(LocalInlineRun(text: text))
+                    try doc.flush()
+                } else {
+                    if !doc.pending.isEmpty { doc.pending.append(LocalInlineRun(text: "\n")) }
+                    doc.pending.append(LocalInlineRun(text: text))
+                    try doc.flush()
                 }
-                doc.pending += String(line) + "\n"
             }
         default: try doc.html(source, key: "", standalone: true)
         }
         try doc.flush()
         guard doc.book.pages > 0 else { throw LocalIssue.missing }
+        doc.book.textLayoutVersion = 2
+        try LocalFiles.save(doc.layout, at: stage.appendingPathComponent(LocalTextLayout.filename))
+        try FileManager.default.copyItem(at: source, to: stage.appendingPathComponent("source." + format))
         if doc.images.count == doc.book.pages { doc.book.kind = .pictures }
         else if !doc.images.isEmpty { doc.book.illustrations = doc.images }
         return doc.book
@@ -70,8 +82,19 @@ final class LocalDocument {
     }
 
     private func flush() throws {
-        try LocalBookText.pages(pending) { try write(Data($0.utf8), isImage: false) }
-        pending = ""
+        let normalized = LocalTextLayout.normalize(pending)
+        for fragment in LocalTextLayout.fragments(normalized) {
+            let text = fragment.map(\.text).joined()
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let styled = fragment.contains { $0.bold || $0.italic }
+            if kind != .paragraph || styled {
+                layout.entries[book.pages] = LocalTextEntry(kind: kind, runs: styled ? fragment : nil)
+            }
+            book.textFragmentLengths?[book.pages] = text.utf16.count
+            try write(Data(text.utf8), isImage: false)
+        }
+        pending = []
+        kind = .paragraph
     }
 
     private func picture(_ data: Data?, artworkOnly: Bool = false) throws {
@@ -98,28 +121,57 @@ final class LocalDocument {
         return nil
     }
 
-    private func walk(_ node: Node, key: String, depth: Int = 0) throws {
+    private func walk(_ node: Node, key: String, depth: Int = 0,
+                      inherited: LocalTextEntry.Kind = .paragraph,
+                      bold: Bool = false, italic: Bool = false) throws {
         guard depth < 128 else { throw LocalIssue.limit }
-        if let text = node as? TextNode { pending += text.getWholeText(); return }
+        if let text = node as? TextNode {
+            let value = text.getWholeText().replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            if !value.isEmpty {
+                if pending.isEmpty { kind = inherited }
+                pending.append(LocalInlineRun(text: value, bold: bold, italic: italic))
+            }
+            return
+        }
         guard let element = node as? Element else { return }
         let tag = element.tagName().lowercased()
         switch tag {
-        case "script","style","noscript","head","object","iframe","binary","description","nav": return
+        case "script","style","noscript","head","object","iframe","binary","description","nav","audio","video": return
         case "img","image":
             for attr in ["src","xlink:href","l:href","href"] {
                 let ref = try element.attr(attr)
                 if !ref.isEmpty { try picture(imageData(ref, key: key)); break }
             }
             return
-        case "h1","h2","h3","title":
+        case "br","empty-line":
+            pending.append(LocalInlineRun(text: "\n"))
+            return
+        case "hr":
             try flush()
-            heading = try element.text()
+            pending.append(LocalInlineRun(text: "* * *"))
+            try flush()
+            return
         default: break
         }
-        for child in element.getChildNodes() { try walk(child, key: key, depth: depth + 1) }
-        if ["p","br","div","section","li","tr","blockquote","h1","h2","h3","h4","title","empty-line","v"].contains(tag) {
-            pending += "\n"
+        let headings = ["h1","h2","h3","h4","h5","h6","title","subtitle"]
+        let block = headings.contains(tag) || ["p","div","section","li","tr","blockquote","cite","poem","stanza","v","pre"].contains(tag)
+        let role: LocalTextEntry.Kind = headings.contains(tag) ? .heading
+            : (["blockquote","cite","poem","stanza","v"].contains(tag) ? .quote : inherited)
+        if block { try flush() }
+        if ["h1","h2","h3","title"].contains(tag) {
+            let value = try element.text()
+            if !value.isEmpty { heading = value }
         }
+        let strong = bold || ["b","strong"].contains(tag)
+        let emphasis = italic || ["i","em","emphasis"].contains(tag)
+        if tag == "li" {
+            kind = role
+            pending.append(LocalInlineRun(text: "• "))
+        }
+        for child in element.getChildNodes() {
+            try walk(child, key: key, depth: depth + 1, inherited: role, bold: strong, italic: emphasis)
+        }
+        if block { try flush() }
     }
 
     private func html(_ url: URL, key: String, standalone: Bool) throws {
@@ -129,7 +181,7 @@ final class LocalDocument {
             if !title.isEmpty { book.title = title }
             book.author = try doc.select("meta[name=author]").attr("content")
         }
-        if !title.isEmpty && title != book.title { heading = title }
+        if heading.isEmpty && !title.isEmpty && title != book.title { heading = title }
         if let body = doc.body() { try walk(body, key: key) }
         try flush()
         heading = ""
@@ -176,21 +228,45 @@ final class LocalDocument {
         var manifest = [String: String]()
         var fallback: URL?
         var artwork: URL?
+        var navKey: String?
+        var ncxKey: String?
         for item in try doc.select("manifest item").array() {
             let id = try item.attr("id")
             guard let key = LocalBookText.link(try item.attr("href"), from: path), let file = files[key] else { continue }
             manifest[id] = key
             let roles = try item.attr("properties").split(separator: " ")
+            if roles.contains("nav") { navKey = key }
+            if try item.attr("media-type") == "application/x-dtbncx+xml" { ncxKey = key }
             if roles.contains("cover-image") || (!coverID.isEmpty && coverID == id) { artwork = file }
             if LocalDecoder.isPage(key), fallback == nil || key.lowercased().contains("cover") { fallback = file }
         }
         if let artwork { try picture(Data(contentsOf: artwork), artworkOnly: true) }
+        // TOC links are resolved only against the extracted local manifest.
+        var toc = [String: String]()
+        if let navKey, let navURL = files[navKey],
+           let nav = try? SwiftSoup.parse(readString(navURL)), let links = try? nav.select("nav a").array() {
+            for link in links {
+                guard let href = try? link.attr("href"), let target = LocalBookText.link(href, from: navKey),
+                      files[target] != nil, let label = try? link.text(), !label.isEmpty else { continue }
+                if toc[target] == nil { toc[target] = label }
+            }
+        }
+        if let ncxKey, let ncxURL = files[ncxKey], let ncx = try? xml(ncxURL),
+           let points = try? ncx.select("navPoint").array() {
+            for point in points {
+                guard let href = try? point.select("content").attr("src"),
+                      let target = LocalBookText.link(href, from: ncxKey),
+                      files[target] != nil, let label = try? point.select("navLabel text").text(), !label.isEmpty else { continue }
+                if toc[target] == nil { toc[target] = label }
+            }
+        }
         for ref in try doc.select("spine itemref").array() {
             guard let key = manifest[try ref.attr("idref")], let file = files[key] else {
                 if try ref.attr("linear") == "no" { continue }
                 throw LocalIssue.invalid
             }
             try autoreleasepool {
+                if let label = toc[key] { heading = label }
                 if LocalDecoder.isPage(key) { try picture(Data(contentsOf: file)) }
                 else { try html(file, key: key, standalone: false) }
             }

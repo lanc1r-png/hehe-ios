@@ -12216,17 +12216,7 @@ struct NovelReaderView: View {
                 guard localSections.indices.contains(index) else { throw LocalIssue.missing }
                 let section = localSections[index]
                 result = try await StorageIO.perform(on: LocalDecoder.renderQueue) {
-                    var blocks = [ReaderBlock]()
-                    for i in section.start..<section.end {
-                        let url = book.pageURL(i)
-                        if book.illustrations?.contains(i) == true {
-                            blocks.append(.image(i, url))
-                        } else {
-                            let text = try String(contentsOf: url, encoding: .utf8)
-                            blocks.append(.paragraph(i, text))
-                        }
-                    }
-                    return blocks
+                    try LocalNovelContent.blocks(book: book, section: section)
                 }
             } else if let local = await store.blocks(novel: titleKey, chapter: ch.id, localOnly: offlineOnly) {
                 result = local

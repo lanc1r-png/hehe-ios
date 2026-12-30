@@ -44,5 +44,23 @@ import Foundation
         state.novelAnchorData = Data([1,2,3])
         let updated = try JSONDecoder().decode(LocalReading.self, from: JSONEncoder().encode(state))
         precondition(updated == state)
+        let runs = LocalTextLayout.normalize([
+            LocalInlineRun(text: "  Начало "),
+            LocalInlineRun(text: "жирный", bold: true),
+            LocalInlineRun(text: " текст  ")
+        ])
+        precondition(runs.map(\.text).joined() == "Начало жирный текст")
+        precondition(runs.contains { $0.bold && $0.text.contains("жирный") })
+        let chunks = LocalTextLayout.fragments([LocalInlineRun(text: "А👩‍🔬БВ", italic: true)], limit: 2)
+        precondition(chunks.flatMap { $0 }.map(\.text).joined() == "А👩‍🔬БВ")
+        precondition(chunks.allSatisfy { $0.map(\.text).joined().count <= 2 })
+        let layout = LocalTextLayout(entries: [2: LocalTextEntry(kind: .quote, runs: runs)])
+        let restored = try JSONDecoder().decode(LocalTextLayout.self, from: JSONEncoder().encode(layout))
+        precondition(restored == layout)
+        let crop = LocalPDFCropPolicy.fractions(width: 400, height: 600, left: 50, right: 350, top: 60, bottom: 540)
+        precondition(crop.width > 0 && crop.height > 0 && crop.width <= 0.18 && crop.height <= 0.18)
+        let edge = LocalPDFCropPolicy.fractions(width: 400, height: 600, left: 0, right: 350, top: 0, bottom: 540)
+        precondition(edge.width == 0 && edge.height == 0)
+        precondition(LocalPDFCropPolicy.fractions(width: 0, height: 0, left: 0, right: 0, top: 0, bottom: 0) == .zero)
     }
 }

@@ -29,4 +29,15 @@ assert "appendingPathComponent(key)" not in archive
 for path in (root / "Hehe").glob("Local*.swift"):
     for api in ("URLSession.", "WKWebView(", "EcosystemSync.shared", "ConnectPublisher.shared"):
         assert api not in path.read_text(), (path,api)
+reader = read("Hehe/LocalReader.swift")
+assert "NovelReaderView(localBook: book)" in reader
+assert "LocalPDFReader(book: book)" in reader
+native = read("Hehe/LocalPDFReader.swift")
+assert "view.document = doc" in native and "PDFView" in native
+assert "setBounds(target, for: .cropBox)" in native
+assert ".write(to:" not in native and ".write(toFile:" not in native
+assert "LocalTextLayout.filename" in read("Hehe/LocalDocument.swift")
+assert 'stage.appendingPathComponent("source." + format)' in read("Hehe/LocalDocument.swift")
+assert "LocalNovelContent.blocks" in read("Hehe/App.swift")
+assert "book.textLayoutVersion == 2" in read("Hehe/LocalNovelContent.swift")
 print("Local Library integration checks passed")
