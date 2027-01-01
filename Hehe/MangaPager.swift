@@ -68,6 +68,9 @@ struct MangaPager: UIViewControllerRepresentable {
         var parent: MangaPager
         private var state: ReaderPagerState
         private var hosts: [Int: Host] = [:]
+        // UIKit can retain a neighboring controller beyond our strong cache window.
+        private let retainedHosts = NSMapTable<NSNumber, Host>(keyOptions: .strongMemory, valueOptions: .weakMemory)
+        private var nativeHealthCheck: DispatchWorkItem?
         private weak var container: Container?
         private var mounted = true
         private var fadePan: UIPanGestureRecognizer?
@@ -86,7 +89,8 @@ struct MangaPager: UIViewControllerRepresentable {
 
         private func configure(_ host: Host) {
             host.rootView = parent.content(host.index, { [weak self, weak host] blocked in
-                guard let self, let host else { return }
+                guard let self, let host, self.mounted,
+                      self.retainedHosts.object(forKey: NSNumber(value: host.index)) === host else { return }
                 host.blocksPaging = blocked
                 if self.state.shown == host.index, self.state.flight == nil {
                     self.updateGestureAvailability()
@@ -94,10 +98,12 @@ struct MangaPager: UIViewControllerRepresentable {
                 }
             }, { [weak self, weak host] x in
                 guard let self, let host, self.mounted, self.state.flight == nil,
+                      self.retainedHosts.object(forKey: NSNumber(value: host.index)) === host,
                       self.state.shown == host.index, self.parent.current == host.index else { return }
                 self.parent.onTap(ReaderGesturePolicy.tapX(x, blocksPaging: host.blocksPaging))
             }, { [weak self, weak host] side, size in
                 guard let self, let host, self.mounted, self.parent.mode == .book,
+                      self.retainedHosts.object(forKey: NSNumber(value: host.index)) === host,
                       host.bookSizes.indices.contains(side), ReaderBookGeometry.valid(size) else { return }
                 let first = host.measuredBookSides.insert(side).inserted
                 guard first || host.bookSizes[side] != size else { return }
@@ -109,7 +115,13 @@ struct MangaPager: UIViewControllerRepresentable {
         private func host(_ index: Int) -> Host? {
             guard (0..<parent.count).contains(index) else { return nil }
             if let cached = hosts[index] { return cached }
+            let key = NSNumber(value: index)
+            if let retained = retainedHosts.object(forKey: key) {
+                hosts[index] = retained
+                return retained
+            }
             let h = Host(index: index)
+            retainedHosts.setObject(h, forKey: key)
             if parent.mode == .book { h.bookSizes = parent.bookPageSizes(index) }
             configure(h)
             h.view.backgroundColor = .black
@@ -143,34 +155,102 @@ struct MangaPager: UIViewControllerRepresentable {
                     self?.handleAccessibilityScroll(direction) ?? false
                 }
             } else {
-                let book = parent.mode == .book
-                let pvc = UIPageViewController(transitionStyle: book ? .pageCurl : .scroll,
-                                               navigationOrientation: .horizontal,
-                                               options: book ? [.spineLocation: UIPageViewController.SpineLocation.min.rawValue] : nil)
-                // Single spine + one front. UIKit draws the curled reverse itself.
-                // Avoid custom reverse controllers participating in UIKit's transition queue.
-                pvc.isDoubleSided = ReaderNativeBookContract.isDoubleSided
-                pvc.dataSource = self
-                pvc.delegate = self
-                pvc.view.backgroundColor = .black
-                container.native = pvc
-                container.attach(pvc, fillsBounds: !book)
-                if book {
-                    pvc.view.clipsToBounds = true
-                    container.onContainerLayout = { [weak self] in self?.layoutBook() }
-                    let tap = UITapGestureRecognizer(target: self, action: #selector(tapMargin))
-                    tap.delegate = self
-                    container.view.addGestureRecognizer(tap)
-                    marginTap = tap
-                    for recognizer in pvc.gestureRecognizers where recognizer is UIPanGestureRecognizer {
-                        recognizer.addTarget(self, action: #selector(observeBookPan(_:)))
-                    }
-                    layoutBook(force: true)
-                }
-                pvc.setViewControllers(ReaderNativeBookContract.controllers(front: first), direction: .forward, animated: false)
-                // Tap zones remain owned by the page/reader.
-                for g in pvc.gestureRecognizers where g is UITapGestureRecognizer { g.isEnabled = false }
+                installNative(first, in: container)
+                scheduleNativeHealthCheck()
             }
+            prepareWindow()
+            updateGestureAvailability()
+        }
+
+        private func installNative(_ first: Host, in container: Container) {
+            let book = parent.mode == .book
+            let pvc = UIPageViewController(transitionStyle: book ? .pageCurl : .scroll,
+                                           navigationOrientation: .horizontal,
+                                           options: book ? [.spineLocation: UIPageViewController.SpineLocation.min.rawValue] : nil)
+            // Single spine + one front. UIKit draws the curled reverse itself.
+            // Avoid custom reverse controllers participating in UIKit's transition queue.
+            pvc.isDoubleSided = ReaderNativeBookContract.isDoubleSided
+            pvc.dataSource = self
+            pvc.delegate = self
+            pvc.view.backgroundColor = .black
+            container.native = pvc
+            container.attach(pvc, fillsBounds: !book)
+            if book {
+                pvc.view.clipsToBounds = true
+                container.onContainerLayout = { [weak self] in self?.layoutBook() }
+                let tap = UITapGestureRecognizer(target: self, action: #selector(tapMargin))
+                tap.delegate = self
+                container.view.addGestureRecognizer(tap)
+                marginTap = tap
+                for recognizer in pvc.gestureRecognizers where recognizer is UIPanGestureRecognizer {
+                    recognizer.addTarget(self, action: #selector(observeBookPan(_:)))
+                }
+                layoutBook(force: true)
+            }
+            pvc.setViewControllers(ReaderNativeBookContract.controllers(front: first), direction: .forward, animated: false)
+            // Tap zones remain owned by the page/reader.
+            for g in pvc.gestureRecognizers where g is UITapGestureRecognizer { g.isEnabled = false }
+        }
+
+        // Do not wait forever for a delegate/completion callback from UIKit. A
+        // stuck native transition is rebuilt only after the gesture has ended.
+        private func scheduleNativeHealthCheck() {
+            nativeHealthCheck?.cancel()
+            guard mounted, parent.mode != .fade else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.mounted else { return }
+                self.nativeHealthCheck = nil
+                self.checkNativeHealth()
+                self.scheduleNativeHealthCheck()
+            }
+            nativeHealthCheck = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        }
+
+        private func nativePanActive(_ native: UIPageViewController) -> Bool {
+            let pans = native.view.subviews.compactMap { ($0 as? UIScrollView)?.panGestureRecognizer }
+            return (native.gestureRecognizers + pans).contains {
+                $0 is UIPanGestureRecognizer && ($0.state == .began || $0.state == .changed)
+            }
+        }
+
+        private func checkNativeHealth() {
+            guard mounted, let container, let native = container.native,
+                  container.viewIfLoaded?.window != nil,
+                  UIApplication.shared.applicationState == .active,
+                  !nativePanActive(native) else { return }
+            let visible = native.viewControllers?.first as? Host
+            let hostedView = visible?.viewIfLoaded
+            let missingSurface = hostedView?.window == nil || hostedView?.isHidden == true || (hostedView?.alpha ?? 0) < 0.01
+            if state.flight != nil || visible?.index != state.shown || missingSurface {
+                recoverNative(in: container, old: native)
+            } else {
+                reconcile()
+            }
+        }
+
+        private func recoverNative(in container: Container, old: UIPageViewController) {
+            guard mounted, container.native === old, parent.count > 0 else { return }
+            ReaderDiagnostics.event("PagerNativeRecovery")
+            // Binding is the last committed selection or the latest explicit seek.
+            // Never infer that an interrupted swipe actually completed.
+            state.recover(requested: parent.current, count: parent.count)
+            accessibilityTarget = nil
+            old.delegate = nil
+            old.dataSource = nil
+            for recognizer in old.gestureRecognizers where recognizer is UIPanGestureRecognizer {
+                recognizer.removeTarget(self, action: #selector(observeBookPan(_:)))
+            }
+            if let marginTap { container.view.removeGestureRecognizer(marginTap) }
+            marginTap = nil
+            container.onContainerLayout = nil
+            container.native = nil
+            container.detach(old)
+            hosts.removeAll()
+            retainedHosts.removeAllObjects()
+            bookLayout = ReaderBookLayoutState()
+            guard let first = host(state.shown) else { return }
+            installNative(first, in: container)
             prepareWindow()
             updateGestureAvailability()
         }
@@ -179,7 +259,7 @@ struct MangaPager: UIViewControllerRepresentable {
             let optionsChanged = parent.options != value.options
             parent = value
             if optionsChanged {
-                for h in hosts.values { configure(h) }
+                for case let h as Host in retainedHosts.objectEnumerator()?.allObjects ?? [] { configure(h) }
                 if state.flight == nil {
                     prepareWindow()
                 }
@@ -224,6 +304,8 @@ struct MangaPager: UIViewControllerRepresentable {
 
         func dismantle() {
             mounted = false
+            nativeHealthCheck?.cancel(); nativeHealthCheck = nil
+            retainedHosts.removeAllObjects()
             fadeAnimator?.stopAnimation(true)
             fadeAnimator = nil
             if let native = container?.native, parent.mode == .book {
@@ -264,19 +346,21 @@ struct MangaPager: UIViewControllerRepresentable {
             guard mounted, state.flight == nil, let container,
                   parent.current != state.shown, let target = host(parent.current) else { return }
             // UIKit may begin a pan before willTransitionTo is delivered.
-            // Observe its end and retry the queued logical selection outside the gesture.
-            if parent.mode == .book, container.native?.gestureRecognizers.contains(where: {
-                $0 is UIPanGestureRecognizer && ($0.state == .began || $0.state == .changed)
-            }) == true { return }
+            // Retry queued selection outside the gesture (delegate or health check).
+            if let native = container.native, nativePanActive(native) { return }
             let forward = ReaderPagerState.forward(from: state.shown, to: target.index, rtl: parent.rtl)
             guard state.beginProgrammatic(target: target.index) else { return }
             ReaderDiagnostics.event("PagerProgrammaticBegin")
             updateGestureAvailability()
             if let native = container.native {
+                scheduleNativeHealthCheck()
                 native.setViewControllers(ReaderNativeBookContract.controllers(front: target), direction: forward ? .forward : .reverse,
                                           animated: !parent.reduceMotion) { [weak self, weak native] _ in
-                    guard let self, self.mounted else { return }
-                    let actual = self.visibleIndex(in: native) ?? target.index
+                    guard let self, let native, self.mounted, self.container?.native === native,
+                          case let .programmatic(expected) = self.state.flight, expected == target.index else { return }
+                    // A missing/wrong hosted controller is not a successful seek.
+                    // The watchdog replaces the stuck native controller outside UIKit's callback.
+                    guard let actual = self.visibleIndex(in: native), actual == target.index else { return }
                     self.completeProgrammatic(actual)
                 }
             } else {
@@ -319,25 +403,30 @@ struct MangaPager: UIViewControllerRepresentable {
         }
 
         func pageViewController(_ pvc: UIPageViewController, viewControllerBefore vc: UIViewController) -> UIViewController? {
-            guard let h = vc as? Host,
+            guard mounted, container?.native === pvc, let h = vc as? Host,
                   let i = ReaderPagerState.neighbor(of: h.index, forward: false, rtl: parent.rtl, count: parent.count) else { return nil }
             return host(i)
         }
 
         func pageViewController(_ pvc: UIPageViewController, viewControllerAfter vc: UIViewController) -> UIViewController? {
-            guard let h = vc as? Host,
+            guard mounted, container?.native === pvc, let h = vc as? Host,
                   let i = ReaderPagerState.neighbor(of: h.index, forward: true, rtl: parent.rtl, count: parent.count) else { return nil }
             return host(i)
         }
 
         func pageViewController(_ pvc: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) {
-            if state.beginInteractive() { ReaderDiagnostics.event("PagerSwipeBegin") }
+            guard mounted, container?.native === pvc else { return }
+            if state.beginInteractive() {
+                ReaderDiagnostics.event("PagerSwipeBegin")
+                scheduleNativeHealthCheck()
+            }
         }
 
         func pageViewController(_ pvc: UIPageViewController, didFinishAnimating finished: Bool,
                                 previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
-            guard case .interactive = state.flight else { return }
-            let actual = visibleIndex(in: pvc) ?? state.shown
+            guard mounted, container?.native === pvc, case .interactive = state.flight else { return }
+            guard let actual = visibleIndex(in: pvc) else { return }
+            if !completed && actual != state.shown { return }
             completeInteractive(actual: actual, completed: completed)
         }
 

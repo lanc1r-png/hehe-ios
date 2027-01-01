@@ -64,6 +64,20 @@ struct ReaderPagerStateTests {
         precondition(s.shown == 1 && s.flight == nil)
         precondition(!s.beginProgrammatic(target: 1))
 
+        // Missing native callbacks must not leave gestures permanently locked.
+        precondition(s.beginInteractive())
+        s.recover(requested: 1, count: 8)
+        precondition(s.shown == 1 && s.flight == nil)
+        precondition(s.beginProgrammatic(target: 6))
+        s.recover(requested: 7, count: 8)
+        precondition(s.shown == 7 && s.flight == nil)
+        precondition(s.beginInteractive())
+        s.recover(requested: 99, count: 3)
+        precondition(s.shown == 2 && s.flight == nil)
+        precondition(s.beginProgrammatic(target: 0))
+        s.recover(requested: -1, count: 3)
+        precondition(s.shown == 0 && s.flight == nil)
+
         precondition(ReaderPagerState.fadeProgress(displacement: -100, forward: true, width: 400) == 0.25)
         precondition(ReaderPagerState.fadeProgress(displacement: 100, forward: true, width: 400) == 0)
         precondition(ReaderPagerState.fadeProgress(displacement: 500, forward: false, width: 400) == 1)
