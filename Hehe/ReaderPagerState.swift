@@ -61,6 +61,13 @@ struct ReaderPagerState {
         flight = nil
     }
 
+    /// Recovery never commits an unconfirmed interactive swipe. Keep the
+    /// binding's current logical selection, clamped to the active chapter.
+    mutating func recover(requested: Int, count: Int) {
+        shown = count > 0 ? min(max(requested, 0), count - 1) : 0
+        flight = nil
+    }
+
     static func fadeProgress(displacement: CGFloat, forward: Bool, width: CGFloat) -> CGFloat {
         min(max((forward ? -displacement : displacement) / max(width, 1), 0), 1)
     }

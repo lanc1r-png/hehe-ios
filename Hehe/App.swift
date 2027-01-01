@@ -8054,6 +8054,8 @@ struct MangaPageView: View {
     var onBookImageSize: ((CGSize) -> Void)? = nil
     @State private var cropped: UIImage?
     @State private var image: UIImage?
+    @State private var imageOwner: String?
+    private var pageOwner: String { "\(page.url.absoluteString)-\(page.id)" }
     @State private var failed = false
     @State private var note = ""
     @State private var attempt = 0
@@ -8117,7 +8119,7 @@ struct MangaPageView: View {
     /// zoom view, so zooming cannot compete with the outer vertical scroll.
     @ViewBuilder
     private var flow: some View {
-        if let image {
+        if imageOwner == pageOwner, let image {
             let picture = Image(uiImage: image).resizable().scaledToFit()
                 .frame(maxWidth: .infinity).contentShape(Rectangle())
                 .accessibilityAddTraits(.isButton)
@@ -8159,8 +8161,8 @@ struct MangaPageView: View {
 
     @ViewBuilder
     private func content(_ size: CGSize) -> some View {
-        if let image = image ?? ReaderPageCache.cachedImage(page) {
-            let displayed = options.crop ? (cropped ?? image) : image
+        if let image = (imageOwner == pageOwner ? image : nil) ?? ReaderPageCache.cachedImage(page) {
+            let displayed = options.crop && imageOwner == pageOwner ? (cropped ?? image) : image
             ZoomableImageView(image: displayed, dim: dim, onTap: onTap, options: options, onPagingBlocked: onPagingBlocked, readerPageLabel: "Страница \(page.commentPage)")
                 .frame(width: size.width, height: size.height)
                 .onAppear { onBookImageSize?(displayed.size) }
@@ -8189,8 +8191,12 @@ struct MangaPageView: View {
         let span = ReaderDiagnostics.begin("PageViewLoad")
         defer { ReaderDiagnostics.end("PageViewLoad", span) }
         guard !Task.isCancelled else { return }
-        let prepared = vertical ? nil : ReaderPageCache.cachedImage(page)
-        if image !== prepared || prepared == nil {
+        // A decoded image is owned by the mounted page, not by NSCache.
+        // Cache eviction/restarting the task must not blank an already visible page.
+        let owner = pageOwner
+        let prepared = (imageOwner == owner ? image : nil) ?? (vertical ? nil : ReaderPageCache.cachedImage(page))
+        imageOwner = owner
+        if image !== prepared {
             cropped = nil
             bg = nil
         }
@@ -8198,9 +8204,15 @@ struct MangaPageView: View {
         if prepared == nil { onPagingBlocked?(false) }
         failed = false
         note = ""
+        if let prepared {
+            if prepared.size.width > 0 { onRatio?(prepared.size.height / prepared.size.width) }
+            if autoBG { await updateBackground(for: prepared) }
+            if options.crop && !vertical { await updateCrop(for: prepared) }
+            return
+        }
         let result = await MangaImageStore.shared.result(for: page)
         if let img = result.image {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, imageOwner == owner else { return }
             image = img
             ReaderDiagnostics.event("PageImageAssigned")
             if img.size.width > 0 { onRatio?(img.size.height / img.size.width) }
@@ -8209,9 +8221,12 @@ struct MangaPageView: View {
             if options.crop && !vertical { await updateCrop(for: img) }
             return
         }
-        if Task.isCancelled { return }
-        note = result.note
-        failed = true
+        if Task.isCancelled || imageOwner != owner { return }
+        // If a refresh failed, retain the readable image; otherwise expose retry.
+        if image == nil {
+            note = result.note
+            failed = true
+        }
     }
 
     private func updateCrop(for img: UIImage) async {
